@@ -134,8 +134,8 @@ def account_rows(project):
         db.execute('''CREATE TABLE IF NOT EXISTS competitor_accounts(
             project_key TEXT, competitor TEXT, platform TEXT, handle TEXT, verified_by TEXT, checked_at REAL,
             PRIMARY KEY(project_key,competitor,platform))''')
-        return db.execute('SELECT competitor,platform,handle,verified_by FROM competitor_accounts WHERE project_key=?',
-                          (cache_key(project),)).fetchall()
+        return db.execute('SELECT competitor,platform,handle,verified_by FROM competitor_accounts WHERE project_key=? AND (handle IS NOT NULL OR checked_at>=?)',
+                          (cache_key(project),time.time()-7*86400)).fetchall()
 
 
 def publishers(project):

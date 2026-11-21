@@ -87,16 +87,12 @@ def retrieved_video_views(source):
 def has_competitor_engagement(source):
     metrics=source.get('metrics') or {}
     if not metrics.get('provider') or not metrics.get('checked_at'):return False
-    views=retrieved_video_views(source)
-    likes=measured_metric(metrics,'likes') or 0
-    comments=measured_metric(metrics,'comments') or 0
-    if source.get('platform')=='Reddit':
-        return (measured_metric(metrics,'score') or 0)>=10 or comments>=5
-    if str(source.get('kind','')).casefold()=='video':
-        return views is not None and views>=3000 and (likes>=15 or comments>=5)
-    if source.get('platform')=='X':
-        return (likes>=20 or comments>=8) if views is None else views>=500 and (likes>=10 or comments>=4)
-    return likes>=15 or comments>=5
+    views = retrieved_video_views(source)
+    if str(source.get('kind', '')).casefold() == 'video':
+        return views is not None and views >= MIN_DISCOVERY_VIDEO_VIEWS
+    return views is not None or any(measured_metric(metrics, key) is not None
+                                    for key in ('score', 'likes', 'comments', 'shares'))
+
 
 
 def attention(source):
@@ -296,6 +292,8 @@ def select_results(project,candidates,require_evaluation=False,native_only=False
             views=retrieved_video_views(source)
             if views is None or views<MIN_DISCOVERY_VIDEO_VIEWS:
                 rejections.append({'id':source['id'],'reason':'Discover videos require at least 1,000 measured views or plays.'});continue
+        if lane=='competitors' and verified and evaluation.get('relevance',0)<.65:
+            rejections.append({'id':source['id'],'reason':'Competitor relevance is below the minimum.'});continue
         if lane=='competitors' and is_native_source(source) and not has_competitor_engagement(source):
             rejections.append({'id':source['id'],'reason':'Competitor engagement is too low or could not be verified.'});continue
         source['match_level']=('Direct' if evaluation.get('relevance',0)>=.85 else 'Adjacent' if evaluation.get('relevance',0)>=.65 else 'Related') if verified else 'Related'

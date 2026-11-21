@@ -380,7 +380,7 @@ def test_video_views_floor_depends_on_lane(views,allowed):
         candidate.update(title='Using chart alerts to step away from my monitor',
                          summary='Using chart alerts to step away from my monitor')
         candidate['evaluation']['evidence_quote']=candidate['title']
-    expected=allowed if lane=='creative_reference' else views is not None and views>=3000
+    expected=allowed
     assert bool(select_results(PROJECT,[deepcopy(candidate)],require_evaluation=True,native_only=True)[0]) is expected
 
 
@@ -408,12 +408,14 @@ def test_general_advice_cannot_be_classified_as_a_software_recommendation():
 
 
 @pytest.mark.parametrize('platform,kind,metrics,accepted',[
-    ('TikTok','Video',{'views':2600,'likes':100},False),
-    ('TikTok','Video',{'views':42000,'likes':0,'comments':0},False),
-    ('Instagram','Video',{'views':42000,'likes':1},False),
+    ('TikTok','Video',{'views':999},False),
+    ('X','Post',{},False),
+    ('TikTok','Video',{'views':2600,'likes':100},True),
+    ('TikTok','Video',{'views':42000,'likes':0,'comments':0},True),
+    ('Instagram','Video',{'views':42000,'likes':1},True),
     ('Instagram','Video',{'views':42000,'likes':18},True),
-    ('X','Post',{'views':20,'likes':12},False),
-    ('X','Post',{'views':1200,'likes':1},False),
+    ('X','Post',{'views':20,'likes':12},True),
+    ('X','Post',{'views':1200,'likes':1},True),
     ('X','Post',{'views':1200,'comments':6},True),
     ('Reddit','Post',{'score':13},True),
 ])

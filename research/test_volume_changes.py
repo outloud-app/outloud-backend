@@ -126,3 +126,14 @@ def test_describing_my_app_does_not_make_an_audience_request_an_ad():
     from research_quality import route_source
     assert route_source({'platform':'Reddit','title':'My app keeps losing meal entries.',
                          'summary':'Does anyone recommend a meal logging app with backup?'})=='conversations'
+
+def test_unverified_competitor_expires_after_seven_days(monkeypatch):
+    from live_discovery import cache_key
+    p = product()
+    accounts.account_rows(p)
+    with accounts.connect() as db:
+        for platform, checked in [('X', 0), ('Instagram', 2*86400)]:
+            db.execute('INSERT INTO competitor_accounts VALUES(?,?,?,?,?,?)',
+                       (cache_key(p), 'Example', platform, None, 'unverified', checked))
+    monkeypatch.setattr(accounts.time, 'time', lambda: 8*86400)
+    assert [row[1] for row in accounts.account_rows(p)] == ['Instagram']
