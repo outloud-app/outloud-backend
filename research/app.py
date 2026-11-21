@@ -423,7 +423,7 @@ def preserve_research_diagnostics(report, results):
     previous=results.get('quality_report',{})
     rejected=previous.get('rejected',[])+report.get('rejected',[])
     report['rejected']=list({(row['id'],row['reason']):row for row in rejected}.values())
-    for diagnostic in ('evaluation_failures','refresh'):
+    for diagnostic in ('evaluation_failures','research_issues','refresh'):
         if diagnostic in previous:report[diagnostic]=previous[diagnostic]
     if 'retrieval' in previous:
         retrieval=previous['retrieval']
@@ -493,6 +493,14 @@ def project_response(project_id: str, request: Request, desktop: bool = False, o
                 try:
                     results=research_live(project, prior_candidates=prior,on_progress=on_progress,before_search=charge_search) if on_progress and provider_enabled else research_live(project, prior_candidates=prior,before_search=charge_search) if provider_enabled else research_live(project)
                 except ResearchUnavailable as error:
+                    if error.evaluation_failures:
+                        issues = list(dict.fromkeys(f.get('message', str(error)) for f in error.evaluation_failures))
+                        with connect() as db:
+                            db.execute(
+                                "UPDATE projects SET results=json_set(results,'$.quality_report.research_issues',json(?),"
+                                "'$.quality_report.evaluation_failures',json(?),'$.quality_report.launch_ready',json('false')) "
+                                "WHERE id=? AND owner=?",
+                                (json.dumps(issues), json.dumps(error.evaluation_failures), project_id, row['owner']))
                     raise HTTPException(503,str(error)) from None
                 with connect() as db:
                     db.execute("INSERT OR REPLACE INTO research_cache VALUES(?,?,?)",(key,json.dumps(results),time.time()))

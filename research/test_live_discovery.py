@@ -1,5 +1,7 @@
 import json
 import pytest
+import httpx
+from provider_budget import BudgetExceeded
 from fastapi.testclient import TestClient
 import app as module
 from live_discovery import parse_results, post_identity, research_live, cache_key, ResearchUnavailable
@@ -345,3 +347,40 @@ def test_tiktok_refresh_reads_the_requested_post_cover_when_oembed_omits_it(monk
     result = live_discovery.fetch_post_preview('https://tiktok.com/@trader/video/123456')
     assert result['thumbnail'] == expected
     assert result.get('unavailable', False) is unavailable
+
+
+@pytest.mark.parametrize(('error', 'message'), [
+    (BudgetExceeded(), 'budget'),
+    (httpx.HTTPStatusError('sensitive request', request=httpx.Request('POST','https://example.org'), response=httpx.Response(429)), 'rate limited'),
+    (json.JSONDecodeError('sensitive payload', '', 0), 'invalid JSON'),
+    (httpx.ReadTimeout('sensitive request'), 'timed out'),
+])
+def test_new_project_evaluation_error_reaches_client(monkeypatch, caplog, error, message):
+    import research_providers as providers
+    monkeypatch.setenv('GEMINI_API_KEY', 'fixture')
+    monkeypatch.setenv('OUTLOUD_PAID_RESEARCH', '1')
+    monkeypatch.setattr(providers, 'search_brief', lambda project: {})
+    monkeypatch.setattr('live_discovery.semantic_search_plan', lambda *a, **kw: [('Reddit','site:reddit.com test')])
+    monkeypatch.setattr('research_retrieval.shortlist', lambda p, sources: (sources, {}))
+    def fail(project, sources):
+        raise error
+    monkeypatch.setattr(providers, 'evaluate_batch', fail)
+    with pytest.raises(ResearchUnavailable, match=message) as failure:
+        research_live(module.Project(**BRIEF), search=lambda q,o:post())
+    assert failure.value.evaluation_failures[0]['type'] == type(error).__name__
+    assert message in caplog.text and 'sensitive' not in caplog.text
+
+
+def test_evaluation_failure_is_saved_with_new_project(client, monkeypatch):
+    failure = {'type': 'BudgetExceeded', 'status': None, 'message': 'Budget reached.', 'sources': 2}
+    def fail(project):
+        raise ResearchUnavailable(failure['message'], [failure])
+    monkeypatch.setattr(module, 'research_live', fail)
+    project_id = client.post('/research', json=BRIEF).json()['id']
+    response = client.get('/projects/' + project_id)
+    assert response.status_code == 503
+    assert response.json()['detail'] == failure['message']
+    with module.connect() as db:
+        snapshot = json.loads(db.execute('SELECT results FROM projects WHERE id=?', (project_id,)).fetchone()[0])
+    assert snapshot['quality_report']['research_issues'] == [failure['message']]
+    assert snapshot['quality_report']['evaluation_failures'] == [failure]

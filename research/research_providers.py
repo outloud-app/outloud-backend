@@ -1,5 +1,6 @@
 """Opt-in provider adapters. No requests without explicit configuration and a spend reservation."""
 import json
+import logging
 import math
 import os
 import re
@@ -37,6 +38,31 @@ class EvaluationResults(dict):
     def __init__(self,*args,unavailable_ids=(),**kwargs):
         super().__init__(*args,**kwargs)
         self.unavailable_ids=list(unavailable_ids)
+
+
+class EvaluationUnavailable(RuntimeError):
+    def __init__(self, failures):
+        self.failure_reasons = failures
+        super().__init__(next((f['message'] for f in failures if 'message' in f),
+                              'The evaluation service returned no usable decisions.'))
+
+
+def evaluation_failure(error, count):
+    # Provider error text can include request URLs, credentials or model output.
+    status = error.response.status_code if isinstance(error, httpx.HTTPStatusError) else None
+    if isinstance(error, BudgetExceeded):
+        message = 'The approved research budget is fully reserved. Paid research is paused.'
+    elif status == 429:
+        message = 'The evaluation service is rate limited. Try again later.'
+    elif isinstance(error, httpx.TimeoutException):
+        message = 'The evaluation service timed out. Try again shortly.'
+    elif isinstance(error, json.JSONDecodeError):
+        message = 'The evaluation service returned invalid JSON. Try again shortly.'
+    else:
+        message = 'The evaluation service is unavailable. Try again shortly.'
+    kind = type(error).__name__
+    logging.getLogger(__name__).warning('Evaluation failed (%s, HTTP %s): %s', kind, status, message)
+    return {'type': kind, 'status': status, 'message': message, 'sources': count}
 
 
 def configuration():
@@ -289,9 +315,9 @@ def evaluate(project,sources,on_progress=None):
                 # Keep independently verified results; never accept the failed batch
                 # when the provider is unavailable. Successful batches persist.
                 unavailable.extend(source['id'] for source in batch)
-                failure_reasons.append({'type':type(error).__name__,'status':error.response.status_code if isinstance(error,httpx.HTTPStatusError) else None,'sources':len(batch)})
+                failure_reasons.append(evaluation_failure(error, len(batch)))
     if unavailable and not results:
-        raise RuntimeError('Source evaluation is temporarily unavailable. No unverified results were accepted.')
+        raise EvaluationUnavailable(failure_reasons)
     output=EvaluationResults(results,unavailable_ids=unavailable)
     output.failure_reasons=failure_reasons
     return output

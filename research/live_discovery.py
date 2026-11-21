@@ -15,7 +15,9 @@ ENDPOINT='https://mcp.exa.ai/mcp'
 VERSION=31
 
 class ResearchUnavailable(Exception):
-    pass
+    def __init__(self, message, failures=()):
+        super().__init__(message)
+        self.evaluation_failures = list(failures)
 
 
 def provider_cache_signature():
@@ -349,7 +351,7 @@ def research_live(project,search=call_search,prior_candidates=(),on_progress=Non
     from research_quality import is_native_source
     plan,objective=search_plan(project)
     planning_mode='problem_phrases'
-    from research_providers import configuration,search_brief
+    from research_providers import configuration,search_brief,EvaluationUnavailable,evaluation_failure
     from provider_budget import BudgetExceeded
     provider=configuration()
     sources=[];failures=[];native_issues=[];reusable=[];collection_counts=[]
@@ -388,8 +390,9 @@ def research_live(project,search=call_search,prior_candidates=(),on_progress=Non
             if acquisition=='indexed':
                 plan=semantic_search_plan(project,brief,community_feeds=search is call_search)
             planning_mode='semantic_phrases'
-        except BudgetExceeded:
-            raise ResearchUnavailable('The approved research budget is reserved. Existing results are preserved.') from None
+        except BudgetExceeded as error:
+            failure = evaluation_failure(error, 0)
+            raise ResearchUnavailable(failure['message'], [failure]) from None
         except Exception:
             if acquisition!='native':
                 raise ResearchUnavailable('Product analysis is temporarily unavailable. Your project is saved; retry research without entering it again.') from None
@@ -420,6 +423,11 @@ def research_live(project,search=call_search,prior_candidates=(),on_progress=Non
             on_progress({'stage':'evaluating','discover':[s for s in chosen if s['section']=='discover'],
                          'conversations':[s for s in chosen if s['section']=='conversations']})
 
+    def failed_batch(error, count):
+        if isinstance(error, EvaluationUnavailable):
+            return error.failure_reasons
+        return [evaluation_failure(error, count)]
+
     def evaluate_early(rows):
         # Start with a small verified batch while slower native collectors and
         # account discovery are pending. The main pass reuses these verdicts.
@@ -432,7 +440,8 @@ def research_live(project,search=call_search,prior_candidates=(),on_progress=Non
         early_attempted.update(row['id'] for row in batch)
         try:
             verdicts=evaluate(project,batch)
-        except (BudgetExceeded,RuntimeError,ValueError):
+        except (BudgetExceeded,RuntimeError,ValueError) as error:
+            early_failures.extend(failed_batch(error, len(batch)))
             return
         early_failures.extend(getattr(verdicts,'failure_reasons',[]))
         early_checked.extend({**row,'evaluation':verdicts[row['id']]} for row in batch if row['id'] in verdicts)
@@ -538,7 +547,9 @@ def research_live(project,search=call_search,prior_candidates=(),on_progress=Non
         for index in range(0,len(remaining),40):
             batch=remaining[index:index+40]
             try:decisions=evaluate(project,batch)
-            except (RuntimeError,BudgetExceeded,ValueError):break
+            except (RuntimeError,BudgetExceeded,ValueError) as error:
+                evaluation_failures.extend(failed_batch(error, len(batch)))
+                continue
             evaluation_failures.extend(getattr(decisions,'failure_reasons',[]))
             official_checked.extend({**source,'evaluation':decisions[source['id']]} for source in batch if source['id'] in decisions)
     media_issues=[]
@@ -556,10 +567,10 @@ def research_live(project,search=call_search,prior_candidates=(),on_progress=Non
             for source in sources:
                 source.pop('evaluation',None)
                 if source['id'] in evaluations:source['evaluation']=evaluations[source['id']]
-        except Exception:
-            if not (reusable or early_checked or official_checked):
-                raise ResearchUnavailable('We couldn’t finish evaluating these sources. Your project is saved; retry without re-entering it.') from None
-            evaluation_error='Some sources could not be evaluated; only independently checked results are shown.'
+        except Exception as error:
+            evaluation_failures.extend(failed_batch(error, len(sources)))
+            for source in sources:
+                source.pop('evaluation', None)
     if config['enabled'] and config['evaluation']:
         from research_providers import media_candidates
         media_pool=media_candidates(sources)
@@ -575,7 +586,8 @@ def research_live(project,search=call_search,prior_candidates=(),on_progress=Non
             evaluation_failures.extend(getattr(refreshed,'failure_reasons',[]))
             if getattr(refreshed,'unavailable_ids',[]):
                 evaluation_error='Some updated captions could not be evaluated; those posts were excluded.'
-        except Exception:
+        except Exception as error:
+            evaluation_failures.extend(failed_batch(error, len(changed)))
             refreshed={}
             evaluation_error='Updated captions could not be evaluated; those posts were excluded.'
         for source in changed:
@@ -593,7 +605,9 @@ def research_live(project,search=call_search,prior_candidates=(),on_progress=Non
                        if source['platform']==platform and source['id'] not in shortlisted|previously_checked]
             for index in range(0,len(remaining),40):
                 try:decisions=evaluate(project,remaining[index:index+40])
-                except (BudgetExceeded,RuntimeError,ValueError):break
+                except (BudgetExceeded,RuntimeError,ValueError) as error:
+                    evaluation_failures.extend(failed_batch(error, len(remaining[index:index+40])))
+                    continue
                 evaluation_failures.extend(getattr(decisions,'failure_reasons',[]))
                 conversation_checked.extend({**source,'evaluation':decisions[source['id']]}
                     for source in remaining[index:index+40] if source['id'] in decisions)
@@ -626,10 +640,20 @@ def research_live(project,search=call_search,prior_candidates=(),on_progress=Non
     if evaluation_error:
         quality['launch_ready']=False
         quality['blockers'].append(evaluation_error)
+    issues = list(dict.fromkeys(f['message'] for f in evaluation_failures if f.get('message')))
+    if any(f['type'] == 'IncompleteVerdicts' for f in evaluation_failures):
+        issues.append('The evaluation service returned incomplete decisions.')
+    if issues:
+        quality['launch_ready'] = False
+        quality['blockers'].extend(issues)
+    quality['research_issues'] = list(dict.fromkeys(media_issues + issues + ([evaluation_error] if evaluation_error else [])))
+    if issues and not (selected or reusable or early_checked or official_checked or conversation_checked
+                       or any(source.get('evaluation') for source in sources)):
+        raise ResearchUnavailable(issues[0] + ' Your project is saved.', evaluation_failures)
     if not selected:
         raise ResearchUnavailable('We couldn’t retrieve useful public posts for this research yet. Your project is saved; retry research without retyping your details.')
     return {'discover':[i for i in selected if i['section']=='discover'], 'conversations':[i for i in selected if i['section']=='conversations'],
-            'quality_report':quality,'research_issues':media_issues+([evaluation_error] if evaluation_error else []),'conversation_window_days':30,'limit':MAX_RESULTS,'lane_limits':dict(LANE_LIMITS),'mode':'native_search' if acquisition=='native' else 'live_search','planning_mode':planning_mode,'search_version':VERSION,'category':project.category,'profile':profile_for(project),
+            'quality_report':quality,'research_issues':quality['research_issues'],'conversation_window_days':30,'limit':MAX_RESULTS,'lane_limits':dict(LANE_LIMITS),'mode':'native_search' if acquisition=='native' else 'live_search','planning_mode':planning_mode,'search_version':VERSION,'category':project.category,'profile':profile_for(project),
             'checked':datetime.now(timezone.utc).isoformat(),'coverage':{p:sum(i['platform']==p for i in selected) for p in ('TikTok','Instagram','Reddit','X')},
             'unavailable_platforms':failures,'notice':'Original public posts matched to your product. Engagement is shown only when retrieved; media availability varies by source.'}
 
