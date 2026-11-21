@@ -323,9 +323,11 @@ def select_results(project,candidates,require_evaluation=False,native_only=False
         published=source.get('published_at')
         try:age=(datetime.now(timezone.utc)-datetime.fromisoformat(published.replace('Z','+00:00'))).days if published else None
         except (ValueError,TypeError):age=None
+        if (native_only or require_evaluation) and lane in ('competitors','discover') and not publication_is_verified(published):
+            rejections.append({'id':source['id'],'reason':'Media requires a verified publication date within 365 days.'});continue
         if age is not None and (age>365 or age < -2):
             rejections.append({'id':source['id'],'reason':'Publication date is outside the supported discovery window.'});continue
-        if lane=='conversations' and (age is None or age>CONVERSATION_DAYS):
+        if lane=='conversations' and (age is None or not timedelta(0) <= datetime.now(timezone.utc)-datetime.fromisoformat(published.replace('Z','+00:00')) <= timedelta(days=CONVERSATION_DAYS)):
             rejections.append({'id':source['id'],'reason':'Audience conversations require a verified publication date within the last 30 days.'})
             continue
         # Conversation urgency is independent of popularity. Discovery retains

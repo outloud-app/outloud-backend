@@ -152,3 +152,28 @@ def test_reopening_current_cache_refreshes_without_new_search(tmp_path,monkeypat
     with TestClient(app.app,headers=headers) as other:
         other.post('/session')
         assert other.get('/projects/'+identifier).status_code==404
+
+
+def test_consecutive_refreshes_accumulate_by_original_and_expire_each_lane(monkeypatch):
+    import sqlite3
+    from datetime import timedelta
+    db = sqlite3.connect(':memory:')
+    db.execute('CREATE TABLE projects(id TEXT, owner TEXT)')
+    db.execute("INSERT INTO projects VALUES('project','owner')")
+    project = product()
+    def checked(p, rows):
+        return [reviewed(s, 'creative_reference' if s['platform']=='TikTok' else 'audience_problem') for s in rows]
+    monkeypatch.setattr(module, 'cached_evaluations', checked)
+    def video(key, days):
+        return dict(post(key,days), url=f'https://tiktok.com/@creator/video/{key}/', platform='TikTok',
+                    kind='Video', metrics=dict(provider='apify',checked_at='checked',views=5000,likes=50))
+    first = module.refresh(project, workspace(), [post('aaa'),video('123',364)])
+    module.archive(db,'project',first)
+    history = module.archived(db,'project','owner',project)
+    alias = dict(post('aaa'), url='https://reddit.com/r/caloriecount/comments/aaa/post/?ref=share')
+    second = module.refresh(project, workspace(), [alias,post('bbb'),video('456',366),post('old',31)],
+                            previous_snapshot=first,history=history)
+    assert {s['id'] for s in second['conversations']} == {'aaa','bbb'}
+    assert len(second['conversations']) == 2
+    assert [s['id'] for s in second['discover']] == ['123']
+    assert second['refresh']['new_result_ids'] == ['bbb']

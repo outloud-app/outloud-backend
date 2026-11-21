@@ -20,20 +20,23 @@ def refresh(project, snapshot, candidates=None, previous_snapshot=None, native_o
 
     corpus=[{k:v for k,v in source.items() if k not in ('evaluation','semantic_verified','intent','match_reason','match_level')}
             for source in corpus if post_identity(source.get('url',''))]
-    corpus=list({source['url']:source for source in corpus if not native_only or is_native_source(source)}.values())
+    corpus=list({post_identity(source['url'])[1]:source for source in corpus if not native_only or is_native_source(source)}.values())
     checked=cached_evaluations(project,corpus)
-    checked_urls={source['url'] for source in checked}
+    checked_urls={post_identity(source['url'])[1] for source in checked}
     # Preserve valid previous results only when the underlying text is unchanged.
-    current={source['url']:source for source in corpus}
+    current={post_identity(source['url'])[1]:source for source in corpus}
     retained=[]
     for source in previous:
-        replacement=current.get(source.get('url'))
+        identity=post_identity(source.get('url',''))
+        if not identity:continue
+        replacement=current.get(identity[1])
         if replacement and (replacement.get('title'),replacement.get('summary'))!=(source.get('title'),source.get('summary')):
             continue
-        if source.get('url') not in checked_urls:retained.append(source)
+        if identity[1] not in checked_urls:retained.append(source)
     selected,quality=select_results(project,revalidate_candidates(project,merge_candidates(checked+retained)),require_evaluation=True,native_only=native_only)
     baseline=previous_snapshot if previous_snapshot is not None else snapshot
-    old_urls={source.get('url') for source in baseline.get('discover',[])+baseline.get('conversations',[])}
+    old_urls={identity[1] for source in baseline.get('discover',[])+baseline.get('conversations',[])
+              if (identity:=post_identity(source.get('url','')))}
     result=deepcopy(snapshot)
     result['discover']=[source for source in selected if source['section']=='discover']
     result['conversations']=[source for source in selected if source['section']=='conversations']
