@@ -550,40 +550,37 @@ def research_live(project,search=call_search,prior_candidates=(),on_progress=Non
     remember_public_sources(sources)
     from research_retrieval import shortlist
     official_ids={source['id'] for source in official_sources}
-    sources,retrieval_report=shortlist(project,sources) if config['enabled'] and config['evaluation'] else (balanced_candidates(project,sources),{'mode':'lexical'})
-    official_checked=[]
-    evaluation_failures=list(early_failures)
+    evaluation_failures = list(early_failures)
     if config['enabled'] and config['evaluation']:
-        # Publisher feeds must not compete for the generic shortlist's space.
-        checked_ids={source['id'] for source in sources}
-        remaining=[source for source in official_sources if source['id'] not in checked_ids]
-        for index in range(0,len(remaining),40):
-            batch=remaining[index:index+40]
-            try:decisions=evaluate(project,batch)
-            except (RuntimeError,BudgetExceeded,ValueError) as error:
-                evaluation_failures.extend(failed_batch(error, len(batch)))
-                continue
-            evaluation_failures.extend(getattr(decisions,'failure_reasons',[]))
-            official_checked.extend({**source,'evaluation':decisions[source['id']]} for source in batch if source['id'] in decisions)
+        ranked,retrieval_report = shortlist(project,sources)
+        if acquisition == 'native':
+            media = [row for row in sources if row['platform'] in ('Instagram','TikTok')]
+            ranked = merge_candidates([*ranked, *official_sources, *media])
+        sources = ranked
+    else:
+        sources,retrieval_report = balanced_candidates(project,sources), {'mode':'lexical'}
     media_issues=[]
     if not (config['enabled'] and config['evaluation']):
         sources,media_issues=enrich_media(sources)
     if config['enabled'] and config['evaluation']:
-        try:
+        for source in sources:
+            source.pop('evaluation', None)
+        for index in range(0, len(sources), 40):
+            batch = sources[index:index+40]
             def emit_partial(verdicts):
-                partial=[{**s,'evaluation':verdicts[s['id']]} for s in sources if s['id'] in verdicts]
-                publish_checked(partial)
-            evaluations=evaluate(project,sources,on_progress=emit_partial) if on_progress else evaluate(project,sources)
+                partial = [{**s,'evaluation':verdicts[s['id']]} for s in batch if s['id'] in verdicts]
+                publish_checked([s for s in sources[:index] if s.get('evaluation')] + partial)
+            try:
+                evaluations = evaluate(project,batch,on_progress=emit_partial) if on_progress else evaluate(project,batch)
+            except Exception as error:
+                evaluation_failures.extend(failed_batch(error, len(batch)))
+                continue
             evaluation_failures.extend(getattr(evaluations,'failure_reasons',[]))
             if getattr(evaluations,'unavailable_ids',[]):
                 evaluation_error='Some sources could not be evaluated; only independently checked results are shown.'
-            for source in sources:
-                source.pop('evaluation',None)
-                if source['id'] in evaluations:source['evaluation']=evaluations[source['id']]
-        except Exception as error:
-            evaluation_failures.extend(failed_batch(error, len(sources)))
-            for source in sources:
-                source.pop('evaluation', None)
+            for source in batch:
+                if source['id'] in evaluations:
+                    source['evaluation'] = evaluations[source['id']]
     if config['enabled'] and config['evaluation']:
         from research_providers import media_candidates
         media_pool=media_candidates(sources)
@@ -629,14 +626,14 @@ def research_live(project,search=call_search,prior_candidates=(),on_progress=Non
     # A failed or crowded fresh shortlist must not erase current-policy,
     # independently checked matches from the shared corpus. These decisions
     # were validated against this exact product and unchanged source text above.
-    selected,quality=select_results(project,reusable+early_checked+sources+official_checked+conversation_checked,require_evaluation=config['enabled'] and config['evaluation'],native_only=acquisition=='native')
+    selected,quality=select_results(project,reusable+early_checked+sources+conversation_checked,require_evaluation=config['enabled'] and config['evaluation'],native_only=acquisition=='native')
     if acquisition=='native':
         from conversation_fill import fill
         selected,quality,filled,fill_issues=fill(project,selected,quality,on_progress,brief=brief,observed=conversation_candidates,evaluation_failures=evaluation_failures)
         collection_counts.extend(filled)
         native_issues.extend(fill_issues)
         from competitor_fill import fill as fill_competitors
-        selected,quality,publisher_collections=fill_competitors(project,selected,quality,checked_sources=sources+official_checked+conversation_checked,evaluation_failures=evaluation_failures)
+        selected,quality,publisher_collections=fill_competitors(project,selected,quality,checked_sources=sources+conversation_checked,evaluation_failures=evaluation_failures)
         collection_counts.extend(publisher_collections)
     from native_conversations import query_yield
     checked_queries=cached_evaluations(project,conversation_candidates) if config['enabled'] and config['evaluation'] else []
@@ -663,7 +660,7 @@ def research_live(project,search=call_search,prior_candidates=(),on_progress=Non
         quality['launch_ready'] = False
         quality['blockers'].extend(issues)
     quality['research_issues'] = list(dict.fromkeys(media_issues + issues + ([evaluation_error] if evaluation_error else [])))
-    if issues and not (selected or reusable or early_checked or official_checked or conversation_checked
+    if issues and not (selected or reusable or early_checked or conversation_checked
                        or any(source.get('evaluation') for source in sources)):
         raise ResearchUnavailable(issues[0] + ' Your project is saved.', evaluation_failures)
     if not selected:

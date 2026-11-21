@@ -68,3 +68,29 @@ def test_cache_namespace_separates_native_and_indexed(monkeypatch):
     monkeypatch.setenv('OUTLOUD_RETRIEVAL_MODE','native');native=provider_cache_signature()
     monkeypatch.setenv('OUTLOUD_RETRIEVAL_MODE','indexed')
     assert provider_cache_signature()!=native
+
+
+def test_native_media_outside_shortlist_are_all_evaluated(monkeypatch):
+    import research_providers as providers
+    import research_retrieval as retrieval
+    from app import Project
+    from live_discovery import research_live
+    from test_live_discovery import BRIEF
+    project = Project(**BRIEF)
+    rows = [dict(id=str(i), url=f'https://tiktok.com/@creator/video/{10000+i}/',
+                 platform='TikTok', title='Watching chart setups', summary='Watching chart setups while away',
+                 kind='Video', evidence={'type':'original_platform_post'}) for i in range(105)]
+    monkeypatch.setattr(providers,'configuration',lambda: dict(enabled=True,evaluation=True,media=False))
+    monkeypatch.setattr(providers,'search_brief',lambda p: {})
+    monkeypatch.setattr(providers,'remembered_candidates',lambda p: rows)
+    monkeypatch.setattr(retrieval,'shortlist',lambda p,s: (s[:2],{}))
+    chunks = []
+    def evaluate(p, batch):
+        chunks.append([s['id'] for s in batch])
+        return {s['id']:dict(intent='irrelevant',provider='gemini',checked_at='checked') for s in batch}
+    monkeypatch.setattr(providers,'evaluate',evaluate)
+    from live_discovery import ResearchUnavailable
+    with pytest.raises(ResearchUnavailable):
+        research_live(project)
+    assert [len(chunk) for chunk in chunks] == [40,40,25]
+    assert [key for chunk in chunks for key in chunk] == [s['id'] for s in rows]
