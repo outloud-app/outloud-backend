@@ -12,12 +12,13 @@ def fill(project, selected, quality, on_progress=None, *, brief=None, observed=N
     from native_conversations import ConversationUnavailable,queries_for,discover,discover_replies,initial_query_limit,candidate_limit
     from native_access import NativeCapacityUnavailable
     from research_providers import evaluate
-    from research_quality import MIN_CONVERSATIONS_PER_PLATFORM, select_results
+    from research_quality import MIN_CONVERSATIONS_PER_PLATFORM, RELEASE_MINIMUM, select_results
     collections=[];issues=[]
     initial=initial_query_limit()
     def needs_more(platform):
-        return sum(source.get('intent')=='conversations' and source['platform']==platform
-                   for source in selected)<MIN_CONVERSATIONS_PER_PLATFORM
+        conversations = [source for source in selected if source.get('intent') == 'conversations']
+        return (len(conversations) < RELEASE_MINIMUM['conversations']
+                or sum(source['platform'] == platform for source in conversations) < MIN_CONVERSATIONS_PER_PLATFORM)
 
     for platform in ('X','Reddit'):
         if not needs_more(platform):continue
@@ -30,7 +31,7 @@ def fill(project, selected, quality, on_progress=None, *, brief=None, observed=N
                 plan=queries_for(project,platform,x_adapter='xquik')[:3]
                 available=[]
             else:
-                available=list(dict.fromkeys(plan[initial:]+scoped_queries(plan,brief,platform)))
+                available=list(dict.fromkeys((plan[initial:] if platform != 'Reddit' or os.environ.get('OUTLOUD_GLOBAL_REDDIT_SEARCH') == '1' else [])+scoped_queries(plan,brief,platform)))
         except Exception as error:
             collections.append({'platform':platform,'lane':'conversations','phase':'fill','returned':0,'status':'unavailable','error_type':type(error).__name__})
             issues.append(platform+' conversation planning could not finish.')
@@ -103,13 +104,8 @@ def scoped_queries(plan,brief,platform):
     tasks=[task for value in plan if re.fullmatch(r"[\w '-]{3,80}",task:=value.removesuffix(' help'))]
     if not tasks:return []
     if platform=='X':
-        intents=('("looking for" OR "does anyone" OR "is there")',
-                 '("takes too long" OR "frustrating" OR "I wish")')
-        focused=[f'"{task}" {intent}' for task,intent in zip(tasks,intents)]
-        # Exact phrases and mandatory intent language can return empty datasets.
-        # Let the independent assessment identify useful requests after collection.
-        plain=[task+' help' for task in tasks[:3]]
-        return list(dict.fromkeys(plain+focused))
+        return [task + ' ' + intent for task, intent in zip(tasks * 2,
+                ('does anyone', 'any app', 'I wish', 'frustrating', 'how do you'))]
     communities=[name for name in brief.get('subreddits',[]) if re.fullmatch(r'[A-Za-z0-9_]{2,40}',name)]
     scoped=[(name,tasks[index%len(tasks)]) for index,name in enumerate(communities[:3])]
     return [f'subreddit:{name} self:true {task}' for name,task in scoped]+[

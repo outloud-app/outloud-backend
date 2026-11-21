@@ -120,3 +120,50 @@ def fetch_recent(community):
             _cache.pop(next(iter(_cache)))
         _cache[key] = (time.monotonic(), results)
         return [dict(item) for item in results]
+
+
+def collect_communities(project, names, limit=3):
+    from live_discovery import cache_key
+    from research_retrieval import connect
+    key = cache_key(project)
+    valid = list(dict.fromkeys(name.lower() for name in names
+                              if isinstance(name, str) and re.fullmatch(r'[A-Za-z0-9_]{2,40}', name)))
+    observations = []
+    if not valid:
+        return observations
+    with connect() as db:
+        db.execute('CREATE TABLE IF NOT EXISTS subreddit_yield(project TEXT, community TEXT, checked REAL, '
+                   'fetched INTEGER, accepted INTEGER, PRIMARY KEY(project, community))')
+        previous = dict(db.execute('SELECT community, checked FROM subreddit_yield WHERE project=?', (key,)))
+    for name in sorted(valid, key=lambda name: previous.get(name, 0))[:limit]:
+        try:
+            rows = [row for row in fetch_recent(name) if
+                    re.match(r'https://(?:www\.)?reddit\.com/r/' + re.escape(name) + r'/', row['url'], re.I)]
+            status = 'completed'
+        except FeedUnavailable:
+            observations.append((name, [], 'unavailable'))
+            break
+        except (httpx.HTTPError, ValueError, ET.ParseError) as error:
+            status = 'inaccessible' if isinstance(error, httpx.HTTPStatusError) and error.response.status_code in (403,404) else 'unavailable'
+            rows = []
+        observations.append((name, rows, status))
+        with connect() as db:
+            db.execute('INSERT INTO subreddit_yield VALUES(?,?,?,?,0) ON CONFLICT(project,community) DO UPDATE SET '
+                       'checked=excluded.checked, fetched=subreddit_yield.fetched+excluded.fetched',
+                       (key, name, time.time(), len(rows)))
+    return observations
+
+
+def record_acceptances(project, observations, selected):
+    from live_discovery import cache_key
+    from research_retrieval import connect
+    accepted = {s['id'] for s in selected if s.get('intent') == 'conversations'}
+    summary = []
+    with connect() as db:
+        for name, rows, status in observations:
+            count = len(accepted.intersection(row['id'] for row in rows))
+            if count:
+                db.execute('UPDATE subreddit_yield SET accepted=accepted+? WHERE project=? AND community=?',
+                           (count, cache_key(project), name))
+            summary.append(dict(community=name, status=status, fetched=len(rows), accepted=count))
+    return summary

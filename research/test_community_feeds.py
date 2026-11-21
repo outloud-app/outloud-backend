@@ -66,3 +66,22 @@ def test_fresh_acquisition_replaces_search_slots_instead_of_expanding_budget():
  assert len(native)==len(indexed)<=24
  assert sum(query.startswith('community-feed:') for _,query in native)==3
  assert all('after:' in fresh_query(platform,query) for platform,query in indexed)
+
+
+def test_native_feed_rotation_yield_and_backoff(monkeypatch):
+    import community_feeds as feeds
+    from test_workspace_refresh import product
+    seen = []
+    def fetch(name):
+        seen.append(name)
+        if name == 'three':
+            raise feeds.FeedUnavailable()
+        return [dict(id=name, url=f'https://reddit.com/r/{name}/comments/abc/')]
+    monkeypatch.setattr(feeds, 'fetch_recent', fetch)
+    names = ['One', 'Two', 'Three', 'Four', '../invalid']
+    first = feeds.collect_communities(product(), names, limit=2)
+    assert seen == ['one', 'two']
+    report = feeds.record_acceptances(product(), first, [dict(id='two', intent='conversations')])
+    assert [row['accepted'] for row in report] == [0, 1]
+    assert feeds.collect_communities(product(), names, limit=2) == [('three', [], 'unavailable')]
+    assert seen == ['one', 'two', 'three']

@@ -480,7 +480,11 @@ def research_live(project,search=call_search,prior_candidates=(),on_progress=Non
                 try:
                     # Separate searches avoid one broad latest-results list
                     # exhausting the candidate pool. Each is budget-gated.
-                    discussions.append((platform,queries_for(project,platform)[:initial_query_limit()]))
+                    queries = queries_for(project,platform)
+                    if platform == 'Reddit' and os.environ.get('OUTLOUD_GLOBAL_REDDIT_SEARCH') != '1':
+                        from conversation_fill import scoped_queries
+                        queries = scoped_queries(queries, brief, platform)
+                    discussions.append((platform,queries[:initial_query_limit()]))
                 except ConversationUnavailable as exc:native_issues.append(str(exc))
                 except Exception:native_issues.append(platform+' conversation planning is temporarily unavailable.')
         elif acquisition=='native':native_issues.append('Native Reddit/X acquisition is disabled; web search was not substituted.')
@@ -514,6 +518,15 @@ def research_live(project,search=call_search,prior_candidates=(),on_progress=Non
                 native_issues.append(str(exc) if isinstance(exc,ConversationUnavailable) else 'Native source collection has not completed; only checked sources are shown.')
             else:
                 evaluate_early(rows)
+    feeds = []
+    if acquisition == 'native' and brief.get('subreddits'):
+        from community_feeds import collect_communities
+        feeds = collect_communities(project, brief['subreddits'])
+        for name, rows, status in feeds:
+            sources.extend(rows)
+            conversation_candidates.extend(rows)
+            collection_counts.append(dict(platform='Reddit', lane='conversations', query='community-feed:'+name,
+                                          returned=len(rows), status=status, source_ids=[row['id'] for row in rows]))
     official_sources=[]
     competitor_report={}
     if acquisition=='native' and callable(getattr(project,'model_dump',None)):
@@ -630,6 +643,9 @@ def research_live(project,search=call_search,prior_candidates=(),on_progress=Non
     quality['retrieval']={**retrieval_report,'acquisition':acquisition,'indexed_queries':len(plan) if acquisition=='indexed' else 0,
                           'native_collections':[{k:v for k,v in item.items() if k!='source_ids'} for item in collection_counts],
                           'conversation_query_yield':query_yield(collection_counts,checked_queries,selected)}
+    if feeds:
+        from community_feeds import record_acceptances
+        quality['retrieval']['subreddit_yield'] = record_acceptances(project, feeds, selected)
     if competitor_report:
         competitor_report['posts_accepted']=sum(source['intent']=='competitors' and source['id'] in official_ids for source in selected)
         quality['retrieval']['competitor_accounts']=competitor_report

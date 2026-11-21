@@ -95,7 +95,7 @@ def test_history_is_owner_scoped_requires_exact_brief_and_expires(monkeypatch):
     assert [source['id'] for source in result['conversations']]==['abc']
 
 
-def test_conversation_capacity_keeps_fifteen_per_network_and_uses_thirty_day_total():
+def test_conversation_capacity_keeps_five_per_network_and_uses_thirty_day_total():
     records=[]
     now=datetime.now(timezone.utc)
     for platform,count in [('X',66),('Reddit',15)]:
@@ -106,7 +106,7 @@ def test_conversation_capacity_keeps_fifteen_per_network_and_uses_thirty_day_tot
                 now-timedelta(days=8 if platform=='X' else 20,minutes=index)).isoformat())
             records.append(reviewed(source))
     selected,quality=select_results(product(),records,require_evaluation=True)
-    assert len(selected)==60 and quality['conversation_platform_counts']=={'Reddit':15,'X':45}
+    assert len(selected)==60 and quality['conversation_platform_counts']=={'Reddit':5,'X':55}
     assert quality['recent_conversation_count']==0
     assert not any(reason.startswith(('Conversations:','Reddit:','X:')) for reason in quality['blockers'])
 
@@ -119,8 +119,7 @@ def test_checked_workflow_discussion_is_labelled_without_implying_buying_intent(
             'evaluation':{'provider':'gemini','checked_at':now,'intent':'creative_reference',
                           'relevance':.82,'evidence_quote':quote,'need_type':'niche_discussion'}}
     selected,_=select_results(product(),[source],require_evaluation=True,native_only=True)
-    assert selected[0]['intent']=='conversations'
-    assert selected[0]['conversation_signal']=={'type':'discussion','quote':quote}
+    assert not selected
 
 
 def test_describing_my_app_does_not_make_an_audience_request_an_ad():

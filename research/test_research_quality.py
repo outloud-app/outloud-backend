@@ -316,9 +316,7 @@ def test_relevant_niche_question_is_distinguished_from_a_buying_need():
  s['evaluation']={'provider':'gemini','policy_version':17,'checked_at':'2026-11-20',
                   'intent':'creative_reference','relevance':.9,'evidence_quote':s['title'],'need_status':'unclear','need_type':'not_applicable'}
  chosen,_=select_results(PROJECT,[s],require_evaluation=True)
- assert chosen[0]['intent']=='conversations'
- assert chosen[0]['conversation_signal']['type']=='question'
- assert 'asking for a solution' not in chosen[0]['match_reason']
+ assert not chosen
 
 
 def test_general_outcome_advice_cannot_masquerade_as_workflow_need():
@@ -436,3 +434,32 @@ def test_explicit_request_for_automation_routes_to_conversations():
         'summary': 'Who has found something that works for automated strategies, with alerts and proper backtesting?',
     }
     assert route_source(post) == 'conversations'
+
+
+@pytest.mark.parametrize(('text','quote','kind'), [
+    ('Are there any alternative trading platforms that allow users to set alerts based on technical indicators?',
+     'Are there any alternative trading platforms that allow users to set alerts based on technical indicators?', 'software_recommendation'),
+    ('But there are a few things I would like to see improved. Better chart analysis and technical indicator options.',
+     'Better chart analysis and technical indicator options.', 'feature_request'),
+    ("I mostly use TradingView. I don't make enough to get the paid elite version now plus I can't justify spending that",
+     "I don't make enough to get the paid elite version now plus I can't justify spending that", 'software_recommendation'),
+])
+def test_verified_unresolved_request_with_natural_wording(text, quote, kind):
+    candidate = source(text)
+    candidate['evaluation'] = dict(provider='gemini', checked_at='checked', policy_version=17, intent='audience_problem',
+                                   relevance=.9, evidence_quote=text, request_quote=quote, need_status='unresolved', need_type=kind)
+    assert select_results(PROJECT, [candidate], require_evaluation=True)[0]
+
+
+def test_baseline_text_posts_cannot_be_promoted_from_creative_references():
+    import re
+    from pathlib import Path
+    audit = (Path(__file__).resolve().parents[1] / 'docs/volume-baseline-2026-11-21.md').read_text()
+    section = audit.split('## Text posts excluded from For You')[1].split('## Cached desktop')[0]
+    examples = re.findall(r'^- (Reddit|X) · \[(.*?)\]\((.*?)\)$', section, re.M)
+    assert len(examples) == 16
+    for platform, title, url in examples:
+        candidate = dict(source(title, platform), url=url)
+        candidate['evaluation'] = dict(provider='gemini', checked_at='checked', intent='creative_reference',
+                                       relevance=.95, need_type='niche_discussion', evidence_quote=title)
+        assert not select_results(PROJECT, [candidate], require_evaluation=True)[0]
