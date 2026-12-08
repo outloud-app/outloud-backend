@@ -5,6 +5,8 @@ import os
 import re
 import sqlite3
 import time
+import uuid
+from dataclasses import dataclass
 from datetime import datetime, timezone, timedelta
 from email.utils import parsedate_to_datetime
 from pathlib import Path
@@ -22,6 +24,23 @@ class ConversationUnavailable(Exception):
     """A collection failure must not masquerade as an empty search."""
 
 
+class XUpstreamWarning(ConversationUnavailable):
+    pass
+
+
+@dataclass(frozen=True)
+class ApifyXSearch:
+    name: str
+
+    def search(self, query, limit, wait_seconds, *, probe=False):
+        payload=search_input(query,limit,'X',x_adapter=self.name)
+        return collect_discussions(payload,limit,wait_seconds,'X',collector('X',x_adapter=self.name),probe=probe)
+
+
+def x_search_adapter(name=None):
+    return ApifyXSearch(name or os.environ.get('OUTLOUD_X_COLLECTOR','atomus'))
+
+
 def collector(platform,*,x_adapter=None):
     if platform=='Reddit':
         choice=os.environ.get('OUTLOUD_REDDIT_COLLECTOR','mineworks')
@@ -37,10 +56,23 @@ def collector(platform,*,x_adapter=None):
     raise ValueError('Unsupported X collector.')
 
 
+X_UPSTREAM_WARNING = re.compile(
+    r'no account in the pool|(?:account pool|upstream|search provider).{0,100}'
+    r'(?:unavailable|exhausted|rate.limited|unauthori[sz]ed|failed|timed out)|'
+    r'(?:warning|warn).{0,100}(?:rate limit|quota exceeded|authentication failed)',
+    re.I,
+)
+
+
 def check_collection(rows,platform):
     errors=[row for row in rows if isinstance(row,dict) and (row.get('error') or row.get('status')=='error' or row.get('_type')=='error')]
     if any(row.get('error_kind')=='search_pool_unavailable' for row in errors):
-        raise ConversationUnavailable('The X collector has no account available for search. Other sources can still be checked.')
+        raise XUpstreamWarning('The X collector has no account available for search.')
+    if platform=='X' and not any(row.get('url') or row.get('permalink') for row in rows if isinstance(row,dict)):
+        if any(X_UPSTREAM_WARNING.search(' '.join(str(row.get(field,'')) for field in
+               ('warning','warnings','error','errorDescription','message','statusMessage')))
+               for row in rows if isinstance(row,dict)):
+            raise XUpstreamWarning('The X collector reported an upstream search outage.')
     if not errors:return
     if any(row.get('error_kind')=='free_tier_limit' for row in errors):
         raise ConversationUnavailable(platform+' collection is paused because the provider free-tier quota is exhausted.')
@@ -255,7 +287,7 @@ def search_input(query, limit=20, platform='X',*,x_adapter=None):
         return {'scrapeType':'search','targets':[query.strip()],'maxItems':limit,'searchType':'latest',
                 'start':(datetime.now(timezone.utc)-timedelta(days=30)).date().isoformat(),
                 'tweetLanguage':'en','excludeReposts':True,'findEmails':False,'includeAbout':False}
-    collector(platform)
+    collector(platform,x_adapter=x_adapter)
     return {'searchType':'search','searchQuery':query.strip(),'sortOrder':'Latest',
             'since':(datetime.now(timezone.utc)-timedelta(days=30)).date().isoformat(),
             'maxItems':limit,'language':'en'}
@@ -306,9 +338,43 @@ def normalize(rows,platform='X',limit=20):
     return sources
 
 
+def adapter_health(db, adapter, fingerprint):
+    db.execute('''CREATE TABLE IF NOT EXISTS x_adapter_health(
+        adapter TEXT, owner TEXT, state TEXT, checked REAL, retry_after REAL, PRIMARY KEY(adapter,owner))''')
+    return db.execute('SELECT state,checked,retry_after FROM x_adapter_health WHERE adapter=? AND owner=?',
+                      (adapter,fingerprint or '')).fetchone()
+
+
+def record_x_health(db,adapter,fingerprint,state,started):
+    adapter_health(db,adapter,fingerprint)
+    now=time.time()
+    retry=now+900 if state=='failed' else 0
+    # An older concurrent success cannot clear a newer outage.
+    db.execute('''INSERT INTO x_adapter_health VALUES(?,?,?,?,?)
+        ON CONFLICT(adapter,owner) DO UPDATE SET state=excluded.state,checked=excluded.checked,
+        retry_after=excluded.retry_after WHERE x_adapter_health.retry_after<=? OR excluded.state='failed' ''',
+        (adapter,fingerprint or '',state,now,retry,started))
+
+
 def discover(query,limit=20,wait_seconds=0,platform='X',*,x_adapter=None):
-    payload=search_input(query,limit,platform,x_adapter=x_adapter)
-    return collect_discussions(payload,limit,wait_seconds,platform,collector(platform,x_adapter=x_adapter))
+    if platform=='X':
+        adapter=x_search_adapter(x_adapter) if x_adapter is None or isinstance(x_adapter,str) else x_adapter
+        return adapter.search(query,limit,wait_seconds)
+    payload=search_input(query,limit,platform)
+    return collect_discussions(payload,limit,wait_seconds,platform,collector(platform))
+
+
+def canary():
+    from provider_budget import BudgetExceeded
+    adapter=x_search_adapter()
+    try:
+        # Probe records must never enter the product corpus or the yield stats.
+        rows=adapter.search('weather forecast',1,25,probe=True)
+    except (BudgetExceeded,ProviderNotConfigured) as error:
+        return {'adapter':adapter.name,'status':'not_run','reason':type(error).__name__}
+    except Exception as error:
+        return {'adapter':adapter.name,'status':'failed','reason':type(error).__name__}
+    return {'adapter':adapter.name,'status':'healthy' if rows else 'empty','returned':len(rows)}
 
 
 def discover_replies(url,limit=20,wait_seconds=0):
@@ -335,14 +401,16 @@ def search_pool_unavailable(run):
         response.raise_for_status()
     except httpx.HTTPError:
         return False
-    return 'no account in the pool can do SearchTimeline:posts' in response.text
+    return bool(X_UPSTREAM_WARNING.search(response.text[:1_000_000]))
 
 
-def collect_discussions(payload,limit,wait_seconds,platform,provider,*,root=None):
+def collect_discussions(payload,limit,wait_seconds,platform,provider,*,root=None,probe=False):
     actor,prefix,cap=provider
     fingerprint=credential_fingerprint()
     digest=hashlib.sha256(json.dumps(payload,sort_keys=True).encode()).hexdigest()
     key=prefix+digest+(':'+fingerprint if fingerprint else '')
+    if probe:key+=':canary:'+uuid.uuid4().hex
+    started=time.time()
     path=Path(os.environ.get('OUTLOUD_PROVIDER_CACHE',str(Path(__file__).parent/'.data/provider-media.sqlite3')))
     def start():
         with sqlite3.connect(path,timeout=15) as db:
@@ -350,6 +418,10 @@ def collect_discussions(payload,limit,wait_seconds,platform,provider,*,root=None
             # original failure until its monthly reset instead of paying for
             # another doomed run for each new product.
             check_recent_quota(db,platform,prefix)
+            if platform=='X':
+                health=adapter_health(db,prefix,fingerprint)
+                if health and health[2]>time.time():
+                    raise ConversationUnavailable('The configured X adapter is temporarily paused after an upstream failure.')
         if os.environ.get('OUTLOUD_CONVERSATION_START_ALLOWED')!='1' or not os.environ.get('APIFY_TOKEN'):
             raise ProviderNotConfigured('New native conversation collection is paused.')
         from native_access import require,actor_start
@@ -360,21 +432,29 @@ def collect_discussions(payload,limit,wait_seconds,platform,provider,*,root=None
             params={'maxTotalChargeUsd':cap,'maxItems':limit,'timeout':90},json=payload,timeout=20)
         return {'run_id':data['id'],'dataset_id':data['defaultDatasetId'],'credential_fingerprint':fingerprint,'dataset_limit':limit}
     can_start=os.environ.get('OUTLOUD_CONVERSATION_START_ALLOWED')=='1'
-    run,rows,observed=cached_collection(key,path,start,max_age=21600 if can_start else None)
-    if rows is None:
+    run,rows,observed=cached_collection(key,path,start,max_age=21600 if can_start else None,
+        failed_rows=lambda rows:any(row.get('error') or row.get('warning') for row in rows if isinstance(row,dict)))
+    fresh=rows is None
+    if fresh:
         deadline=time.monotonic()+min(max(wait_seconds,0),90)
         while True:
             try:rows=collect_media_run(run);break
             except MediaPending:
                 if time.monotonic()>=deadline:raise
                 time.sleep(min(1,max(0,deadline-time.monotonic())))
-        if not rows and prefix=='native-x-raven-v1:':
-            if search_pool_unavailable(run):
-                rows=[{'error':True,'error_kind':'search_pool_unavailable'}]
+        if not rows and platform=='X' and (X_UPSTREAM_WARNING.search(run.get('_actor_status_message',''))
+                                              or search_pool_unavailable(run)):
+            rows=[{'error':True,'error_kind':'search_pool_unavailable'}]
         observed=time.time()
         with sqlite3.connect(path,timeout=15) as db:
             db.execute('UPDATE media_jobs SET rows=?,created=? WHERE key=?',(json.dumps(rows),observed,key))
-    check_collection(rows,platform)
+    try:
+        check_collection(rows,platform)
+    except ConversationUnavailable:
+        if platform=='X' and fresh:
+            with sqlite3.connect(path,timeout=15) as db:
+                record_x_health(db,prefix,fingerprint,'failed',started)
+        raise
     context=None
     if root:
         parent=next((row for row in rows if str(row.get('id'))==root),None)
@@ -389,6 +469,10 @@ def collect_discussions(payload,limit,wait_seconds,platform,provider,*,root=None
     for source in sources:
         source['metrics']['checked_at']=datetime.fromtimestamp(observed,timezone.utc).isoformat()
         if context:source['thread_context']=context
-    from research_providers import remember_public_sources
-    remember_public_sources(sources)
+    if platform=='X' and fresh:
+        with sqlite3.connect(path,timeout=15) as db:
+            record_x_health(db,prefix,fingerprint,'healthy' if sources else 'empty',started)
+    if not probe:
+        from research_providers import remember_public_sources
+        remember_public_sources(sources)
     return sources

@@ -56,7 +56,7 @@ def test_native_request_never_launches_indexed_search(monkeypatch):
     assert result['planning_mode']=='native_product_brief'
     assert len(result['conversations'])==1
     collections=result['quality_report']['retrieval']['native_collections']
-    assert sum(run.get("collector")=="xquik" for run in collections)==3
+    assert all(run.get("collector")!="xquik" for run in collections)
     assert any(run.get("phase")=="fill" and run["platform"]=="Reddit" for run in collections)
     assert sum(run['returned'] for run in collections)==1
     assert all(run['status']=='completed' for run in collections)

@@ -6,7 +6,7 @@ import os
 from datetime import datetime, timedelta, timezone
 
 
-def fill(project, selected, quality, on_progress=None, *, brief=None, observed=None, evaluation_failures=None, attempted=()):
+def fill(project, selected, quality, on_progress=None, *, brief=None, observed=None, evaluation_failures=None, attempted=(), skip_x=False):
     if os.environ.get('OUTLOUD_CONVERSATION_START_ALLOWED')!='1':
         return selected,quality,[],[]
     from native_conversations import ConversationUnavailable,queries_for,discover,discover_replies,initial_query_limit,candidate_limit
@@ -19,20 +19,13 @@ def fill(project, selected, quality, on_progress=None, *, brief=None, observed=N
         return sum(source.get('intent') == 'conversations' for source in selected) < CONVERSATION_STRETCH_TARGET
 
     for platform in ('X','Reddit'):
-        if not needs_more():continue
-        use_fallback=platform=='X' and (bool(brief) or callable(getattr(project,'model_dump',None))) and os.environ.get('OUTLOUD_X_COLLECTOR')!='xquik'
+        if not needs_more() or (platform=='X' and skip_x):continue
         try:
-            try:
-                plan=queries_for(project,platform)[:3]
-            except ConversationUnavailable:
-                if not use_fallback:raise
-                plan=queries_for(project,platform,x_adapter='xquik')[:3]
-                available=[]
-            else:
-                allow_global = platform != 'Reddit' or os.environ.get('OUTLOUD_GLOBAL_REDDIT_SEARCH') == '1'
-                remaining = plan[initial:] if allow_global else []
-                scoped = scoped_queries(plan, brief, platform, observed=observed or [], project=project)
-                available = [q for q in dict.fromkeys(remaining + scoped) if (platform, q) not in attempted]
+            plan=queries_for(project,platform)[:3]
+            allow_global = platform != 'Reddit' or os.environ.get('OUTLOUD_GLOBAL_REDDIT_SEARCH') == '1'
+            remaining = plan[initial:] if allow_global else []
+            scoped = scoped_queries(plan, brief, platform, observed=observed or [], project=project)
+            available = [q for q in dict.fromkeys(remaining + scoped) if (platform, q) not in attempted]
         except Exception as error:
             collections.append({'platform':platform,'lane':'conversations','phase':'fill','returned':0,'status':'unavailable','error_type':type(error).__name__})
             issues.append(platform+' conversation planning could not finish.')
@@ -41,10 +34,7 @@ def fill(project, selected, quality, on_progress=None, *, brief=None, observed=N
         from provider_budget import BudgetExceeded
         examined={source['id'] for source in selected}
         targets=[]
-        if use_fallback:
-            # The initial pass already queried the primary adapter.
-            targets.extend((query,'xquik') for query in alternate_x_queries(project,plan,brief))
-        if platform=='X' and (selected or observed):
+        if platform=='X' and os.environ.get('OUTLOUD_X_COLLECTOR')=='raven' and (selected or observed):
             targets.extend((url,'thread') for url in thread_seeds(project,selected,observed or []))
         targets.extend((query,'search') for query in available)
         unavailable=set()
@@ -55,12 +45,9 @@ def fill(project, selected, quality, on_progress=None, *, brief=None, observed=N
                 details={'seed_url':target}
             else:
                 details={'query':target}
-                if method=='xquik':details['collector']='xquik'
             try:
                 if method=='thread':
                     rows=discover_replies(target,20,20)
-                elif method=='xquik':
-                    rows=discover(target,candidate_limit(platform,x_adapter='xquik'),45,platform,x_adapter='xquik')
                 else:
                     rows=discover(target,candidate_limit(platform),90,platform)
                 if observed is not None:observed.extend(rows)
@@ -84,18 +71,6 @@ def fill(project, selected, quality, on_progress=None, *, brief=None, observed=N
                 if isinstance(error,BudgetExceeded):break
                 if isinstance(error,ConversationUnavailable):unavailable.add(method)
     return selected,quality,collections,issues
-
-
-def alternate_x_queries(project,plan,brief):
-    from native_collection import activity_phrases, contextual_query
-    import re
-    seeds=[query for query in plan if re.fullmatch(r"[\w '-]{3,80}",query)]
-    seeds=list(dict.fromkeys([*seeds,*activity_phrases(project,brief)]))
-    if not seeds or not callable(getattr(project,'model_dump',None)):return plan[:2]
-    # Try distinct customer vocabulary and an earlier part of the same 30-day window.
-    cutoff=(datetime.now(timezone.utc)-timedelta(days=7)).date().isoformat()
-    queries=[contextual_query(project, seed) for seed in seeds[:2]]
-    return [*queries,f'{queries[0]} until:{cutoff}']
 
 
 def scoped_queries(plan,brief,platform,*,observed=(),project=None):

@@ -328,3 +328,27 @@ def test_empty_success_with_search_pool_outage_is_unavailable(monkeypatch):
     assert native.search_pool_unavailable({'run_id':'abc'})
     with pytest.raises(native.ConversationUnavailable,match='no account available'):
         native.check_collection([{'error':True,'error_kind':'search_pool_unavailable'}],'X')
+
+
+def test_pluggable_x_adapter_uses_the_same_search_entry_point():
+    class Adapter:
+        def search(self, query, limit, wait_seconds):
+            return [(query, limit, wait_seconds)]
+
+    assert native.discover('market problem', 2, 1, x_adapter=Adapter()) == [('market problem', 2, 1)]
+
+
+def test_canary_uses_probe_mode_and_a_single_result(monkeypatch):
+    class Adapter:
+        name = 'fixture'
+        def search(self, query, limit, wait_seconds, *, probe):
+            assert query and limit == 1 and probe
+            return [{}]
+
+    monkeypatch.setattr(native,'x_search_adapter',Adapter)
+    assert native.canary() == {'adapter':'fixture','status':'healthy','returned':1}
+
+
+def test_warning_dataset_exposes_x_failure():
+    with pytest.raises(native.XUpstreamWarning):
+        native.check_collection([{'warning':'The upstream search provider is unavailable'}],'X')

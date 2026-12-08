@@ -619,7 +619,7 @@ def normalize_media(row,platform):
 class MediaPending(Exception):pass
 
 
-def cached_collection(key,path,start,*,max_age=None,empty_max_age=900):
+def cached_collection(key,path,start,*,max_age=None,empty_max_age=900,failed_rows=None):
     """Deduplicate one paid start without holding SQLite during network I/O.
 
     A per-query process lock permits unrelated platform searches to start in
@@ -641,7 +641,8 @@ def cached_collection(key,path,start,*,max_age=None,empty_max_age=900):
         # and paused collection may still read old records without paying again.
         if previous:
             rows=json.loads(previous[1]) if previous[1] is not None else None
-            age_limit=min(max_age,empty_max_age) if max_age is not None and rows == [] else max_age
+            empty_or_failed=rows is not None and (not rows or (failed_rows and failed_rows(rows)))
+            age_limit=min(max_age,empty_max_age) if max_age is not None and empty_or_failed else max_age
             if rows is None or age_limit is None or time.time()-previous[2] < age_limit:
                 return json.loads(previous[0]),rows,previous[2]
         run=start()
@@ -663,6 +664,7 @@ def collect_media_run(run,client=None):
     def read(http):
         response=http.get('https://api.apify.com/v2/actor-runs/'+run['run_id'],headers={'Authorization':'Bearer '+token},params={'waitForFinish':12})
         response.raise_for_status();data=response.json()['data']
+        run['_actor_status_message']=str(data.get('statusMessage') or '')
         if data['status'] in ('READY','RUNNING','TIMING-OUT','ABORTING'):raise MediaPending('Media measurements are still being collected.')
         if data.get('usageTotalUsd') is not None:
             from native_conversations import credential_fingerprint

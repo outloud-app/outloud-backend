@@ -43,7 +43,7 @@ def test_failed_expansion_keeps_checked_cards_and_does_not_repeat_request(monkey
     assert 'private' not in str(issues)
 
 
-def test_sparse_x_feed_tries_a_second_native_collector(monkeypatch):
+def test_sparse_x_feed_does_not_start_an_unselected_collector(monkeypatch):
     monkeypatch.setenv('OUTLOUD_CONVERSATION_START_ALLOWED', '1')
     monkeypatch.setenv('OUTLOUD_X_COLLECTOR', 'raven')
     monkeypatch.setattr(native, 'queries_for', lambda project, platform: ['chart alerts', 'market scanner', 'trade watchlist'])
@@ -56,8 +56,5 @@ def test_sparse_x_feed_tries_a_second_native_collector(monkeypatch):
     monkeypatch.setattr(native, 'discover', discover)
     _, _, diagnostics, _ = fill(object(), [], {'rejected': []}, brief={'subreddits': []})
 
-    assert calls[:2] == [
-        ('X', 'chart alerts', 60, 'xquik'),
-        ('X', 'market scanner', 60, 'xquik'),
-    ]
-    assert all(row['collector'] == 'xquik' for row in diagnostics[:2])
+    assert calls and all(adapter is None for _, _, _, adapter in calls)
+    assert all('collector' not in row for row in diagnostics)

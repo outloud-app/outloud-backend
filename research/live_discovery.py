@@ -465,6 +465,7 @@ def _research_live(project,search,prior_candidates,on_progress,before_search,sco
         return parse_results(search(query,objective+(f' Audience discussions must be published on or after {cutoff}. Return publication dates; exclude older or undated discussions.' if platform in ('Reddit','X') else ' Include established popular niche creatives from the last 12 months as well as recent posts.')),project)
     # The connected Apify free account permits five active runs. Leave one
     # slot free instead of launching six actors and losing a whole platform.
+    x_canary=None
     conversation_candidates=[]
     early_checked=[]
     early_failures=list(planning_failures)
@@ -529,7 +530,14 @@ def _research_live(project,search,prior_candidates,on_progress,before_search,sco
         discussions=[]
         if can_plan_native and os.environ.get('OUTLOUD_CONVERSATION_START_ALLOWED')=='1':
             from native_conversations import discover as native_discussions,queries_for,ConversationUnavailable,initial_query_limit,candidate_limit
+            if provider['media'] and os.environ.get('APIFY_TOKEN'):
+                from native_conversations import canary
+                x_canary=canary()
+                if x_canary['status']=='failed':
+                    native_issues.append('The configured X adapter failed its canary search.')
             for platform in ('X','Reddit'):
+                if platform=='X' and x_canary and x_canary['status']=='failed':
+                    continue
                 try:
                     # Separate searches avoid one broad latest-results list
                     # exhausting the candidate pool. Each is budget-gated.
@@ -693,7 +701,8 @@ def _research_live(project,search,prior_candidates,on_progress,before_search,sco
     if acquisition=='native':
         from conversation_fill import fill
         selected,quality,filled,fill_issues=fill(project,selected,quality,on_progress,brief=brief,observed=conversation_candidates,evaluation_failures=evaluation_failures,
-                                              attempted={(platform,q) for platform,queries in discussions for q in queries})
+                                              attempted={(platform,q) for platform,queries in discussions for q in queries},
+                                              skip_x=bool(x_canary and x_canary['status']=='failed'))
         collection_counts.extend(filled)
         native_issues.extend(fill_issues)
         from native_collection import fill_for_you
@@ -706,7 +715,7 @@ def _research_live(project,search,prior_candidates,on_progress,before_search,sco
     from native_conversations import query_yield
     checked_queries=cached_evaluations(project,conversation_candidates) if config['enabled'] and config['evaluation'] else []
     quality['retrieval']={**retrieval_report,'acquisition':acquisition,'indexed_queries':len(plan) if acquisition=='indexed' else 0,
-                          'source_discovery':locations,'native_collections':[{k:v for k,v in item.items() if k!='source_ids'} for item in collection_counts],
+                          'source_discovery':locations,'x_canary':x_canary,'native_collections':[{k:v for k,v in item.items() if k!='source_ids'} for item in collection_counts],
                           'conversation_query_yield':query_yield(collection_counts,checked_queries,selected)}
     if feeds:
         from community_feeds import record_acceptances
