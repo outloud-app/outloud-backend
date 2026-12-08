@@ -12,7 +12,7 @@ from product_profile import clean, profile_for, terms
 from research_quality import select_results, MAX_RESULTS, LANE_LIMITS
 
 ENDPOINT='https://mcp.exa.ai/mcp'
-VERSION=31
+VERSION=32
 
 class ResearchUnavailable(Exception):
     def __init__(self, message, failures=()):
@@ -384,6 +384,7 @@ def research_live(project,search=call_search,prior_candidates=(),on_progress=Non
             return refresh(project,snapshot,candidates=stored,native_only=acquisition=='native')
         except NativeAccessUnavailable as error:raise ResearchUnavailable(str(error)) from None
     brief={}
+    planning_failures=[]
     if provider['enabled'] and provider['evaluation']:
         try:
             brief=search_brief(project)
@@ -392,7 +393,10 @@ def research_live(project,search=call_search,prior_candidates=(),on_progress=Non
             planning_mode='semantic_phrases'
         except BudgetExceeded as error:
             failure = evaluation_failure(error, 0)
-            raise ResearchUnavailable(failure['message'], [failure]) from None
+            if acquisition!='native' or os.environ.get('OUTLOUD_SOURCE_DISCOVERY')!='1':
+                raise ResearchUnavailable(failure['message'], [failure]) from None
+            planning_failures.append(failure)
+            planning_mode='native_product_brief'
         except Exception as error:
             failure = evaluation_failure(error, 0)
             native_issues.append('Product query planning: ' + failure['message'])
@@ -401,6 +405,15 @@ def research_live(project,search=call_search,prior_candidates=(),on_progress=Non
             # Native adapters plan their own queries using the product brief.
             # A missing indexed search plan must not block those adapters.
             planning_mode='native_product_brief'
+    locations={}
+    if acquisition=='native' and os.environ.get('OUTLOUD_SOURCE_DISCOVERY')=='1' and provider['enabled']:
+        from source_discovery import source_locations
+        from app import page_metadata
+        locations=source_locations(project,call_search,page_metadata,
+            want_publishers=not project.competitors and sum(s.get('competitor') is True for s in reusable)<15,
+            want_communities=not brief.get('subreddits'),before_search=before_search)
+        brief={**brief,'subreddits':brief.get('subreddits') or locations['subreddits']}
+        native_issues.extend(locations['issues'])
     can_plan_native=planning_mode in ('semantic_phrases','native_product_brief')
     plan=plan[:24]
     if on_progress:on_progress({'stage':'collecting','discover':[s for s in reusable if s['section']=='discover'],'conversations':[s for s in reusable if s['section']=='conversations']})
@@ -416,7 +429,7 @@ def research_live(project,search=call_search,prior_candidates=(),on_progress=Non
     # slot free instead of launching six actors and losing a whole platform.
     conversation_candidates=[]
     early_checked=[]
-    early_failures=[]
+    early_failures=list(planning_failures)
     early_attempted=set()
 
     def publish_checked(rows):
@@ -538,7 +551,7 @@ def research_live(project,search=call_search,prior_candidates=(),on_progress=Non
     competitor_report={}
     if acquisition=='native' and callable(getattr(project,'model_dump',None)):
         from competitor_accounts import collect_for_project
-        official_sources,competitor_report=collect_for_project(project)
+        official_sources,competitor_report=collect_for_project(project, located=locations['publishers']) if locations.get('publishers') else collect_for_project(project)
         official_sources=merge_candidates(official_sources)
         sources.extend(official_sources)
     evaluation_error=None
@@ -655,7 +668,7 @@ def research_live(project,search=call_search,prior_candidates=(),on_progress=Non
     from native_conversations import query_yield
     checked_queries=cached_evaluations(project,conversation_candidates) if config['enabled'] and config['evaluation'] else []
     quality['retrieval']={**retrieval_report,'acquisition':acquisition,'indexed_queries':len(plan) if acquisition=='indexed' else 0,
-                          'native_collections':[{k:v for k,v in item.items() if k!='source_ids'} for item in collection_counts],
+                          'source_discovery':locations,'native_collections':[{k:v for k,v in item.items() if k!='source_ids'} for item in collection_counts],
                           'conversation_query_yield':query_yield(collection_counts,checked_queries,selected)}
     if feeds:
         from community_feeds import record_acceptances

@@ -210,7 +210,7 @@ def reciprocal_handle(rows, name, platform):
     return next(iter(verified)) if len(verified)==1 else None
 
 
-def collect_for_project(project,*,suggestions=()):
+def collect_for_project(project,*,suggestions=(),located=None):
     from datetime import datetime,timezone
     from live_discovery import cache_key
     from native_conversations import normalize
@@ -221,24 +221,27 @@ def collect_for_project(project,*,suggestions=()):
     cached={(name,platform):(handle,basis) for name,platform,handle,basis in account_rows(project)}
     inferred={name:{'profiles':{},'domain':None} for name in suggestions[:3] if name not in given}
     targets={**inferred,**given,**{name:given.get(name,inferred.get(name,{'profiles':{},'domain':None})) for name,_ in cached}}
+    located=located or {}
+    targets={**located,**targets}
     output=[]
-    report={'competitors_given':list(given),'competitors_discovered':list(inferred),'accounts_verified':[],'posts_collected':0,'posts_accepted':0}
+    report={'competitors_given':list(given),'competitors_discovered':list(dict.fromkeys([*inferred,*located])),'accounts_verified':[],'posts_collected':0,'posts_accepted':0}
     if os.environ.get('OUTLOUD_MEDIA_SEARCH_ALLOWED')!='1' or os.environ.get('OUTLOUD_MEDIA_START_ALLOWED')!='1':
         return output,report
     for name,definition in targets.items():
         if suggestions and name not in inferred:continue
-        linked=publisher_links(definition['website']) if definition.get('website') and any(
+        linked=publisher_links(definition['website']) if name not in located and definition.get('website') and any(
             (name,platform) not in cached and platform not in definition['profiles'] for platform in PLATFORMS
         ) else {}
         for platform in PLATFORMS:
-            if name not in given and name not in inferred and (name,platform) not in cached:continue
+            if name in located and platform not in located[name]['profiles']:continue
+            if name not in located and name not in given and name not in inferred and (name,platform) not in cached:continue
             if platform=='TikTok' and os.environ.get('OUTLOUD_TIKTOK_EVALUATION_APPROVED')!='1':continue
             try:
-                if (name,platform) in cached:
+                if (name,platform) in cached and name not in located:
                     handle,basis=cached[name,platform]
                 else:
-                    handle=definition['profiles'].get(platform)
-                    basis='supplied_profile'
+                    handle=located.get(name,definition)['profiles'].get(platform)
+                    basis='official_product_site' if name in located else 'supplied_profile'
                     if not handle:
                         handle=linked.get(platform)
                         basis='official_product_site'
@@ -261,7 +264,8 @@ def collect_for_project(project,*,suggestions=()):
                 for source in sources:
                     source['metrics']['checked_at']=datetime.fromtimestamp(observed,timezone.utc).isoformat()
                 output.extend(sources)
-            except (BudgetExceeded,NativeCapacityUnavailable):
+            except (BudgetExceeded,NativeCapacityUnavailable) as error:
+                report.setdefault('unavailable',[]).append({'competitor':name,'platform':platform,'reason':type(error).__name__})
                 report['posts_collected']=len(output)
                 remember_public_sources(output)
                 return output,report

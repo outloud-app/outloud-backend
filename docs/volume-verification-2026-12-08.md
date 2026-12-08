@@ -46,3 +46,15 @@ The opening balance reflects a $1.550197 credit against documented November rese
 **Unit tests only or offline replay.** Failure classification, partial batch recovery, canonical archive merging and expiry, competitor account expiry and lookup, publisher and buyer evidence gates, and the 30-total / five-per-platform rule have deterministic coverage. The final builder-solicitation correction removed one Watchers lead on replay. Missing verdicts show that collecting more sources than the old shortlist does not guarantee completed evaluations.
 
 The backend suite passed all 410 tests. The macOS Debug build succeeded and the workspace script passed project isolation, persistence, research routing and source checks. The build used disabled code signing.
+
+## Automatic source discovery follow-up
+
+The local live service can now look up publisher websites and relevant Reddit communities directly from a project brief. Only original native posts with the required evidence can enter the feed. The release threshold for Conversations is now 15 total across supported sources, with 30 as the stretch goal.
+
+A live KilnQueue discovery probe made three public search requests. It identified seven candidate publisher sites and two communities, r/pottery and r/ceramics. The publisher verifier followed Kiln Fire's site to its brand-matched Instagram handle, kilnfireapp. It excluded credit links to a differently named account on another site. A historical studio operator's discussion about kiln booking identified an audience, but exceeded the 30-day lead window.
+
+The integrated refresh returned 13 For You, zero Competitors and zero Conversations. It verified one account, collected zero posts from it and obtained no current community feed rows. Gross new provider reservations were $0. The lifetime ledger stood at $99.992305, leaving $0.007695 below the hard ceiling. This run verifies automatic discovery only. The effect on published volume with available paid collection and evaluation remains unmeasured.
+
+All 13 December 8 empty searches from the Raven X adapter had the same upstream account-pool exhaustion warning despite successful actor exits. The backend now recognizes that condition and pauses new searches on that adapter for 15 minutes. This evidence applies to that adapter, not to every Apify actor. Earlier Instagram collection returned original rows.
+
+Under a release requirement of 15 qualifying competitor posts and 15 recent conversations for an unfamiliar project, this is a no-go. The evidence supports monitoring a publisher once found. It does not yet establish enough current public buyer conversations across niches.
