@@ -37,8 +37,14 @@ def assess(project,workspace,now=None):
     conversation_targets={platform:{'target':MIN_CONVERSATIONS_PER_PLATFORM,'checked_matches':count,
                                      'shortfall':max(0,MIN_CONVERSATIONS_PER_PLATFORM-count)}
                           for platform,count in platform_counts.items()}
+    target_volume_met=all(v['shortfall']==0 for v in (*lanes.values(),*conversation_targets.values()))
+    run=workspace.get('automatic_first_run') or {}
+    automatic_volume_met=(target_volume_met and run.get('release_checks_passed') is True
+        and all(run.get('lanes',{}).get(lane,0)>=minimum for lane,minimum in TARGETS.items())
+        and all(run.get('conversation_platforms',{}).get(platform,0)>=MIN_CONVERSATIONS_PER_PLATFORM for platform in ('X','Reddit')))
     return {'name':project.name,'quality_policy':QUALITY_VERSION,'lanes':lanes,
-            'target_volume_met':all(v['shortfall']==0 for v in (*lanes.values(),*conversation_targets.values())),
+            'target_volume_met':target_volume_met,'automatic_volume_met':automatic_volume_met,
+            'automatic_first_run':run or None,
             'conversation_targets':conversation_targets,
             'selection_capacity':MAX_RESULTS,'target_total':sum(TARGETS.values()),
             'capacity_supports_target':all(LANE_LIMITS[lane]>=target for lane,target in TARGETS.items()),

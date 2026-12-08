@@ -393,7 +393,9 @@ def research_live(project,search=call_search,prior_candidates=(),on_progress=Non
         except BudgetExceeded as error:
             failure = evaluation_failure(error, 0)
             raise ResearchUnavailable(failure['message'], [failure]) from None
-        except Exception:
+        except Exception as error:
+            failure = evaluation_failure(error, 0)
+            native_issues.append('Product query planning: ' + failure['message'])
             if acquisition!='native':
                 raise ResearchUnavailable('Product analysis is temporarily unavailable. Your project is saved; retry research without entering it again.') from None
             # Native adapters plan their own queries using the product brief.
@@ -484,6 +486,11 @@ def research_live(project,search=call_search,prior_candidates=(),on_progress=Non
                     if platform == 'Reddit' and os.environ.get('OUTLOUD_GLOBAL_REDDIT_SEARCH') != '1':
                         from conversation_fill import scoped_queries
                         queries = scoped_queries(queries, brief, platform)
+                    if platform == 'X':
+                        from conversation_fill import scoped_queries
+                        focused = scoped_queries(queries, brief, platform)
+                        if focused:
+                            queries = [queries[0], *focused]
                     discussions.append((platform,queries[:initial_query_limit()]))
                 except ConversationUnavailable as exc:native_issues.append(str(exc))
                 except Exception:native_issues.append(platform+' conversation planning is temporarily unavailable.')
@@ -629,11 +636,16 @@ def research_live(project,search=call_search,prior_candidates=(),on_progress=Non
     selected,quality=select_results(project,reusable+early_checked+sources+conversation_checked,require_evaluation=config['enabled'] and config['evaluation'],native_only=acquisition=='native')
     if acquisition=='native':
         from conversation_fill import fill
-        selected,quality,filled,fill_issues=fill(project,selected,quality,on_progress,brief=brief,observed=conversation_candidates,evaluation_failures=evaluation_failures)
+        selected,quality,filled,fill_issues=fill(project,selected,quality,on_progress,brief=brief,observed=conversation_candidates,evaluation_failures=evaluation_failures,
+                                              attempted={(platform,q) for platform,queries in discussions for q in queries})
         collection_counts.extend(filled)
         native_issues.extend(fill_issues)
+        from native_collection import fill_for_you
+        used={(task['platform'],query.casefold()) for task in media_tasks for query in task['phrases']}
+        selected,quality,extra_media=fill_for_you(project,brief,selected,quality,used,on_progress=on_progress)
+        collection_counts.extend(extra_media)
         from competitor_fill import fill as fill_competitors
-        selected,quality,publisher_collections=fill_competitors(project,selected,quality,checked_sources=sources+conversation_checked,evaluation_failures=evaluation_failures)
+        selected,quality,publisher_collections=fill_competitors(project,selected,quality,checked_sources=sources+conversation_checked,brief=brief,evaluation_failures=evaluation_failures)
         collection_counts.extend(publisher_collections)
     from native_conversations import query_yield
     checked_queries=cached_evaluations(project,conversation_candidates) if config['enabled'] and config['evaluation'] else []

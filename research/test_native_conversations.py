@@ -233,7 +233,7 @@ def test_scoped_reddit_queries_use_provider_community_filter(monkeypatch):
     monkeypatch.setenv('OUTLOUD_REDDIT_COLLECTOR','harshmaur')
     payload=native.search_input('subreddit:MealPrep self:true "meal logging"',platform='Reddit')
     assert payload['withinCommunity']=='MealPrep'
-    assert payload['searchTerms']==['self:true "meal logging"']
+    assert payload['searchTerms']==['"meal logging"']
     assert payload['searchSort']=='relevance' and payload['searchTime']=='month'
 
 

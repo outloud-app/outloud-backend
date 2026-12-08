@@ -30,6 +30,7 @@ def profile(value):
         return None
     if url.scheme!='https' or url.username or url.password or port not in (None,443):return None
     host=(url.hostname or '').removeprefix('www.')
+    if host=='twitter.com':host='x.com'
     platform=next((p for p,(_,domain,_) in PLATFORMS.items() if domain.removeprefix('www.')==host),None)
     handle=url.path.strip('/').removeprefix('@')
     if not platform or not _HANDLE.fullmatch(handle) or handle.casefold() in {'search','explore','home','login','i','p','reel'}:return None
@@ -37,7 +38,7 @@ def profile(value):
     return platform,handle.casefold()
 
 
-def official_handle(row, name, domain=None):
+def matching_profile(row, name):
     identity=row.get('authorMeta') or row.get('author') or row
     if not isinstance(identity,dict):return None
     handle=identity.get('uniqueId') or identity.get('username') or identity.get('screen_name') or identity.get('userName')
@@ -57,8 +58,16 @@ def official_handle(row, name, domain=None):
         value=identity.get(key)
         if isinstance(value,dict):value=value.get('link') or value.get('expanded_url')
         if isinstance(value,str):links.extend(re.findall(r'https://[^\s<>"]+',value))
+    return handle.casefold(),list(dict.fromkeys(link.rstrip('.,)') for link in links))
+
+
+def official_handle(row, name, domain=None):
+    match=matching_profile(row,name)
+    if not match:return None
+    handle,links=match
     for link in links:
-        link=urlsplit(link.rstrip('.,)'))
+        try:link=urlsplit(link)
+        except ValueError:continue
         if link.username or link.password:continue
         hostname=(link.hostname or '').removeprefix('www.')
         path_tokens={brand(re.sub(r'^id\d+$','',part)) for part in link.path.split('/')}
@@ -89,7 +98,7 @@ def actor_input(platform,target,posts):
         if posts:return {'username':[target],'resultsLimit':20,'onlyPostsNewerThan':'12 months','skipPinnedPosts':True}
         return {'search':target,'searchType':'profile','searchLimit':5,'resultsType':'details'}
     return {'scrapeType':'userPosts' if posts else 'search','targets':[target],
-            'maxItems':20 if posts else 5,'searchType':'latest','excludeReposts':True,
+            'maxItems':20 if posts else 5,'searchType':'latest' if posts else 'people','excludeReposts':True,
             'findEmails':False,'includeAbout':False}
 
 
@@ -108,12 +117,12 @@ def collect(platform,target,posts):
     if fingerprint:key+=':'+fingerprint
     def start():
         require()
-        authorize('apify-competitor-account-'+platform.lower(),cap)
-        data=actor_start(httpx.post,'https://api.apify.com/v2/acts/'+actor+'/runs',json=payload,
+        reservation = authorize('apify-competitor-account-'+platform.lower(),cap)
+        data=actor_start(httpx.post,'https://api.apify.com/v2/acts/'+actor+'/runs',reservation=reservation,json=payload,
             headers={'Authorization':'Bearer '+os.environ['APIFY_TOKEN']},
             params={'maxTotalChargeUsd':cap/1e6,'maxItems':limit,'timeout':90},timeout=15)
         return {'run_id':data['id'],'dataset_id':data['defaultDatasetId']}
-    run,rows,observed=cached_collection(key,path,start,max_age=PROFILE_TTL if posts else None,empty_max_age=PROFILE_TTL)
+    run,rows,observed=cached_collection(key,path,start,max_age=PROFILE_TTL,empty_max_age=3600)
     if rows is None:
         deadline=time.monotonic()+35
         while True:
@@ -160,7 +169,45 @@ def definitions(project):
                 url=urlsplit(entry)
                 if url.scheme=='https' and url.hostname and not url.username and not url.password:
                     groups[current]['domain']=url.hostname.removeprefix('www.')
+                    groups[current]['website']=entry
     return groups
+
+
+def publisher_links(website):
+    from app import page_metadata
+
+    try:
+        metadata=page_metadata(website)
+    except (OSError,ValueError,httpx.HTTPError):
+        return {}
+    expected=(urlsplit(website).hostname or '').removeprefix('www.')
+    actual=(urlsplit(metadata.get('url') or '').hostname or '').removeprefix('www.')
+    if not expected or actual!=expected:return {}
+    by_platform={}
+    for url in metadata.get('social_links',[]):
+        if found:=profile(url):
+            platform,handle=found
+            by_platform.setdefault(platform,set()).add(handle)
+    return {platform:next(iter(handles)) for platform,handles in by_platform.items() if len(handles)==1}
+
+
+def reciprocal_handle(rows, name, platform):
+    """Check a social profile's own product link when the brand and domain differ."""
+    verified=set()
+    for row in rows[:3]:
+        if not isinstance(row,dict):continue
+        match=matching_profile(row,name)
+        if not match:continue
+        handle,links=match
+        for website in links[:2]:
+            try:host=(urlsplit(website).hostname or '').removeprefix('www.')
+            except ValueError:continue
+            if host in {'t.co','linktr.ee','instagram.com','tiktok.com','facebook.com','youtube.com','x.com','twitter.com'}:
+                continue
+            if publisher_links(website).get(platform)==handle:
+                verified.add(handle)
+                break
+    return next(iter(verified)) if len(verified)==1 else None
 
 
 def collect_for_project(project,*,suggestions=()):
@@ -180,6 +227,9 @@ def collect_for_project(project,*,suggestions=()):
         return output,report
     for name,definition in targets.items():
         if suggestions and name not in inferred:continue
+        linked=publisher_links(definition['website']) if definition.get('website') and any(
+            (name,platform) not in cached and platform not in definition['profiles'] for platform in PLATFORMS
+        ) else {}
         for platform in PLATFORMS:
             if name not in given and name not in inferred and (name,platform) not in cached:continue
             if platform=='TikTok' and os.environ.get('OUTLOUD_TIKTOK_EVALUATION_APPROVED')!='1':continue
@@ -190,10 +240,16 @@ def collect_for_project(project,*,suggestions=()):
                     handle=definition['profiles'].get(platform)
                     basis='supplied_profile'
                     if not handle:
+                        handle=linked.get(platform)
+                        basis='official_product_site'
+                    if not handle:
                         rows,_=collect(platform,name,False)
                         matches={h for row in rows if isinstance(row,dict) and (h:=official_handle(row,name,definition['domain']))}
                         handle=next(iter(matches)) if len(matches)==1 else None
                         basis='native_profile_and_product_link' if handle else 'unverified'
+                        if not matches:
+                            handle=reciprocal_handle(rows,name,platform)
+                            if handle:basis='reciprocal_product_link'
                     with connect() as db:
                         db.execute('INSERT OR REPLACE INTO competitor_accounts VALUES(?,?,?,?,?,?)',
                                    (cache_key(project),name,platform,handle,basis,time.time()))

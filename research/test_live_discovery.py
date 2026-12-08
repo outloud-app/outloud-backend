@@ -28,9 +28,13 @@ def test_tiktok_thumbnail_metadata_uses_www_original(monkeypatch):
     assert live_discovery.fetch_thumbnail('https://tiktok.com/@trader/video/123456')=='https://p16.tiktokcdn.com/post.jpg'
     assert parse_qs(urlsplit(requests[0]).query)['url']==['https://www.tiktok.com/@trader/video/123456/']
 
-def post(platform='Reddit', title='Forex chart pattern scanners',url=None):
+def post(platform='Reddit', title='Forex chart pattern scanners',url=None, *, published='recent'):
+    from datetime import datetime, timedelta, timezone
+    if published == 'recent':
+        published = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat()
+    date_line = f'Published: {published}\n' if published else ''
     urls={'Reddit':'https://www.reddit.com/r/Forex/comments/abc123/chart_scanners/','X':'https://x.com/trader/status/123456','Instagram':'https://www.instagram.com/p/AbCd123/','TikTok':'https://www.tiktok.com/@trader/video/123456'}
-    return f'Title: {title}\nURL: {url or urls[platform]}\nPublished: 2026-11-01T00:00:00Z\nAuthor: Trader\nHighlights:\nI keep missing forex chart patterns and need a scanner with market alerts while away from charts.'
+    return f'Title: {title}\nURL: {url or urls[platform]}\n{date_line}Author: Trader\nHighlights:\nI keep missing forex chart patterns and need a scanner with market alerts while away from charts.'
 
 @pytest.mark.parametrize('url',['http://reddit.com/r/a/comments/b/c','https://evil.com/r/a/comments/b/c','https://reddit.com.evil.com/r/a/comments/b/c','https://user:pass@reddit.com/r/a/comments/b/c','https://reddit.com/search?q=forex','https://instagram.com/trader','https://x.com/search?q=scanner'])
 def test_only_original_public_post_urls_are_accepted(url):
@@ -138,7 +142,7 @@ def test_excerpt_separates_title_and_index_metadata_from_body():
 
 
 def test_old_discussions_are_not_returned_as_current_opportunities():
-    raw=post().replace('2026-11-01T00:00:00Z','2019-06-21T00:00:00Z')
+    raw=post(published='2019-06-21T00:00:00Z')
     assert parse_results(raw,module.Project(**BRIEF))==[]
 
 
@@ -185,7 +189,7 @@ def test_thumbnail_requests_reuse_cached_metadata(client,monkeypatch):
 def test_missing_publication_date_does_not_crash_or_claim_recency():
  from live_discovery import publication,revalidate_candidates
  assert publication(None)==(None,None)
- item=parse_results(post().replace('Published: 2026-11-01T00:00:00Z\n',''),module.Project(**BRIEF))[0]
+ item=parse_results(post(published=None),module.Project(**BRIEF))[0]
  assert item['published_at'] is None
  assert revalidate_candidates(module.Project(**BRIEF),[item])[0]['published_at'] is None
 

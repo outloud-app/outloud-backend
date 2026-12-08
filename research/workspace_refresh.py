@@ -15,8 +15,6 @@ def refresh(project, snapshot, candidates=None, previous_snapshot=None, native_o
     # The snapshot belongs to this exact project; the public corpus never carries
     # somebody else's verdict. Original text changes invalidate cached decisions.
     corpus=remembered_candidates(project,cached_only=True) if candidates is None else candidates
-    if candidates is None:
-        corpus = [*corpus, *reviewed_originals(project)]
 
     corpus=[{k:v for k,v in source.items() if k not in ('evaluation','semantic_verified','intent','match_reason','match_level')}
             for source in corpus if post_identity(source.get('url',''))]
@@ -57,21 +55,6 @@ def refresh(project, snapshot, candidates=None, previous_snapshot=None, native_o
                        'provider_calls':0,
                        'coverage':coverage(corpus,checked,selected)}
     return result
-
-
-def reviewed_originals(project):
-    """Restore explicitly reviewed posts even when lexical retrieval misses them."""
-    import json
-    from live_discovery import cache_key
-    from research_retrieval import connect
-    with connect() as db:
-        if not db.execute("SELECT 1 FROM sqlite_master WHERE name='local_conversation_reviews'").fetchone():
-            return []
-        rows = db.execute(
-            'SELECT s.data FROM local_conversation_reviews r JOIN public_sources s ON s.url=r.url '
-            'WHERE r.profile_key=? LIMIT 20', (cache_key(project),)
-        ).fetchall()
-    return [json.loads(row[0]) for row in rows]
 
 
 def coverage(candidates, checked, selected):

@@ -12,7 +12,7 @@ class NativeCapacityUnavailable(NativeAccessUnavailable):pass
 CAPACITY_MESSAGE='Apify has reached its monthly account allowance. Saved results are still available.'
 
 
-def actor_start(post, url, **kwargs):
+def actor_start(post, url, *, reservation=None, **kwargs):
     """Retry explicit concurrency rejections without reserving or starting a second job."""
     delays=(2, 4, 8, 16, 0)
     for delay in delays:
@@ -27,7 +27,12 @@ def actor_start(post, url, **kwargs):
             break
         time.sleep(delay)
     raise_for_actor_start(response)
-    return response.json()['data']
+    data = response.json()['data']
+    if reservation:
+        from provider_budget import bind_run
+        from native_conversations import credential_fingerprint
+        bind_run(reservation, data['id'], credential_fingerprint())
+    return data
 
 
 def raise_for_actor_start(response):

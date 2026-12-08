@@ -230,7 +230,7 @@ def search_input(query, limit=20, platform='X',*,x_adapter=None):
         raise ValueError('Native conversation search exceeds its bounded result limit.')
     if platform=='Reddit' and os.environ.get('OUTLOUD_REDDIT_COLLECTOR','mineworks')=='harshmaur':
         scoped=re.fullmatch(r'subreddit:([A-Za-z0-9_]{2,40}) (.+)',query.strip())
-        search=scoped[2] if scoped else query.strip()
+        search=scoped[2].removeprefix('self:true ').strip() if scoped else query.strip()
         payload={'searchTerms':[search],'searchPosts':True,'searchComments':False,
                  'searchCommunities':False,'searchSort':'relevance' if scoped else 'new',
                  'searchTime':'month','postedAfter':'30 days','maxPostsCount':limit,
@@ -337,8 +337,8 @@ def collect_discussions(payload,limit,wait_seconds,platform,provider,*,root=None
             raise ProviderNotConfigured('New native conversation collection is paused.')
         from native_access import require,actor_start
         require()
-        authorize('apify-native-'+platform.lower()+('-replies' if root else '-search'),int(cap*1000000))
-        data=actor_start(httpx.post,'https://api.apify.com/v2/acts/'+actor+'/runs',
+        reservation = authorize('apify-native-'+platform.lower()+('-replies' if root else '-search'),int(cap*1000000))
+        data=actor_start(httpx.post,'https://api.apify.com/v2/acts/'+actor+'/runs',reservation=reservation,
             headers={'Authorization':'Bearer '+os.environ['APIFY_TOKEN']},
             params={'maxTotalChargeUsd':cap,'maxItems':limit,'timeout':90},json=payload,timeout=20)
         return {'run_id':data['id'],'dataset_id':data['defaultDatasetId'],'credential_fingerprint':fingerprint,'dataset_limit':limit}

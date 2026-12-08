@@ -47,6 +47,11 @@ def route_source(source, *, verified_need=False):
     unresolved=re.search(r"\b(?:still (?:missing|struggling|looking|need|can't|cannot)|looking for alternatives|(?:anything|something) better|doesn't work|does not work|not working|any better (?:tools|options|alternatives))\b",text,re.I)
     seeking_tool=re.search(r"\b(?:who has|has anyone) found something that (?:works|can|supports)\b[^?.!]{0,135}\?",text,re.I)
     if resolved and not (unresolved or seeking_tool):return 'reject'
+    # Product research asking readers about their needs supplies no buyer quote.
+    if re.search(r"\b(?:developer|builder|founder) here\b", text, re.I) and re.search(
+        r"\bwhat (?:[\w-]+ ){0,3}(?:tools?|apps?|software) (?:do you wish|have you wanted)\b", text, re.I
+    ):
+        return 'reject'
     if verified_need:
         if re.search(r"\b(?:apply (?:here|now)|we are hiring|we.re hiring|job openings|use my referral|sponsored post)\b",text,re.I):
             return 'reject'
@@ -157,7 +162,7 @@ def publication_is_verified(value):
         return False
 
 
-def select_results(project,candidates,require_evaluation=False,native_only=False):
+def select_results(project,candidates,require_evaluation=False,native_only=False,*,allow_editorial=False):
     from competitor_accounts import brand, publishers, source_handle
     accounts=publishers(project) if callable(getattr(project,'model_dump',None)) else {}
     accepted={};rejections=[]
@@ -167,6 +172,9 @@ def select_results(project,candidates,require_evaluation=False,native_only=False
             rejections.append({'id':source['id'],'reason':'Native collection requires an original platform record.'})
             continue
         evaluation=source.get('evaluation') or {}
+        if evaluation.get('provider')=='local_editorial_review' and not allow_editorial:
+            rejections.append({'id':source['id'],'reason':'Editorial reviews are excluded from automatic research.'})
+            continue
         if evaluation.get('provider')=='gemini' and evaluation.get('checked_at') and evaluation.get('intent')=='irrelevant':
             rejections.append({'id':source['id'],'reason':'Semantic evaluation rejected the problem match.'})
             continue
@@ -218,7 +226,16 @@ def select_results(project,candidates,require_evaluation=False,native_only=False
             job=evaluation.get('competitor_job_quote','')
             name=evaluation.get('competitor_name','')
             named_job=isinstance(name,str) and bool(name.strip()) and isinstance(job,str) and len(job)>=12 and job in original
+            if named_job and re.search(r'\b(?:software|app|platform|tool) for\b', job, re.I):
+                capability = re.split(r'\bfor\b', job, maxsplit=1, flags=re.I)[0]
+                generic = {'ultimate','best','platform','tool','software','app','new','advanced'}
+                product_terms = terms(project.problem or project.description) | terms(' '.join(getattr(project,'keywords',[])))
+                if not (terms(capability) - generic) & product_terms:
+                    rejections.append({'id':source['id'],'reason':'The capability quote only establishes a shared audience.'});continue
             quoted_publisher=isinstance(quote,str) and len(quote)>=12 and quote in original
+            if (not quoted_publisher and re.search(r'#\w*memes?\b|\b(?:meme|humou?r|parody)\b',
+                                                  original+' '+str(evaluation.get('reason','')), re.I)):
+                rejections.append({'id':source['id'],'reason':'Publisher humor lacks a quoted product capability in context.'});continue
             maker_pattern = (
                 r"\b(?:our|my)\s+(?:app|product|software|platform|tool|scanner)"
                 r"|\b(?:i|we)\s+(?:(?:just|have|recently)\s+)*(?:built|made|created|launched|developed)"
@@ -268,6 +285,21 @@ def select_results(project,candidates,require_evaluation=False,native_only=False
             rejections.append({'id':source['id'],'reason':'No unresolved audience need is evidenced.'});continue
         if lane=='conversations' and verified and not niche_question and evaluation.get('policy_version',0)>=15 and evaluation.get('need_type') not in ('software_recommendation','workflow_friction','feature_request'):
             rejections.append({'id':source['id'],'reason':'Conversations requires an addressable software or workflow need; general outcome advice is excluded.'});continue
+        if lane == 'conversations' and verified:
+            if source.get('summary','').lstrip().startswith('{') and '"candidates":' in source['summary']:
+                rejections.append({'id':source['id'],'reason':'A digest quotes other authors rather than the original customer.'});continue
+            if evaluation.get('need_type') == 'feature_request':
+                brief = ' '.join([project.problem or '', project.description, *getattr(project, 'features', []),
+                                  *getattr(project, 'keywords', [])])
+                infrastructure = (r'\b(?:integrat(?:ion|ions|e|es)|api|webhooks?|exports?)\b',
+                                  r'\b(?:ui polish|desktop usability|custom shortcuts)\b')
+                if any(re.search(pattern, request_quote, re.I) and not re.search(pattern, brief, re.I)
+                       for pattern in infrastructure):
+                    rejections.append({'id':source['id'],'reason':'The requested integration or interface feature is absent from the product brief.'});continue
+            if evaluation.get('need_type') == 'workflow_friction' and evaluation['relevance'] < .85:
+                job_words = terms(project.problem or project.description) | terms(' '.join(getattr(project,'keywords',[])))
+                if re.search(r'\b(?:ideas|advice|tips)\b',request_quote,re.I) and not terms(request_quote) & job_words:
+                    rejections.append({'id':source['id'],'reason':'The advice request does not identify the customer workflow.'});continue
         if lane=='conversations' and verified and evaluation.get('policy_version',0)>=15 and evaluation.get('need_type')=='software_recommendation':
             software_request=re.search(
                 r"\b(?:apps?|software|tools?|platforms?|trackers?|loggers?|scanners?|dashboards?|extensions?|apis?|bots?|scripts?|plugins?)\b"

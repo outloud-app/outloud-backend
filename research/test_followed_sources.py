@@ -104,9 +104,13 @@ def test_coverage_distinguishes_missing_collection_from_unreviewed_and_rejected(
     assert report['TikTok']['accepted']==1
 
 
-def test_conversation_schedule_rotates_user_topics_after_customer_intent_queries():
+def test_conversation_schedule_rotates_user_topics_after_customer_intent_queries(monkeypatch):
     p=product(followed_sources=[dict(name='late client payments',platform='Reddit')])
     model={'native_reddit_query_plan':['unpaid invoice','payment reminder','freelance clients']}
+    assert not queries(p,model,'conversations','Reddit')
+    scoped=queries(p,{**model,'subreddits':['freelance']},'conversations','Reddit')
+    assert scoped and all(query.startswith('subreddit:freelance ') for query in scoped)
+    monkeypatch.setenv('OUTLOUD_GLOBAL_REDDIT_SEARCH','1')
     planned=queries(p,model,'conversations','Reddit')
     assert planned[:3]==model['native_reddit_query_plan']
     assert 'late client payments' in planned

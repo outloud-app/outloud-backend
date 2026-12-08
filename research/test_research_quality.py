@@ -338,13 +338,14 @@ def test_local_editorial_question_requires_original_current_evidence():
         'intent': 'audience_problem', 'need_type': 'niche_question', 'relevance': .85,
         'evidence_quote': post['title'], 'request_quote': post['title']
     }
-    result, _ = select_results(PROJECT, [post], require_evaluation=True)
+    assert not select_results(PROJECT, [post], require_evaluation=True)[0]
+    result, _ = select_results(PROJECT, [post], require_evaluation=True, allow_editorial=True)
     assert result[0]['conversation_signal']['type'] == 'question'
     for invalid in (
         {**post, 'evidence': {'type': 'search_snippet'}},
         {**post, 'published_at': (datetime.now(timezone.utc) - timedelta(days=31)).isoformat()},
     ):
-        result, _ = select_results(PROJECT, [invalid], require_evaluation=True)
+        result, _ = select_results(PROJECT, [invalid], require_evaluation=True, allow_editorial=True)
         assert not result
 
 
@@ -393,9 +394,10 @@ def test_local_competitor_review_requires_an_original_maker_quote_and_product_jo
      'evidence_quote':text,'relevance':.88,'competitor_name':'ChartMate',
      'competitor_publisher_quote':"I'm the founder of ChartMate.",
      'competitor_job_quote':'The app scans charts for candlestick patterns.'}
- assert select_results(PROJECT,[candidate],native_only=True)[0][0]['competitor']
- candidate['evaluation']['competitor_publisher_quote']='Made-up ownership claim.'
  assert not select_results(PROJECT,[candidate],native_only=True)[0]
+ assert select_results(PROJECT,[candidate],native_only=True,allow_editorial=True)[0][0]['competitor']
+ candidate['evaluation']['competitor_publisher_quote']='Made-up ownership claim.'
+ assert not select_results(PROJECT,[candidate],native_only=True,allow_editorial=True)[0]
 
 
 def test_general_advice_cannot_be_classified_as_a_software_recommendation():
@@ -465,3 +467,60 @@ def test_baseline_text_posts_cannot_be_promoted_from_creative_references():
         candidate['evaluation'] = dict(provider='gemini', checked_at='checked', intent='creative_reference',
                                        relevance=.95, need_type='niche_discussion', evidence_quote=title)
         assert not select_results(PROJECT, [candidate], require_evaluation=True)[0]
+
+
+@pytest.mark.parametrize(('title','body','intent','quote'), [
+    ('Weekly collection', '{"candidates":[{"body":"I need a better tracker for monitoring my project."}]}',
+     'audience_problem', 'I need a better tracker for monitoring my project.'),
+    ('A surprising headline #industrymemes', 'A surprising headline #industrymemes', 'competitor', 'A surprising headline'),
+    ('I need advice on where to start', 'I need advice on where to start', 'audience_problem', 'I need advice on where to start'),
+])
+def test_reviewed_false_positives_do_not_reach_the_feed(title,body,intent,quote):
+    item = dict(source(title), summary=body, evidence={'type':'original_platform_post'})
+    item['evaluation'] = dict(provider='gemini', policy_version=17, checked_at='checked', intent=intent,
+                              relevance=.8, evidence_quote=quote, need_status='unresolved', request_quote=quote,
+                              need_type='workflow_friction', competitor_name='Example', competitor_job_quote=quote)
+    assert not select_results(PROJECT,[item],require_evaluation=True)[0]
+
+
+def test_actor_cost_settles_once_and_only_for_successful_owner_receipt(monkeypatch,tmp_path):
+    from provider_budget import bind_run, settle_run
+    import sqlite3
+    path = tmp_path/'test-budget.db'
+    monkeypatch.setenv('OUTLOUD_BUDGET_DB', str(path))
+    reservation = reserve(path,'apify-search',500000,500000)
+    bind_run(reservation,'example','account-a')
+    receipt = dict(status='SUCCEEDED',id='example',usageTotalUsd=.0312001)
+    settle_run('example','different-account',receipt)
+    settle_run('example','account-a',{**receipt,'status':'TIMED-OUT'})
+    with pytest.raises(BudgetExceeded):
+        reserve(path,'gemini',1,500000)
+    for _ in range(2):
+        settle_run('example','account-a',receipt)
+    with sqlite3.connect(path) as db:
+        assert db.execute('SELECT reserved FROM provider_spend WHERE id=?',(reservation,)).fetchone()==(500000,)
+        assert db.execute('SELECT SUM(reserved) FROM provider_spend').fetchone()==(31201,)
+
+
+def test_refresh_reservation_maximum_counts_gross_spend_after_settlement(monkeypatch,tmp_path):
+    from provider_budget import bind_run,settle_run
+    path=tmp_path/'budget.db'
+    monkeypatch.setenv('OUTLOUD_BUDGET_DB',str(path))
+    monkeypatch.setenv('OUTLOUD_RESERVATION_START_ROWID','0')
+    monkeypatch.setenv('OUTLOUD_GROSS_RESERVATION_MICROUSD','100000')
+    reservation=reserve(path,'apify',100000)
+    bind_run(reservation,'run','owner')
+    settle_run('run','owner',dict(id='run',status='SUCCEEDED',usageTotalUsd=0))
+    with pytest.raises(BudgetExceeded,match='refresh reservation'):
+        reserve(path,'gemini',10000)
+
+
+def test_shared_audience_does_not_make_a_design_tool_a_schedule_competitor():
+    p=SimpleNamespace(problem='Schedule equipment bookings',description='Schedule equipment bookings')
+    quote='The ultimate design software for studio members'
+    item=source('We built an app. '+quote)
+    item['evaluation']=dict(provider='gemini',checked_at='checked',policy_version=17,relevance=.95,
+                            intent='competitor',competitor_name='Design Studio',competitor_job_quote=quote,
+                            competitor_publisher_quote=item['title'],evidence_quote=item['title'])
+    chosen,report=select_results(p,[item],require_evaluation=True)
+    assert not chosen and 'shared audience' in report['rejected'][0]['reason']

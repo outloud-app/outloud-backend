@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 from datetime import datetime,timezone
 from pathlib import Path
 import httpx
-from provider_budget import reserve,BudgetExceeded
+from provider_budget import reserve,BudgetExceeded,RefreshBudgetExceeded
 
 class ProviderNotConfigured(Exception):pass
 
@@ -50,7 +50,9 @@ class EvaluationUnavailable(RuntimeError):
 def evaluation_failure(error, count):
     # Provider error text can include request URLs, credentials or model output.
     status = error.response.status_code if isinstance(error, httpx.HTTPStatusError) else None
-    if isinstance(error, BudgetExceeded):
+    if isinstance(error, RefreshBudgetExceeded):
+        message = 'This refresh reached its reservation limit. Independently checked sources are available.'
+    elif isinstance(error, BudgetExceeded):
         message = 'The approved research budget is fully reserved. Paid research is paused.'
     elif status == 429:
         message = 'The evaluation service is rate limited. Try again later.'
@@ -87,7 +89,9 @@ def planning_schema():
                   'for_you':phrases(6),'competitors':phrases(6),'conversations':phrases(18),
                   'subreddits':{'type':'array','items':{'type':'string'},'minItems':10,'maxItems':30},
                   'adjacent_topics':{'type':'array','items':{'type':'string'},'minItems':3,'maxItems':8}}
-    return {'type':'object','properties':properties,'required':list(properties)}
+    properties['competitor_candidates']={'type':'array','items':{'type':'string'},'maxItems':3}
+    return {'type':'object','properties':properties,
+            'required':[field for field in properties if field!='competitor_candidates']}
 
 
 def search_brief(project):
@@ -105,7 +109,8 @@ def search_brief(project):
             'for_you: six phrases: first two about customer frustrations, next two about entertaining or relatable experiences in this niche, last two about useful niche techniques or visual demonstrations. These are creative inspiration, not buying leads. Infer the niche from this product brief alone; useful techniques and routines for that audience can inspire content without mentioning the product features. Avoid profit guarantees, signals for sale and unrelated industry news. '
             'competitors: the exact customer job plus the type of software that performs it, not the whole industry. '
             'conversations: current unmet needs or first-person frustrations, including requests for a solution. Prioritize suggested subreddits where members ask for help and discuss problems, not photo showcases or promotional galleries. '
-            'No site: operators, brand names invented by you, URLs, dates or claims of popularity. Product: '+json.dumps(project.model_dump(),ensure_ascii=False))
+            'In competitor_candidates list up to three known products that serve the same concrete customer job, if you recognize any. These names are unverified leads for first-party account lookup. An empty list is appropriate when uncertain. '
+            'No site: operators, invented brand names, URLs, dates or claims of popularity. Product: '+json.dumps(project.model_dump(),ensure_ascii=False))
     if len(prompt.encode())>20000:raise ValueError('Product brief exceeds the planning bound.')
     result,_=gemini_generate(key,prompt,planning_schema(),4096,25,'gemini-query-plan')
     if not isinstance(result,dict):raise ValueError('Invalid research plan.')
@@ -128,6 +133,8 @@ def search_brief(project):
     cleaned['product_understanding']=grounded_understanding(project,result.get('product_understanding'))
     cleaned['subreddits']=[value for value in result.get('subreddits',[]) if isinstance(value,str) and re.fullmatch(r'[A-Za-z0-9_]{2,40}',value)][:30]
     cleaned['adjacent_topics']=[value[:100] for value in result.get('adjacent_topics',[]) if isinstance(value,str)][:8]
+    cleaned['competitor_candidates']=[value.strip() for value in (result.get('competitor_candidates') or [])
+        if isinstance(value,str) and re.fullmatch(r"[\w &.'-]{2,70}",value.strip())][:3]
     save_model(project,{**cached,**cleaned})
     from collect_public import subscribe
     subscribe(project)
@@ -214,13 +221,6 @@ def read_cached_evaluation(db,project,source,model):
     unresolved help requests can be reused only after current routing checks.
     Original policy/provenance stay intact; reuse is not a new evaluation.
     """
-    # Editorial checks are written locally for an exact brief and original post.
-    # Provider output cannot create this cache entry.
-    if source.get('platform') in ('Reddit', 'X'):
-        review = db.execute('SELECT data FROM semantic_decisions WHERE key=?',
-                            (evaluation_key(project, source, 'local-editorial-review-v1'),)).fetchone()
-        if review:
-            return json.loads(review[0])
     row=db.execute('SELECT data FROM semantic_decisions WHERE key=?',(evaluation_key(project,source,model),)).fetchone()
     if row:return json.loads(row[0])
     if EVALUATION_VERSION==17:
@@ -521,10 +521,10 @@ def start_media_run(platform,urls):
         raise ProviderNotConfigured('TikTok requires approval of its $0.50 run ceiling.')
     from native_access import require,actor_start
     require()
-    authorize('apify',int(maximum*1_000_000))
+    reservation = authorize('apify',int(maximum*1_000_000))
     payload={'directUrls':urls,'resultsType':'posts','resultsLimit':1} if platform=='Instagram' else {'postURLs':urls,'resultsPerPage':len(urls),'shouldDownloadVideos':False,'shouldDownloadCovers':False,'downloadSubtitlesOptions':'NEVER_DOWNLOAD_SUBTITLES'}
     with httpx.Client(timeout=12) as client:
-        data=actor_start(client.post,'https://api.apify.com/v2/acts/'+actors[platform]+'/runs',headers={'Authorization':'Bearer '+token},params={'maxTotalChargeUsd':maximum,'maxItems':len(urls),'timeout':60,'restartOnError':'false'},json=payload)
+        data=actor_start(client.post,'https://api.apify.com/v2/acts/'+actors[platform]+'/runs',reservation=reservation,headers={'Authorization':'Bearer '+token},params={'maxTotalChargeUsd':maximum,'maxItems':len(urls),'timeout':60,'restartOnError':'false'},json=payload)
     return {'run_id':data['id'],'dataset_id':data['defaultDatasetId'],'platform':platform,'maximum_charge_usd':maximum}
 
 
@@ -595,6 +595,10 @@ def collect_media_run(run,client=None):
         response=http.get('https://api.apify.com/v2/actor-runs/'+run['run_id'],headers={'Authorization':'Bearer '+token},params={'waitForFinish':12})
         response.raise_for_status();data=response.json()['data']
         if data['status'] in ('READY','RUNNING','TIMING-OUT','ABORTING'):raise MediaPending('Media measurements are still being collected.')
+        if data['status']=='SUCCEEDED' and data.get('usageTotalUsd') is not None:
+            from native_conversations import credential_fingerprint
+            from provider_budget import settle_run
+            settle_run(run['run_id'], credential_fingerprint(), data)
         partial=data['status']=='TIMED-OUT'
         if data['status']!='SUCCEEDED' and not partial:raise RuntimeError('The media provider could not complete this request.')
         response=http.get('https://api.apify.com/v2/datasets/'+run['dataset_id']+'/items',headers={'Authorization':'Bearer '+token},params={'format':'json','clean':'true','limit':limit})
@@ -734,9 +738,9 @@ def start_tiktok_discovery(phrases,limit=15):
     payload=tiktok_discovery_input(phrases,limit)
     from native_access import require,actor_start
     require()
-    authorize('apify-search',500000)
+    reservation = authorize('apify-search',500000)
     with httpx.Client(timeout=12) as client:
-        data=actor_start(client.post,'https://api.apify.com/v2/acts/clockworks~tiktok-scraper/runs',
+        data=actor_start(client.post,'https://api.apify.com/v2/acts/clockworks~tiktok-scraper/runs',reservation=reservation,
           headers={'Authorization':'Bearer '+token},params={'maxTotalChargeUsd':.50,'maxItems':limit,'timeout':120,'restartOnError':'false'},json=payload)
     return {'run_id':data['id'],'dataset_id':data['defaultDatasetId'],'platform':'TikTok','maximum_charge_usd':.50,'mode':'search'}
 
@@ -801,10 +805,10 @@ def start_instagram_discovery(hashtags,limit=15,keyword=False):
     payload=instagram_keyword_input(hashtags,limit) if keyword else instagram_discovery_input(hashtags,limit)
     from native_access import require,actor_start
     require()
-    authorize('apify-instagram-search',100000)
+    reservation = authorize('apify-instagram-search',100000)
     with httpx.Client(timeout=12) as client:
         actor='apify~instagram-hashtag-scraper' if keyword else 'apify~instagram-scraper'
-        data=actor_start(client.post,'https://api.apify.com/v2/acts/'+actor+'/runs',
+        data=actor_start(client.post,'https://api.apify.com/v2/acts/'+actor+'/runs',reservation=reservation,
           headers={'Authorization':'Bearer '+token},params={'maxTotalChargeUsd':.10,'maxItems':limit,'timeout':120,'restartOnError':'false'},json=payload)
     return {'run_id':data['id'],'dataset_id':data['defaultDatasetId'],'platform':'Instagram','maximum_charge_usd':.10,'mode':'search'}
 

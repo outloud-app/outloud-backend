@@ -24,7 +24,7 @@ def discovered_competitors(project, sources):
     return list(names.values())[:3]
 
 
-def fill(project, selected, quality, *, checked_sources=(), evaluation_failures=None):
+def fill(project, selected, quality, *, checked_sources=(), brief=None, evaluation_failures=None):
     if (os.environ.get('OUTLOUD_MEDIA_SEARCH_ALLOWED')!='1'
             or os.environ.get('OUTLOUD_MEDIA_START_ALLOWED')!='1'
             or quality['lane_counts']['competitors']>=RELEASE_MINIMUM['competitors']):
@@ -43,14 +43,22 @@ def fill(project, selected, quality, *, checked_sources=(), evaluation_failures=
 
     counts=[]
     examined={source['id'] for source in selected}
-    suggested=discovered_competitors(project,checked_sources)
+    from competitor_accounts import brand, definitions
+    supplied={brand(name) for name in definitions(project)}
+    suggested=[]
+    seen_brands=supplied|{brand(project.name)}
+    for name in [*discovered_competitors(project,checked_sources),*(brief or {}).get('competitor_candidates',[])]:
+        if not (key:=brand(name)) or key in seen_brands:continue
+        suggested.append(name)
+        seen_brands.add(key)
     if suggested:
         from competitor_accounts import collect_for_project
         rows,report=collect_for_project(project,suggestions=suggested)
         counts.append({'platform':'native','lane':'competitors','phase':'discovered_publishers',
                        'status':'completed','returned':len(rows),'accounts_verified':report['accounts_verified']})
-        candidates=[source for source in rows if source['id'] not in examined][:60]
-        if candidates:
+        remaining=[source for source in rows if source['id'] not in examined]
+        for index in range(0, len(remaining), 40):
+            candidates = remaining[index:index+40]
             try:
                 decisions=evaluate(project,candidates)
             except (BudgetExceeded,RuntimeError,ValueError):

@@ -18,3 +18,32 @@ def test_dates_must_be_timezone_aware():
     assert timestamp('2026-11-08T00:00:00') is None
     assert timestamp('not a date') is None
     assert timestamp('2026-11-08T00:00:00Z')==datetime(2026,11,8,tzinfo=timezone.utc).timestamp()
+
+
+def test_saved_counts_alone_do_not_pass_automatic_launch_evidence(monkeypatch):
+    import research_readiness
+
+    project = Project(name='Example', platform='Web', status='unlaunched', category='other',
+                      description='A software product addressing a real customer workflow.')
+    posts = []
+    for lane, platform in (('discover', 'Instagram'), ('competitors', 'TikTok'),
+                           ('conversations', 'X'), ('conversations', 'Reddit')):
+        posts.extend({'intent': lane, 'platform': platform} for _ in range(15))
+    monkeypatch.setattr(research_readiness, 'select_results', lambda *args, **kwargs: (
+        posts, {'conversation_platform_counts': {'X': 15, 'Reddit': 15}, 'blockers': []}
+    ))
+    snapshot = {'discover': [], 'conversations': []}
+    report = assess(project, snapshot)
+    assert report['target_volume_met']
+    assert not report['automatic_volume_met']
+
+    snapshot['automatic_first_run'] = {
+        'lanes': {'discover': 15, 'competitors': 15, 'conversations': 29},
+        'conversation_platforms': {'X': 14, 'Reddit': 15}, 'release_checks_passed': False,
+    }
+    assert not assess(project, snapshot)['automatic_volume_met']
+    snapshot['automatic_first_run'] = {
+        'lanes': {'discover': 15, 'competitors': 15, 'conversations': 30},
+        'conversation_platforms': {'X': 15, 'Reddit': 15}, 'release_checks_passed': True,
+    }
+    assert assess(project, snapshot)['automatic_volume_met']

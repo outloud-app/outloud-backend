@@ -304,3 +304,7 @@
 | Watchers desktop | $0.00 | $100.00 | $100.00 |
 | KilnQueue desktop stream | $0.00 | $100.00 | $100.00 |
 | Watchers fresh pipeline | $0.00 | $100.00 | $100.00 |
+
+## December 8 paid live refresh
+
+Watchers returned 31 For You, 12 Competitors and five Conversations (four Reddit, one X). The final buyer-intent correction removed one developer solicitation on offline replay. The [December verification](volume-verification-2026-12-08.md) records the comparable results for all three projects. The [Watchers review](review-watchers.md#december-8-live-verification) includes collection, yield and rejection records.

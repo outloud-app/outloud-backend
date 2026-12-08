@@ -1,5 +1,6 @@
 """Local-only discovery trial. No billing, model calls or platform scraping."""
 import hashlib
+import logging
 import http.client
 import ipaddress
 import json
@@ -78,11 +79,16 @@ def connect():
     """)
     # Local schema upgrades preserve projects made during evaluation.
     columns = {row[1] for row in connection.execute("PRAGMA table_info(projects)")}
+    if not {"cover", "preview_url", "icon", "reviewer_name", "reviewer_email", "review_public"} <= columns:
+        # Concurrent first requests can both observe the same missing column.
+        connection.execute("BEGIN IMMEDIATE")
+        columns = {row[1] for row in connection.execute("PRAGMA table_info(projects)")}
     for column in ("cover", "preview_url", "icon", "reviewer_name", "reviewer_email"):
         if column not in columns:
             connection.execute(f"ALTER TABLE projects ADD COLUMN {column} TEXT NOT NULL DEFAULT ''")
     if "review_public" not in columns:
         connection.execute("ALTER TABLE projects ADD COLUMN review_public INTEGER NOT NULL DEFAULT 0")
+    connection.commit()
     try:
         with connection:
             yield connection
@@ -439,6 +445,15 @@ def preserve_research_diagnostics(report, results):
 
 
 def project_response(project_id: str, request: Request, desktop: bool = False, on_progress=None, cached_only=False):
+    started=time.monotonic()
+    first_checked=None
+    first_native_run=False
+    def report_progress(partial):
+        nonlocal first_checked
+        if first_checked is None and (partial.get('discover') or partial.get('conversations')):
+            first_checked=round(time.monotonic()-started,2)
+        on_progress(partial)
+
     row = owned(request, project_id)
     data, results = json.loads(row["data"]), json.loads(row["results"])
     if LIVE_SEARCH:
@@ -479,6 +494,7 @@ def project_response(project_id: str, request: Request, desktop: bool = False, o
                         if previous:
                             historic=json.loads(previous["data"])
                             prior.extend(historic.get("discover",[])+historic.get("conversations",[]))
+            original_run=results.get('automatic_first_run')
             if cached:
                 results=json.loads(cached["data"])
                 if results.get('quality_report'):
@@ -490,18 +506,40 @@ def project_response(project_id: str, request: Request, desktop: bool = False, o
                     with connect() as quota_db:
                         quota_db.execute('BEGIN IMMEDIATE')
                         consume(quota_db,'public-search:'+time.strftime('%Y-%m-%d',time.gmtime()),SEARCH_DAILY_LIMIT)
+                from research_quality import is_native_source
+                from research_routing import mode
+                first_native_run=(desktop and on_progress is not None and provider_enabled
+                    and os.environ.get('OUTLOUD_RESEARCH_CACHE_ONLY')!='1'
+                    and not results.get('automatic_first_run')
+                    and not any(is_native_source(source) for source in prior)
+                    and mode()=='native')
+                if first_native_run:
+                    results['automatic_first_run']={'project_id':project_id,'status':'started','release_checks_passed':False}
+                    with connect() as db:
+                        db.execute("UPDATE projects SET results=? WHERE id=? AND owner=?",
+                            (json.dumps(results),project_id,row["owner"]))
                 try:
-                    results=research_live(project, prior_candidates=prior,on_progress=on_progress,before_search=charge_search) if on_progress and provider_enabled else research_live(project, prior_candidates=prior,before_search=charge_search) if provider_enabled else research_live(project)
-                except ResearchUnavailable as error:
-                    if error.evaluation_failures:
-                        issues = list(dict.fromkeys(f.get('message', str(error)) for f in error.evaluation_failures))
+                    results=research_live(project, prior_candidates=prior,on_progress=report_progress,before_search=charge_search) if on_progress and provider_enabled else research_live(project, prior_candidates=prior,before_search=charge_search) if provider_enabled else research_live(project)
+                except Exception as error:
+                    if first_native_run:
+                        results['automatic_first_run']={
+                            'project_id':project_id,'status':'failed','elapsed_seconds':round(time.monotonic()-started,2),
+                            'first_checked_seconds':first_checked,'release_checks_passed':False,
+                        }
                         with connect() as db:
-                            db.execute(
-                                "UPDATE projects SET results=json_set(results,'$.quality_report.research_issues',json(?),"
-                                "'$.quality_report.evaluation_failures',json(?),'$.quality_report.launch_ready',json('false')) "
-                                "WHERE id=? AND owner=?",
-                                (json.dumps(issues), json.dumps(error.evaluation_failures), project_id, row['owner']))
-                    raise HTTPException(503,str(error)) from None
+                            db.execute("UPDATE projects SET results=? WHERE id=? AND owner=?",
+                                (json.dumps(results),project_id,row["owner"]))
+                    if isinstance(error,ResearchUnavailable):
+                        if error.evaluation_failures:
+                            issues = list(dict.fromkeys(f.get('message', str(error)) for f in error.evaluation_failures))
+                            with connect() as db:
+                                db.execute(
+                                    "UPDATE projects SET results=json_set(results,'$.quality_report.research_issues',json(?),"
+                                    "'$.quality_report.evaluation_failures',json(?),'$.quality_report.launch_ready',json('false')) "
+                                    "WHERE id=? AND owner=?",
+                                    (json.dumps(issues), json.dumps(error.evaluation_failures), project_id, row['owner']))
+                        raise HTTPException(503,str(error)) from None
+                    raise
                 with connect() as db:
                     db.execute("INSERT OR REPLACE INTO research_cache VALUES(?,?,?)",(key,json.dumps(results),time.time()))
             from research_quality import select_results
@@ -524,12 +562,23 @@ def project_response(project_id: str, request: Request, desktop: bool = False, o
             results['conversations']=[s for s in selected if s['section']=='conversations']
             preserve_research_diagnostics(report, results)
             results['quality_report']=report
+            if original_run:
+                results['automatic_first_run']=original_run
+            if first_native_run:
+                results['automatic_first_run']={
+                    'project_id':project_id,'status':'complete','elapsed_seconds':round(time.monotonic()-started,2),
+                    'first_checked_seconds':first_checked,
+                    'lanes':dict(report['lane_counts']),'conversation_platforms':dict(report['conversation_platform_counts']),
+                    'release_checks_passed':results.get('mode')=='native_search' and report['launch_ready'],
+                }
             results['coverage']={p:sum(s['platform']==p for s in selected) for p in ('Instagram','TikTok','Reddit','X')}
             for item in results["discover"]+results["conversations"]:
                 item["author"]=author_label(item.get("author",""),item["platform"],item["url"])
             with connect() as db:
                 from workspace_refresh import archive
                 archive(db,project_id,json.loads(row['results']))
+                if first_native_run and 'automatic_first_run' in results:
+                    db.execute("UPDATE research_cache SET data=? WHERE key=?",(json.dumps(results),key))
                 db.execute("UPDATE projects SET results=? WHERE id=? AND owner=?",(json.dumps(results),project_id,row["owner"]))
     elif results.get("match_version") != 2:
         # Refresh old local matches on opening, without a new research charge or network call.
@@ -582,6 +631,8 @@ def _start_project_stream(project_id: str,request: Request,desktop=False):
             result=project_response(project_id,request,on_progress=publish,desktop=desktop)
             with STREAM_LOCK:STREAM_JOBS[key].update(status='complete',stage='ready',workspace=result,revision=STREAM_JOBS[key].get('revision',0)+1)
         except Exception as error:
+            if not isinstance(error,HTTPException):
+                logging.getLogger(__name__).error('Desktop research worker failed (%s)', type(error).__name__)
             message=error.detail if isinstance(error,HTTPException) and isinstance(error.detail,str) else 'Research could not finish. Your project is saved; please try again.'
             with STREAM_LOCK:STREAM_JOBS[key].update(status='failed',error=message)
     threading.Thread(target=run,daemon=True,name='outloud-research').start()
@@ -666,6 +717,7 @@ class MetadataParser(HTMLParser):
         self.in_schema = False
         self.schema_text = ""
         self.subtitle = ""
+        self.social_links = set()
     def handle_starttag(self, tag, attrs):
         attrs = dict(attrs)
         if tag in ("h1", "h2") and len(self.headings)<12:
@@ -674,6 +726,10 @@ class MetadataParser(HTMLParser):
             self.in_schema, self.schema_text = True, ""
         if tag == "title":
             self.in_title = True
+        if tag == "a" and len(self.social_links)<24:
+            href=attrs.get("href") or ""
+            if re.match(r'^https://(?:www\.)?(?:instagram\.com|tiktok\.com|twitter\.com|x\.com)/',href,re.I):
+                self.social_links.add(href)
         if tag == "link":
             rel = attrs.get("rel", "").lower().split()
             priority = 2 if "apple-touch-icon" in rel else 1 if "icon" in rel else 0
@@ -816,7 +872,8 @@ def page_metadata(url):
             if len(description) > 700:
                 description = description[:697].rsplit(" ", 1)[0] + "…"
             return {"image": cover, "profile_image": social_profile_image(url, cover, parser.structured), "title": (parser.title or parser.page_title).strip()[:120],
-                    "description": description, "url": url, "method": "google_play_metadata" if parsed.hostname == "play.google.com" else "page_metadata",
+                    "description": description, "url": url, "social_links": sorted(parser.social_links),
+                    "method": "google_play_metadata" if parsed.hostname == "play.google.com" else "page_metadata",
                     "details": {"subtitle": parser.subtitle, "headings": parser.headings,
                                 "product": product, "description": product.get("description", ""), "extracted_fields": [key for key,value in product.items() if value]},
                     "provenance": {"url": url, "method": "page_metadata"},

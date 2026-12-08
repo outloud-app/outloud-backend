@@ -45,7 +45,7 @@ def test_native_request_never_launches_indexed_search(monkeypatch):
     calls=[]
     monkeypatch.setattr(providers,'discover_native_media',lambda phrases,limit,wait,platform,keyword:calls.append((platform,phrases)) or [])
     monkeypatch.setattr(conversations,'queries_for',lambda p,platform:['task query','friction query','adjacent query'])
-    monkeypatch.setattr(conversations,'discover',lambda query,limit,wait,platform:[item] if platform=='Reddit' and query=='task query' else [])
+    monkeypatch.setattr(conversations,'discover',lambda query,limit,wait,platform,**kwargs:[item] if platform=='Reddit' and query=='task query' else [])
     monkeypatch.setattr(retrieval,'shortlist',lambda p,s:(s,{'mode':'offline'}))
     monkeypatch.setattr(providers,'enrich_media',lambda s:(s,[]))
     monkeypatch.setattr(providers,'evaluate',lambda p,s:{i['id']:{'provider':'gemini','intent':'audience_problem','checked_at':'2026-11-08T00:00:00Z','relevance':.99,'evidence_quote':i['summary'],'request_quote':i['summary'],'need_status':'unresolved'} for i in s})
@@ -56,8 +56,8 @@ def test_native_request_never_launches_indexed_search(monkeypatch):
     assert result['planning_mode']=='native_product_brief'
     assert len(result['conversations'])==1
     collections=result['quality_report']['retrieval']['native_collections']
-    assert len(collections)==10
-    assert sum(run.get("phase")=="fill" for run in collections)==4
+    assert sum(run.get("collector")=="xquik" for run in collections)==3
+    assert any(run.get("phase")=="fill" and run["platform"]=="Reddit" for run in collections)
     assert sum(run['returned'] for run in collections)==1
     assert all(run['status']=='completed' for run in collections)
     assert set(result['coverage'])=={'TikTok','Instagram','Reddit','X'}

@@ -1,4 +1,5 @@
 """Product-independent native collection plans. No network or category templates."""
+import os
 import re
 from urllib.parse import urlsplit
 
@@ -14,9 +15,12 @@ def activity_phrases(project, model=None):
     """Short search seeds from the user's topics and checked product plan."""
     model=model or {}
     values=[*getattr(project,'keywords',[]),*model.get('adjacent_topics',[])]
-    for field in ('product_job','description','problem'):
-        words=re.findall(r"[\w'-]+",str(getattr(project,field,'')))
-        values.extend(' '.join(words[index:index+3]) for index in range(0,min(len(words)-2,12),3))
+    from product_profile import terms
+    for field in ('product_job','problem','description'):
+        text=str(getattr(project,field,''))
+        concrete=terms(text)-{'app','tool','software','platform','people','helps','with','using'}
+        words=[word for word in re.findall(r"[\w'-]+",text.lower()) if word in concrete]
+        values.extend(' '.join(words[index:index+2]) for index in range(0,min(len(words)-1,8),2))
     topics=[]
     for value in values:
         cleaned=phrase(value)
@@ -26,6 +30,21 @@ def activity_phrases(project, model=None):
     return topics[:6]
 
 
+def contextual_query(project, query):
+    """Anchor a general activity to recurring vocabulary from the product brief."""
+    from collections import Counter
+    from product_profile import terms
+
+    keywords=getattr(project,'keywords',[])
+    job={word.removesuffix('s') for word in terms(getattr(project,'description','')+' '+getattr(project,'problem',''))}
+    repeated=Counter(word for keyword in keywords for word in sorted(terms(keyword))
+                     if word.removesuffix('s') in job and word not in {'daily','app','tool','software','tracking','tracker','online'})
+    anchor=next((word for word,count in repeated.most_common() if count>=2),None)
+    if not anchor or any(word.removesuffix('s')==anchor.removesuffix('s') for word in terms(query)):
+        return query
+    return query+' '+anchor
+
+
 def fallback_media_terms(project, model):
     seeds=activity_phrases(project,model)
     if not seeds:raise ValueError('No searchable product activity.')
@@ -33,6 +52,14 @@ def fallback_media_terms(project, model):
 
 
 def queries(project,model,lane,platform):
+    plan = _query_phrases(project,model,lane,platform)
+    if platform == 'Reddit' and os.environ.get('OUTLOUD_GLOBAL_REDDIT_SEARCH') != '1':
+        from conversation_fill import scoped_queries
+        return scoped_queries(plan,model,platform,project=project)
+    return plan
+
+
+def _query_phrases(project,model,lane,platform):
     if platform not in ('TikTok','Instagram','Reddit','X'):raise ValueError('Unsupported native platform.')
     if lane=='conversations':
         compiled=model.get('native_'+platform.lower()+'_query_plan')
@@ -78,3 +105,43 @@ def collect(task):
         rows=discover_native_media([query],20,90,platform,platform=='Instagram')
     else:rows=discover(query,20,90,platform)
     return [{**row,'retrieved_for':'discover' if task['lane']=='for_you' else task['lane']} for row in rows]
+
+def fill_for_you(project, brief, selected, quality, used, *, on_progress=None):
+    """Search additional product topics only when verified media is sparse."""
+    import os
+    from provider_budget import BudgetExceeded
+    from native_access import NativeCapacityUnavailable
+    from research_providers import evaluate, discover_native_media
+    from research_quality import RELEASE_MINIMUM, select_results
+
+    if (os.environ.get('OUTLOUD_MEDIA_SEARCH_ALLOWED')!='1'
+        or os.environ.get('OUTLOUD_MEDIA_START_ALLOWED')!='1'
+        or quality['lane_counts']['discover']>=RELEASE_MINIMUM['discover']):
+        return selected,quality,[]
+    seen={source['id'] for source in selected}
+    audit=[]
+    for topic in activity_phrases(project,brief):
+        platform='Instagram'
+        if (platform,topic.casefold()) in used:continue
+        details={'platform':platform,'lane':'discover','phase':'topic_fill','query':topic}
+        try:
+            rows=discover_native_media([topic],20,30,platform,True)
+            candidates=[source for source in rows if source['id'] not in seen]
+            verdicts=evaluate(project,candidates) if candidates else {}
+            seen.update(verdicts)
+            checked=[{**source,'evaluation':verdicts[source['id']]} for source in candidates if source['id'] in verdicts]
+            previous=quality['rejected']
+            selected,quality=select_results(project,selected+checked,require_evaluation=True,native_only=True)
+            quality['rejected']=previous+quality['rejected']
+            audit.append({**details,'status':'completed','returned':len(rows)})
+            if checked and on_progress:
+                on_progress({'stage':'evaluating',
+                    'discover':[source for source in selected if source['section']=='discover'],
+                    'conversations':[source for source in selected if source['section']=='conversations']})
+        except (BudgetExceeded,NativeCapacityUnavailable):
+            break
+        except Exception as error:
+            audit.append({**details,'status':'unavailable','returned':0,'error_type':type(error).__name__})
+        if len(audit)>=2 or quality['lane_counts']['discover']>=RELEASE_MINIMUM['discover']:
+            break
+    return selected,quality,audit

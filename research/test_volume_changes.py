@@ -127,6 +127,50 @@ def test_describing_my_app_does_not_make_an_audience_request_an_ad():
     assert route_source({'platform':'Reddit','title':'My app keeps losing meal entries.',
                          'summary':'Does anyone recommend a meal logging app with backup?'})=='conversations'
 
+
+def test_publisher_site_confirms_unique_official_profile_links(monkeypatch):
+    import app
+    site = 'https://example.org/product'
+    links = ['https://www.instagram.com/product_app', 'https://twitter.com/product',
+             'https://www.tiktok.com/@product', 'https://www.tiktok.com/@another_account']
+    monkeypatch.setattr(app, 'page_metadata', lambda url: {'url': site, 'social_links': links})
+    assert accounts.publisher_links(site) == {'Instagram': 'product_app', 'X': 'product'}
+    monkeypatch.setattr(app, 'page_metadata', lambda url: {'url': 'https://anonymous.example.org/', 'social_links': links})
+    assert accounts.publisher_links(site) == {}
+
+
+def test_new_brief_uses_keywords_when_media_planning_fails():
+    from native_collection import fallback_media_terms
+
+    brief = product().model_copy(update={'name': 'Independent billing app', 'keywords': ['invoice reminder', 'cash flow']})
+    assert fallback_media_terms(brief, {})['tiktok'] == ['invoice reminder tips', 'cash flow app demo']
+
+
+def test_unpublished_native_candidate_can_supply_competitor_lookup_name():
+    from competitor_fill import discovered_competitors
+
+    source = {'title': 'Software demo', 'summary': 'Track unpaid invoices and automate payment reminders.',
+              'evidence': {'type': 'original_platform_post'},
+              'evaluation': {'provider': 'gemini', 'relevance': .9, 'intent': 'competitor',
+                             'competitor_name': 'Billing example',
+                             'competitor_job_quote': 'automate payment reminders.'}}
+    assert discovered_competitors(product(), [source]) == ['Billing example']
+    assert discovered_competitors(product(), [{**source, 'evidence': {}}]) == []
+    assert discovered_competitors(product(), [{**source, 'summary': 'Unrelated post.'}]) == []
+
+
+def test_contextual_queries_add_a_recurring_product_term_to_generic_keywords():
+    from native_collection import contextual_query
+
+    brief = product().model_copy(update={
+        'description': 'Create invoices and follow up with each client about invoices and late payment.',
+        'problem': 'Late payments and forgotten reminders for unpaid invoices.',
+        'keywords': ['late payment', 'invoice reminder', 'unpaid invoice', 'client invoice'],
+    })
+    assert contextual_query(brief, 'late payment') == 'late payment invoice'
+    assert contextual_query(brief, 'unpaid invoices') == 'unpaid invoices'
+
+
 def test_unverified_competitor_expires_after_seven_days(monkeypatch):
     from live_discovery import cache_key
     p = product()
@@ -137,3 +181,10 @@ def test_unverified_competitor_expires_after_seven_days(monkeypatch):
                        (cache_key(p), 'Example', platform, None, 'unverified', checked))
     monkeypatch.setattr(accounts.time, 'time', lambda: 8*86400)
     assert [row[1] for row in accounts.account_rows(p)] == ['Instagram']
+
+
+def test_builder_soliciting_other_peoples_needs_is_not_a_lead():
+    from research_quality import route_source
+    source = {'title': 'Developer here: what scheduling tools do you wish existed?',
+              'summary': 'What tool have you wanted but could not find?', 'platform': 'Reddit'}
+    assert route_source(source, verified_need=True) == 'reject'

@@ -6,7 +6,7 @@ import os
 from datetime import datetime, timedelta, timezone
 
 
-def fill(project, selected, quality, on_progress=None, *, brief=None, observed=None, evaluation_failures=None):
+def fill(project, selected, quality, on_progress=None, *, brief=None, observed=None, evaluation_failures=None, attempted=()):
     if os.environ.get('OUTLOUD_CONVERSATION_START_ALLOWED')!='1':
         return selected,quality,[],[]
     from native_conversations import ConversationUnavailable,queries_for,discover,discover_replies,initial_query_limit,candidate_limit
@@ -31,7 +31,10 @@ def fill(project, selected, quality, on_progress=None, *, brief=None, observed=N
                 plan=queries_for(project,platform,x_adapter='xquik')[:3]
                 available=[]
             else:
-                available=list(dict.fromkeys((plan[initial:] if platform != 'Reddit' or os.environ.get('OUTLOUD_GLOBAL_REDDIT_SEARCH') == '1' else [])+scoped_queries(plan,brief,platform)))
+                allow_global = platform != 'Reddit' or os.environ.get('OUTLOUD_GLOBAL_REDDIT_SEARCH') == '1'
+                remaining = plan[initial:] if allow_global else []
+                scoped = scoped_queries(plan, brief, platform, observed=observed or [], project=project)
+                available = [q for q in dict.fromkeys(remaining + scoped) if (platform, q) not in attempted]
         except Exception as error:
             collections.append({'platform':platform,'lane':'conversations','phase':'fill','returned':0,'status':'unavailable','error_type':type(error).__name__})
             issues.append(platform+' conversation planning could not finish.')
@@ -86,27 +89,41 @@ def fill(project, selected, quality, on_progress=None, *, brief=None, observed=N
 
 
 def alternate_x_queries(project,plan,brief):
-    from native_collection import activity_phrases
+    from native_collection import activity_phrases, contextual_query
     import re
     seeds=[query for query in plan if re.fullmatch(r"[\w '-]{3,80}",query)]
     seeds=list(dict.fromkeys([*seeds,*activity_phrases(project,brief)]))
     if not seeds or not callable(getattr(project,'model_dump',None)):return plan[:2]
     # Try distinct customer vocabulary and an earlier part of the same 30-day window.
     cutoff=(datetime.now(timezone.utc)-timedelta(days=7)).date().isoformat()
-    return [*seeds[:2],f'"{seeds[0]}" until:{cutoff}']
+    queries=[contextual_query(project, seed) for seed in seeds[:2]]
+    return [*queries,f'{queries[0]} until:{cutoff}']
 
 
-def scoped_queries(plan,brief,platform):
+def scoped_queries(plan,brief,platform,*,observed=(),project=None):
     """Use native community or exact-task search when the broad pass is sparse."""
     import re
-    if not brief or not plan:
+    if not plan or (platform != 'X' and not (brief or observed)):
         return []
     tasks=[task for value in plan if re.fullmatch(r"[\w '-]{3,80}",task:=value.removesuffix(' help'))]
     if not tasks:return []
     if platform=='X':
         return [task + ' ' + intent for task, intent in zip(tasks * 2,
                 ('does anyone', 'any app', 'I wish', 'frustrating', 'how do you'))]
-    communities=[name for name in brief.get('subreddits',[]) if re.fullmatch(r'[A-Za-z0-9_]{2,40}',name)]
+    from collections import Counter
+    from native_collection import contextual_query
+    from product_profile import terms
+    tasks=[contextual_query(project,task) for task in tasks] if project is not None else tasks
+    topical_terms=[terms(task) for task in tasks]
+    counts=Counter()
+    for row in observed:
+        if row.get('platform')!='Reddit':continue
+        words=terms(row.get('title','')+' '+row.get('summary',''))
+        if not any(seed and seed<=words for seed in topical_terms):continue
+        community=re.match(r'https://(?:www\.)?reddit\.com/r/([A-Za-z0-9_]{2,40})/',row.get('url',''))
+        if community:counts[community[1].lower()]+=1
+    suggested=[name for name in (brief or {}).get('subreddits',[]) if re.fullmatch(r'[A-Za-z0-9_]{2,40}',name)]
+    communities=list(dict.fromkeys([*(name.lower() for name in suggested),*(name for name,_ in counts.most_common())]))
     scoped=[(name,tasks[index%len(tasks)]) for index,name in enumerate(communities[:3])]
     return [f'subreddit:{name} self:true {task}' for name,task in scoped]+[
         f'subreddit:{name} self:true "{task}"' for name,task in scoped]
