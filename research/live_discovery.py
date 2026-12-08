@@ -3,6 +3,7 @@ Public-index acquisition is an opt-in diagnostic, never a silent fallback.
 """
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone, timedelta
+from provider_budget import project_budget, submit
 import hashlib
 import json
 import re
@@ -326,6 +327,7 @@ def balanced_candidates(project,candidates,limit=24):
     return output
 
 
+@project_budget
 def research_live(project,search=call_search,prior_candidates=(),on_progress=None,before_search=None):
     import os
     # Opening an already researched product must not depend on another paid
@@ -481,7 +483,7 @@ def research_live(project,search=call_search,prior_candidates=(),on_progress=Non
                     from native_collection import fallback_media_terms
                     native_terms=fallback_media_terms(project,brief)
                 media_tasks=media_plan({**native_terms,'brief':brief},project)
-                native={pool.submit(native_media,task):(task['platform'],task['lane'],None)
+                native={submit(pool,native_media,task):(task['platform'],task['lane'],None)
                         for task in media_tasks[:2]}
             except Exception:
                 native={};native_issues.append('Native search planning is temporarily unavailable.')
@@ -509,14 +511,14 @@ def research_live(project,search=call_search,prior_candidates=(),on_progress=Non
                 except Exception:native_issues.append(platform+' conversation planning is temporarily unavailable.')
         elif acquisition=='native':native_issues.append('Native Reddit/X acquisition is disabled; web search was not substituted.')
         def queue_discussion(platform,query):
-            native[pool.submit(native_discussions,query,candidate_limit(platform),90,platform)]=(platform,'conversations',query)
+            native[submit(pool,native_discussions,query,candidate_limit(platform),90,platform)]=(platform,'conversations',query)
         for platform,queries in discussions:
             if queries:queue_discussion(platform,queries[0])
         for task in media_tasks[2:]:
-            native[pool.submit(native_media,task)]=(task['platform'],task['lane'],None)
+            native[submit(pool,native_media,task)]=(task['platform'],task['lane'],None)
         for platform,queries in discussions:
             for query in queries[1:]:queue_discussion(platform,query)
-        futures={pool.submit(retrieve,platform,query):platform for platform,query in plan} if acquisition=='indexed' else {}
+        futures={submit(pool,retrieve,platform,query):platform for platform,query in plan} if acquisition=='indexed' else {}
         for future in as_completed(futures):
             platform=futures[future]
             try:sources.extend(item for item in future.result() if item['platform']==platform)

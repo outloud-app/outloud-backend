@@ -17,15 +17,21 @@ if config.exists():
 sys.path.insert(0,str(ROOT/'research'))
 from research_routing import mode
 from native_conversations import collector
-from provider_budget import APPROVED_CEILING_MICROUSD
+from provider_budget import monthly_limit, market_limit, month_used
 
 budget=Path(os.environ.get('OUTLOUD_BUDGET_DB',str(ROOT/'research/.data/provider-budget.sqlite3')))
 reserved=0
 if budget.exists():
     with sqlite3.connect('file:'+str(budget)+'?mode=ro',uri=True) as db:
         if db.execute("SELECT 1 FROM sqlite_master WHERE name='provider_spend'").fetchone():
-            reserved=db.execute('SELECT COALESCE(SUM(reserved),0) FROM provider_spend').fetchone()[0]
-ceiling=min(int(os.environ.get('OUTLOUD_EVALUATION_BUDGET_MICROUSD','5000000')),APPROVED_CEILING_MICROUSD)
+            columns={row[1] for row in db.execute('PRAGMA table_info(provider_spend)')}
+            if 'market' in columns:
+                reserved=month_used(db)
+            else:
+                from provider_budget import month_start
+                reserved=db.execute('SELECT COALESCE(SUM(reserved),0) FROM provider_spend WHERE created>=?',
+                                    (month_start(),)).fetchone()[0]
+ceiling=monthly_limit()
 report={
     'mode':mode(),
     'credentials_present':{name:bool(os.environ.get(name)) for name in ('APIFY_TOKEN','GEMINI_API_KEY')},
@@ -41,7 +47,7 @@ report={
         for platform in ('Reddit','X')
         for group in ('customer_task','workflow_friction','adjacent_activity')
     ],
-    'budget':{'ceiling_usd':ceiling/1_000_000,'reserved_usd':reserved/1_000_000,
+    'budget':{'monthly_ceiling_usd':ceiling/1_000_000,'market_ceiling_usd':market_limit()/1_000_000,'reserved_usd':reserved/1_000_000,
               'unreserved_usd':max(0,ceiling-reserved)/1_000_000},
     'note':'Collection caps exclude planning, evaluation and any subsequent media refresh. This command cannot enable or start research.',
     'provider_calls':0,

@@ -1,76 +1,199 @@
-"""Conservative lifetime spend reservations. Failed/uncertain calls keep their reservation."""
+"""Durable monthly reservations and provider settlement."""
 import os
 import sqlite3
 import uuid
+from contextlib import contextmanager
+from contextvars import ContextVar, copy_context
+from functools import wraps
+from datetime import datetime, timezone
+from decimal import Decimal, ROUND_CEILING
 from pathlib import Path
 
-class BudgetExceeded(Exception):pass
 
-class RefreshBudgetExceeded(BudgetExceeded):pass
+class BudgetExceeded(Exception):
+    pass
 
-# Approved 21 November: native validation may reserve up to $100 in total.
-# Per-process configuration may impose a lower ceiling, never a higher one.
-APPROVED_CEILING_MICROUSD=100_000_000
 
-def reserve(path,provider,maximum_microusd,ceiling_microusd=5_000_000):
-    if not isinstance(maximum_microusd,int) or maximum_microusd<=0:raise ValueError('Invalid reservation')
-    Path(path).parent.mkdir(parents=True,exist_ok=True)
-    with sqlite3.connect(path,timeout=10) as db:
-        db.execute('CREATE TABLE IF NOT EXISTS provider_spend(id TEXT PRIMARY KEY,provider TEXT,reserved INTEGER,created TEXT DEFAULT CURRENT_TIMESTAMP)')
-        db.execute('BEGIN IMMEDIATE')
-        used=db.execute('SELECT COALESCE(SUM(reserved),0) FROM provider_spend').fetchone()[0]
-        if used+maximum_microusd>min(ceiling_microusd,APPROVED_CEILING_MICROUSD):raise BudgetExceeded('The approved evaluation budget is reserved or spent. Paid research is paused.')
-        # A bounded validation run may recycle confirmed Actor savings while retaining
-        # a separate, hard maximum on its gross reservations, including concurrent calls.
-        window = os.environ.get('OUTLOUD_RESERVATION_START_ROWID')
-        maximum = os.environ.get('OUTLOUD_GROSS_RESERVATION_MICROUSD')
-        if window is not None or maximum is not None:
-            if window is None or maximum is None or not window.isdecimal() or not maximum.isdecimal():
-                raise RefreshBudgetExceeded('The refresh reservation limit is unavailable.')
-            gross = db.execute('SELECT COALESCE(SUM(reserved),0) FROM provider_spend '
-                               'WHERE rowid>? AND reserved>0', (int(window),)).fetchone()[0]
-            if gross + maximum_microusd > int(maximum):
-                raise RefreshBudgetExceeded('The refresh reservation limit has been reached.')
-        identifier=uuid.uuid4().hex
-        db.execute('INSERT INTO provider_spend(id,provider,reserved) VALUES(?,?,?)',(identifier,provider,maximum_microusd))
-        return identifier
+class RefreshBudgetExceeded(BudgetExceeded):
+    pass
+
+
+_market = ContextVar('provider_market', default='unassigned')
+APIFY_TERMINAL = {'SUCCEEDED', 'FAILED', 'ABORTED', 'TIMED-OUT'}
+
+
+@contextmanager
+def market_budget(key):
+    token = _market.set(key or 'unassigned')
+    try:
+        yield
+    finally:
+        _market.reset(token)
+
+
+def project_market(project):
+    return getattr(project, 'category', '') or 'unassigned'
+
+
+def project_budget(function):
+    @wraps(function)
+    def run(project, *args, **kwargs):
+        with market_budget(project_market(project)):
+            return function(project, *args, **kwargs)
+    return run
+
+
+def submit(pool, function, *args):
+    """Propagate the market to provider calls on a thread pool."""
+    return pool.submit(copy_context().run, function, *args)
 
 
 def budget_path():
     return os.environ.get('OUTLOUD_BUDGET_DB', str(Path(__file__).parent/'.data/provider-budget.sqlite3'))
 
 
+def monthly_limit():
+    return int(os.environ.get('OUTLOUD_MONTHLY_BUDGET_MICROUSD', '5000000'))
+
+
+def market_limit():
+    return int(os.environ.get('OUTLOUD_MARKET_BUDGET_MICROUSD', '2000000'))
+
+
+def month_start():
+    return datetime.now(timezone.utc).strftime('%Y-%m-01')
+
+
+def setup(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS provider_spend(
+        id TEXT PRIMARY KEY, provider TEXT, reserved INTEGER, created TEXT DEFAULT CURRENT_TIMESTAMP,
+        market TEXT NOT NULL DEFAULT 'unassigned', settlement_kind TEXT)""")
+    columns = {row[1] for row in db.execute('PRAGMA table_info(provider_spend)')}
+    if 'market' not in columns:
+        db.execute("ALTER TABLE provider_spend ADD COLUMN market TEXT NOT NULL DEFAULT 'unassigned'")
+    if 'settlement_kind' not in columns:
+        db.execute('ALTER TABLE provider_spend ADD COLUMN settlement_kind TEXT')
+    db.execute("""CREATE TABLE IF NOT EXISTS apify_budget_runs(
+        run_id TEXT PRIMARY KEY, reservation TEXT UNIQUE NOT NULL, owner TEXT NOT NULL, actual INTEGER)""")
+
+
+def month_used(db, market=None):
+    # Historical corrections can have been entered in a different month from
+    # their original reservation. Attribute them to the original call.
+    return db.execute("""SELECT COALESCE(SUM(s.reserved),0) FROM provider_spend s
+        LEFT JOIN provider_spend origin ON origin.id=substr(s.id,9) AND s.id LIKE 'settled:%'
+        WHERE COALESCE(origin.created,s.created)>=?
+        AND (? IS NULL OR COALESCE(origin.market,s.market)=?)""", (month_start(), market, market)).fetchone()[0]
+
+
+def reserve(path, provider, maximum_microusd, ceiling_microusd=None):
+    if type(maximum_microusd) is not int or maximum_microusd <= 0:
+        raise ValueError('Invalid reservation')
+    monthly = monthly_limit() if ceiling_microusd is None else ceiling_microusd
+    market = _market.get()
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    with sqlite3.connect(path, timeout=10) as db:
+        db.execute('BEGIN IMMEDIATE')
+        setup(db)
+        if month_used(db) + maximum_microusd > monthly:
+            raise BudgetExceeded('The monthly research budget is reserved or spent.')
+        if market != 'unassigned' and month_used(db, market) + maximum_microusd > market_limit():
+            raise BudgetExceeded('This market reached its monthly research budget.')
+        # An audit can additionally cap gross authorizations across all markets.
+        window = os.environ.get('OUTLOUD_RESERVATION_START_ROWID')
+        maximum = os.environ.get('OUTLOUD_GROSS_RESERVATION_MICROUSD')
+        if window is not None or maximum is not None:
+            if window is None or maximum is None or not window.isdecimal() or not maximum.isdecimal():
+                raise RefreshBudgetExceeded('The refresh reservation limit is unavailable.')
+            gross = db.execute("""SELECT COALESCE(SUM(reserved),0) FROM provider_spend
+                WHERE rowid>? AND reserved>0 AND settlement_kind IS NULL""", (int(window),)).fetchone()[0]
+            if gross + maximum_microusd > int(maximum):
+                raise RefreshBudgetExceeded('The refresh reservation limit has been reached.')
+        identifier = uuid.uuid4().hex
+        db.execute('INSERT INTO provider_spend(id,provider,reserved,market) VALUES(?,?,?,?)',
+                   (identifier, provider, maximum_microusd, market))
+        return identifier
+
+
 def bind_run(reservation, run_id, owner):
-    """Bind the start response to its local reservation before later polling."""
-    if not reservation:
+    if reservation:
+        with sqlite3.connect(budget_path(), timeout=10) as db:
+            db.execute('BEGIN IMMEDIATE')
+            setup(db)
+            db.execute('INSERT INTO apify_budget_runs(run_id,reservation,owner) VALUES(?,?,?)',
+                       (run_id, reservation, owner))
+
+
+def record_settlement(db, reservation, actual, kind):
+    # Keep the original reservation for gross audit caps. A receipt larger
+    # than the reserve is still a debit and can block future authorizations.
+    db.execute("""INSERT OR IGNORE INTO provider_spend(id,provider,reserved,created,market,settlement_kind)
+        SELECT 'settled:'||id,provider||'-settlement',?-reserved,created,market,?
+        FROM provider_spend WHERE id=?""", (actual, kind, reservation))
+
+
+def settle_reservation(reservation, actual, kind):
+    if not reservation or type(actual) is not int or actual < 0:
         return
     with sqlite3.connect(budget_path(), timeout=10) as db:
-        db.execute('CREATE TABLE IF NOT EXISTS apify_budget_runs('
-                   'run_id TEXT PRIMARY KEY,reservation TEXT UNIQUE NOT NULL,owner TEXT NOT NULL,actual INTEGER)')
-        db.execute('INSERT INTO apify_budget_runs(run_id,reservation,owner) VALUES(?,?,?)',
-                   (run_id, reservation, owner))
+        db.execute('BEGIN IMMEDIATE')
+        setup(db)
+        record_settlement(db, reservation, actual, kind)
+
+
+def release(reservation):
+    settle_reservation(reservation, 0, 'released')
+
+
+def micros(dollars):
+    return int((dollars * 1_000_000).to_integral_value(rounding=ROUND_CEILING))
 
 
 def settle_run(run_id, owner, receipt):
-    from decimal import Decimal, ROUND_CEILING
     value = receipt.get('usageTotalUsd')
-    if (receipt.get('status') != 'SUCCEEDED' or receipt.get('id') != run_id
-            or isinstance(value, bool) or not isinstance(value, (int, float))):
+    if (receipt.get('status') not in APIFY_TERMINAL or receipt.get('id') != run_id
+            or type(value) not in (int, float)):
         return
     cost = Decimal(str(value))
     if not cost.is_finite() or cost < 0:
         return
-    actual = int((cost * 1_000_000).to_integral_value(rounding=ROUND_CEILING))
+    actual = micros(cost)
     with sqlite3.connect(budget_path(), timeout=10) as db:
         db.execute('BEGIN IMMEDIATE')
-        if not db.execute("SELECT 1 FROM sqlite_master WHERE name='apify_budget_runs'").fetchone():
-            return
-        run = db.execute('SELECT s.id,s.reserved,s.provider FROM apify_budget_runs r JOIN provider_spend s '
-                         'ON s.id=r.reservation WHERE r.run_id=? AND r.owner=? AND r.actual IS NULL',
+        setup(db)
+        run = db.execute('SELECT reservation FROM apify_budget_runs WHERE run_id=? AND owner=? AND actual IS NULL',
                          (run_id, owner)).fetchone()
-        if not run or actual > run[1]:
-            return
-        db.execute('UPDATE apify_budget_runs SET actual=? WHERE run_id=?', (actual, run_id))
-        if actual < run[1]:
-            db.execute('INSERT INTO provider_spend(id,provider,reserved) VALUES(?,?,?)',
-                       ('settled:'+run[0], run[2]+'-settlement', actual-run[1]))
+        if run:
+            record_settlement(db, run[0], actual, 'apify_receipt')
+            db.execute('UPDATE apify_budget_runs SET actual=? WHERE run_id=?', (actual, run_id))
+
+
+def gemini_rates(model):
+    """Standard text rates in USD per million tokens (input, cached input, output)."""
+    if model == 'gemini-3.8-flash':
+        rates = ('0.75', '0.075', '3.75') if month_start() < '2027-01-01' else ('1.50', '0.15', '7.50')
+    else:
+        rates = {
+            'gemini-3.5-flash-lite': ('0.30', '0.03', '2.50'),
+            'gemini-embedding-001': ('0.15', '0.15', '0'),
+        }.get(model)
+    return tuple(map(Decimal, rates)) if rates else None
+
+
+def settle_gemini(reservation, model, data):
+    # Google reports tokens. Standard list-rate cost excludes account-specific
+    # free tier, negotiated rates and credits; keep the provenance in the ledger.
+    rates = gemini_rates(model)
+    usage = data.get('usageMetadata') if isinstance(data, dict) else None
+    if not reservation or not rates or not isinstance(usage, dict) or 'promptTokenCount' not in usage:
+        return
+    prompt, cached, output, thoughts, tools = (
+        usage.get(key, 0) for key in ('promptTokenCount', 'cachedContentTokenCount',
+            'candidatesTokenCount', 'thoughtsTokenCount', 'toolUsePromptTokenCount')
+    )
+    if any(type(count) is not int or count < 0 for count in (prompt, cached, output, thoughts, tools)) or cached > prompt:
+        return
+    if 'totalTokenCount' in usage and usage['totalTokenCount'] != prompt + output + thoughts + tools:
+        return
+    actual = (prompt - cached + tools) * rates[0] + cached * rates[1] + (output + thoughts) * rates[2]
+    settle_reservation(reservation, int(actual.to_integral_value(rounding=ROUND_CEILING)), 'gemini_usage')

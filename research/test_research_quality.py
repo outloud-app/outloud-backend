@@ -73,21 +73,6 @@ def test_concurrent_reservations_cannot_exceed_five_dollars(tmp_path):
  assert sum(results)==49
 
 
-def test_budget_increase_preserves_spend_and_enforces_approved_hard_cap(tmp_path):
- path=tmp_path/'budget.sqlite3'
- reserve(path,'previous-evaluation',4_410_000)
- reserve(path,'approved-extension',5_000_000,ceiling_microusd=10_000_000)
- with pytest.raises(BudgetExceeded):reserve(path,'over-cap',700_000,ceiling_microusd=10_000_000)
- reserve(path,'remaining',590_000,ceiling_microusd=10_000_000)
- with pytest.raises(BudgetExceeded):reserve(path,'exhausted',1,ceiling_microusd=10_000_000)
- reserve(path,'approved-x-check-extension',100_000,ceiling_microusd=10_100_000)
- reserve(path,'approved-native-comparison',6_000_000,ceiling_microusd=16_100_000)
- reserve(path,'approved-november-20-extension',9_980_000,ceiling_microusd=26_080_000)
- reserve(path,'approved-second-november-20-extension',10_000_000,ceiling_microusd=36_080_000)
- reserve(path,'approved-third-november-20-extension',10_000_000,ceiling_microusd=46_080_000)
- reserve(path,'approved-november-21-validation',53_920_000,ceiling_microusd=100_000_000)
- with pytest.raises(BudgetExceeded):reserve(path,'beyond-hard-cap',1,ceiling_microusd=101_000_000)
-
 def test_refresh_keeps_real_audience_request_and_moves_builder():
  question=source('Looking for a chart scanner to avoid missing setups.')
  promo=source('I built a chart scanner for my own trades.');promo['url']+='other'
@@ -483,7 +468,7 @@ def test_reviewed_false_positives_do_not_reach_the_feed(title,body,intent,quote)
     assert not select_results(PROJECT,[item],require_evaluation=True)[0]
 
 
-def test_actor_cost_settles_once_and_only_for_successful_owner_receipt(monkeypatch,tmp_path):
+def test_actor_cost_settles_once_and_only_for_terminal_owner_receipt(monkeypatch,tmp_path):
     from provider_budget import bind_run, settle_run
     import sqlite3
     path = tmp_path/'test-budget.db'
@@ -492,7 +477,7 @@ def test_actor_cost_settles_once_and_only_for_successful_owner_receipt(monkeypat
     bind_run(reservation,'example','account-a')
     receipt = dict(status='SUCCEEDED',id='example',usageTotalUsd=.0312001)
     settle_run('example','different-account',receipt)
-    settle_run('example','account-a',{**receipt,'status':'TIMED-OUT'})
+    settle_run('example','account-a',{**receipt,'status':'TIMING-OUT'})
     with pytest.raises(BudgetExceeded):
         reserve(path,'gemini',1,500000)
     for _ in range(2):

@@ -133,7 +133,9 @@ def collect_once(max_queries=4,search=call_search,now=None):
             query=task['query'];project=task['project']
             if native:
                 from native_collection import collect
-                rows=collect(task)
+                from provider_budget import market_budget, project_market
+                with market_budget(project_market(project)):
+                    rows=collect(task)
             elif query.startswith('community-feed:'):
                 from community_feeds import fetch_recent
                 rows=fetch_recent(query.split(':',1)[1])

@@ -155,7 +155,7 @@ def test_completed_rejection_is_reused_and_never_published(monkeypatch):
 
 def test_budget_exhaustion_cannot_start_network_request(monkeypatch):
     enabled(monkeypatch);monkeypatch.setenv('OUTLOUD_PAID_RESEARCH','1')
-    monkeypatch.setenv('OUTLOUD_EVALUATION_BUDGET_MICROUSD','1')
+    monkeypatch.setenv('OUTLOUD_MONTHLY_BUDGET_MICROUSD','1')
     monkeypatch.setattr(providers.httpx,'post',lambda *a,**k:pytest.fail('Budget rejected before network'))
     worker.enqueue(product(),[source()],now=1000)
     result=worker.run_once(now=1000)

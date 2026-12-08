@@ -1,0 +1,64 @@
+import sqlite3
+
+import httpx
+import pytest
+
+import provider_budget as budget
+from native_access import actor_start
+from research_providers import metered_gemini
+
+
+def test_calendar_rollover_and_market_caps(monkeypatch):
+    monkeypatch.setenv('OUTLOUD_MONTHLY_BUDGET_MICROUSD', '100')
+    monkeypatch.setenv('OUTLOUD_MARKET_BUDGET_MICROUSD', '60')
+    path = budget.budget_path()
+    with budget.market_budget('studio'):
+        january = budget.reserve(path, 'apify', 60)
+        with pytest.raises(budget.BudgetExceeded, match='market'):
+            budget.reserve(path, 'apify', 1)
+    with budget.market_budget('food'):
+        budget.reserve(path, 'apify', 40)
+        with pytest.raises(budget.BudgetExceeded, match='monthly'):
+            budget.reserve(path, 'apify', 1)
+    with sqlite3.connect(path) as db:
+        db.execute("UPDATE provider_spend SET created='2001-01-01'")
+    budget.release(january)
+    with budget.market_budget('studio'):
+        budget.reserve(path, 'apify', 60)
+        with pytest.raises(budget.BudgetExceeded, match='market'):
+            budget.reserve(path, 'apify', 1)
+
+
+def test_failed_actor_does_not_erase_charged_usage(monkeypatch):
+    path = budget.budget_path()
+    reservation = budget.reserve(path, 'apify', 25)
+    budget.bind_run(reservation, 'apify1', 'owner')
+    budget.settle_run('apify1', 'owner', dict(id='apify1', status='FAILED', usageTotalUsd=.00003))
+    with sqlite3.connect(path) as db:
+        assert budget.month_used(db) == 30
+
+
+@pytest.mark.parametrize('status,remaining', [(400, 0), (503, 25)])
+def test_actor_rejection_releases_only_a_confirmed_unstarted_call(status, remaining):
+    path = budget.budget_path()
+    reservation = budget.reserve(path, 'apify', 25)
+    request = httpx.Request('POST', 'https://example.com')
+    with pytest.raises(httpx.HTTPStatusError):
+        actor_start(lambda *args: httpx.Response(status, request=request), str(request.url), reservation=reservation)
+    with sqlite3.connect(path) as db:
+        assert budget.month_used(db) == remaining
+
+
+@pytest.mark.parametrize('model,method,tokens,net', [
+    ('gemini-3.5-flash-lite', 'generateContent',
+     dict(promptTokenCount=100, cachedContentTokenCount=10, candidatesTokenCount=10,
+          thoughtsTokenCount=2, totalTokenCount=112), 58),
+    ('gemini-embedding-001', 'batchEmbedContents', dict(promptTokenCount=100), 15),
+])
+def test_gemini_settles_from_tokens_even_if_the_result_cannot_be_used(monkeypatch, model, method, tokens, net):
+    monkeypatch.setenv('OUTLOUD_PAID_RESEARCH', '1')
+    response = httpx.Response(200, json={'usageMetadata': tokens})
+    metered_gemini(lambda *a, **kw: response, model, method, 'gemini', 'test', {}, 1)
+    with sqlite3.connect(budget.budget_path()) as db:
+        assert budget.month_used(db) == net
+        assert db.execute("SELECT settlement_kind FROM provider_spend WHERE id LIKE 'settled:%'").fetchone() == ('gemini_usage',)

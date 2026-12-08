@@ -11,7 +11,8 @@ from urllib.parse import urlsplit
 from datetime import datetime,timezone
 from pathlib import Path
 import httpx
-from provider_budget import reserve,BudgetExceeded,RefreshBudgetExceeded
+from provider_budget import (reserve, budget_path, release, settle_gemini, submit,
+                             BudgetExceeded, RefreshBudgetExceeded)
 
 class ProviderNotConfigured(Exception):pass
 
@@ -74,11 +75,38 @@ def configuration():
 
 def authorize(provider,amount):
     if os.environ.get('OUTLOUD_PAID_RESEARCH')!='1':raise ProviderNotConfigured('Provider-backed research is not enabled.')
-    path=os.environ.get('OUTLOUD_BUDGET_DB',str(Path(__file__).parent/'.data/provider-budget.sqlite3'))
-    # Defaults remain $5. Raising this requires the explicitly approved local
-    # configuration; the ledger also enforces the approved absolute ceiling.
-    ceiling=int(os.environ.get('OUTLOUD_EVALUATION_BUDGET_MICROUSD','5000000'))
-    return reserve(path,provider,amount,ceiling_microusd=ceiling)
+    return reserve(budget_path(),provider,amount)
+
+
+def metered_gemini(post, model, method, provider, key, body, timeout):
+    from decimal import ROUND_CEILING
+    from provider_budget import gemini_rates
+    rates = gemini_rates(model)
+    if rates is None:
+        raise ProviderNotConfigured('Configure a Gemini model with a supported metering rate.')
+    # Count serialized input bytes as a conservative text bound, with room for
+    # framing. For generation, reserve for the model's full output window,
+    # including reasoning tokens, independently of the requested answer size.
+    output_window = 65536 if method == 'generateContent' else 0
+    maximum = (len(json.dumps(body).encode()) + 1024) * rates[0] + output_window * rates[2]
+    reservation = authorize(provider, int(maximum.to_integral_value(rounding=ROUND_CEILING)))
+    try:
+        response = post('https://generativelanguage.googleapis.com/v1beta/models/'+model+':'+method,
+                        headers={'x-goog-api-key':key}, json=body, timeout=timeout)
+    except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout):
+        release(reservation)
+        raise
+    release_rejection = 400 <= response.status_code < 500 and response.status_code != 408
+    if release_rejection:
+        release(reservation)
+    elif 200 <= response.status_code < 300:
+        try:
+            data = response.json()
+        except ValueError:
+            pass  # An unreadable receipt has unknown cost.
+        else:
+            settle_gemini(reservation, model, data)
+    return response
 
 
 def planning_schema():
@@ -169,9 +197,7 @@ def gemini_generate(key,prompt,schema,token_limit,timeout,provider):
                               'temperature':0,'maxOutputTokens':token_limit}}
     models=evaluation_models()
     for model in models:
-        authorize(provider,10000)
-        response=gemini_post('https://generativelanguage.googleapis.com/v1beta/models/'+model+':generateContent',
-                             headers={'x-goog-api-key':key},json=body,timeout=timeout)
+        response=metered_gemini(gemini_post,model,'generateContent',provider,key,body,timeout)
         if response.status_code in (502,503,504) and model!=models[-1]:
             continue
         response.raise_for_status()
@@ -296,7 +322,7 @@ def evaluate(project,sources,on_progress=None):
         batches.extend(group[index:index+EVALUATION_BATCH_SIZE] for index in range(0,len(group),EVALUATION_BATCH_SIZE))
     unavailable=[];failure_reasons=[]
     with ThreadPoolExecutor(max_workers=2) as pool:
-        pending_batches={pool.submit(inspect,batch):batch for batch in batches}
+        pending_batches={submit(pool,inspect,batch):batch for batch in batches}
         for future in as_completed(pending_batches):
             batch=pending_batches[future]
             try:
@@ -595,7 +621,7 @@ def collect_media_run(run,client=None):
         response=http.get('https://api.apify.com/v2/actor-runs/'+run['run_id'],headers={'Authorization':'Bearer '+token},params={'waitForFinish':12})
         response.raise_for_status();data=response.json()['data']
         if data['status'] in ('READY','RUNNING','TIMING-OUT','ABORTING'):raise MediaPending('Media measurements are still being collected.')
-        if data['status']=='SUCCEEDED' and data.get('usageTotalUsd') is not None:
+        if data.get('usageTotalUsd') is not None:
             from native_conversations import credential_fingerprint
             from provider_budget import settle_run
             settle_run(run['run_id'], credential_fingerprint(), data)

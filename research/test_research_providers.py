@@ -325,8 +325,8 @@ def test_evaluation_reuses_alternate_model_verdict_after_overload(monkeypatch,tm
  from app import Project
  monkeypatch.setenv('OUTLOUD_PROVIDER_CACHE',str(tmp_path/'semantic.sqlite3'))
  monkeypatch.setenv('GEMINI_API_KEY','test-placeholder')
- monkeypatch.setenv('OUTLOUD_GEMINI_MODEL','primary')
- monkeypatch.setenv('OUTLOUD_GEMINI_FALLBACK_MODEL','alternate')
+ monkeypatch.setenv('OUTLOUD_GEMINI_MODEL','gemini-3.5-flash-lite')
+ monkeypatch.setenv('OUTLOUD_GEMINI_FALLBACK_MODEL','gemini-3.8-flash')
  attempts=[];reservations=[]
  monkeypatch.setattr(module,'authorize',lambda *args:reservations.append(args))
  project=Project(name='Meals',platform='iOS',status='unlaunched',description='A photo calorie logger that makes recording meals faster.',category='auto')
@@ -334,12 +334,13 @@ def test_evaluation_reuses_alternate_model_verdict_after_overload(monkeypatch,tm
  def respond(url,**kwargs):
   attempts.append(url.rsplit('/',1)[-1])
   request=httpx.Request('POST',url)
-  if attempts[-1]=='primary:generateContent':
+  if attempts[-1]=='gemini-3.5-flash-lite:generateContent':
    return httpx.Response(503,request=request)
   item={'id':'other','intent':'irrelevant','relevance':0}
   return httpx.Response(200,request=request,json={'candidates':[{'content':{'parts':[{'text':json.dumps({'items':[item]})}]}}]})
  monkeypatch.setattr(module,'gemini_post',respond)
- assert module.evaluate(project,[source])['other']['model']=='alternate'
- assert module.evaluate(project,[source])['other']['model']=='alternate'
- assert attempts==['primary:generateContent','alternate:generateContent']
- assert reservations==[('gemini',10000),('gemini',10000)]
+ assert module.evaluate(project,[source])['other']['model']=='gemini-3.8-flash'
+ assert module.evaluate(project,[source])['other']['model']=='gemini-3.8-flash'
+ assert attempts==['gemini-3.5-flash-lite:generateContent','gemini-3.8-flash:generateContent']
+ assert [provider for provider,_ in reservations]==['gemini','gemini']
+ assert reservations[1][1]>reservations[0][1]>10000

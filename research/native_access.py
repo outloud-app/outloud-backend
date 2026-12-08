@@ -16,7 +16,12 @@ def actor_start(post, url, *, reservation=None, **kwargs):
     """Retry explicit concurrency rejections without reserving or starting a second job."""
     delays=(2, 4, 8, 16, 0)
     for delay in delays:
-        response=post(url,**kwargs)
+        try:
+            response=post(url,**kwargs)
+        except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout):
+            from provider_budget import release
+            release(reservation)
+            raise
         if not delay or response.status_code!=402:
             break
         try:
@@ -26,6 +31,9 @@ def actor_start(post, url, *, reservation=None, **kwargs):
         if error_type!='concurrent-runs-limit-exceeded':
             break
         time.sleep(delay)
+    if 400 <= response.status_code < 500 and response.status_code != 408:
+        from provider_budget import release
+        release(reservation)
     raise_for_actor_start(response)
     data = response.json()['data']
     if reservation:

@@ -24,9 +24,10 @@ SQLite databases moved intact into `research/.data/`. Nothing was deployed.
 
 The launcher defaults to cached results. `OUTLOUD_LOCAL_LIVE_NATIVE=1` explicitly
 enables native collection in the local development service. Every paid operation
-still reserves its maximum against the durable provider budget; failed/uncertain
-attempts keep their reservation. It never upgrades a provider plan or retries an
-unavailable source through web-index search.
+reserves against UTC monthly and per-market limits. Apify dollar receipts and
+Gemini token usage at published standard rates reconcile those reserves. The
+ledger releases confirmed unstarted requests and retains reserves for ambiguous
+outcomes. The service uses the existing provider plans and native routing.
 
 ## Data ownership and reuse
 
@@ -84,12 +85,13 @@ three distinct product profiles with network requests disabled. Complete checked
 feeds are served before credential preflight or paid planning, including when a
 collector is temporarily unavailable.
 
-## Current evaluation authorization
+## Provider budget
 
-On 20 November the user approved **up to US$10 additional native-search testing**,
-starting from US$16.08 in conservative reservations. The absolute lifetime
-ceiling was initially US$26.08 and is now US$36.08 after the second approved extension. This is provider testing cost, independent of the
-product's £99.99 price. The ledger is preserved across folder moves and restarts.
+Configure `OUTLOUD_MONTHLY_BUDGET_MICROUSD` and `OUTLOUD_MARKET_BUDGET_MICROUSD`
+in the private research environment. They default to US$5 and US$2 respectively.
+The ledger keeps historical reservations and settlements across calendar months.
+Gemini usage is metered at standard rates and can differ from a Google bill
+because of credits or account pricing.
 
 An old background collector was stopped during migration. Any files it recreated
 at the previous location were preserved under `migration-recovery/`, outside the

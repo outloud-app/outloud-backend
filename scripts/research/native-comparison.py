@@ -1,7 +1,7 @@
 """The approved two-product comparison. Checkpointed; never auto-repeats a task.
 
 Only this process enables new collection. It cannot change the service's private
-configuration or publish results. All starts share the existing lifetime ledger.
+configuration or publish results. The historical approval remains bounded across restarts.
 """
 import json
 import os
@@ -29,7 +29,10 @@ state=json.loads(OUT.read_text()) if OUT.exists() else {
     'products':{},'published':False,
 }
 cap=min(16_100_000,state['starting_reservations_microusd']+state['approved_extra_microusd'])
-os.environ.update(OUTLOUD_EVALUATION_BUDGET_MICROUSD=str(cap),OUTLOUD_PAID_RESEARCH='1',
+with sqlite3.connect('file:'+str(budget)+'?mode=ro',uri=True) as db:
+    start_row=db.execute('SELECT COALESCE(MAX(rowid),0) FROM provider_spend').fetchone()[0]
+os.environ.update(OUTLOUD_RESERVATION_START_ROWID=str(start_row),
+    OUTLOUD_GROSS_RESERVATION_MICROUSD=str(max(0,cap-reserved())),OUTLOUD_PAID_RESEARCH='1',
     OUTLOUD_RETRIEVAL_MODE='native',OUTLOUD_MEDIA_SEARCH_ALLOWED='1',
     OUTLOUD_MEDIA_START_ALLOWED='1',OUTLOUD_TIKTOK_EVALUATION_APPROVED='1',
     OUTLOUD_CONVERSATION_START_ALLOWED='1',OUTLOUD_X_COLLECTOR='raven',

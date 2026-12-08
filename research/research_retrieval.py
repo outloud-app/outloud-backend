@@ -112,7 +112,7 @@ def relative_attention(source):
 
 
 def embed(texts,task):
-    from research_providers import authorize,ProviderNotConfigured
+    from research_providers import metered_gemini,ProviderNotConfigured
     key=os.environ.get('GEMINI_API_KEY')
     if not key:raise ProviderNotConfigured('Embeddings require Gemini API access.')
     model='gemini-embedding-001'
@@ -126,8 +126,9 @@ def embed(texts,task):
     missing=list(dict.fromkeys(k for k in keys if k not in found))
     for start in range(0,len(missing),32):
         batch=missing[start:start+32]
-        authorize('gemini-embeddings',10000)
-        response=httpx.post('https://generativelanguage.googleapis.com/v1beta/models/'+model+':batchEmbedContents',headers={'x-goog-api-key':key},json={'requests':[{'model':'models/'+model,'content':{'parts':[{'text':texts[keys.index(k)]} ]},'taskType':task,'outputDimensionality':768} for k in batch]},timeout=30)
+        body={'requests':[{'model':'models/'+model,'content':{'parts':[{'text':texts[keys.index(k)]}]},
+                           'taskType':task,'outputDimensionality':768} for k in batch]}
+        response=metered_gemini(httpx.post,model,'batchEmbedContents','gemini-embeddings',key,body,30)
         response.raise_for_status()
         vectors=response.json().get('embeddings',[])
         if len(vectors)!=len(batch):raise ValueError('Incomplete embedding batch')

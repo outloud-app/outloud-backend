@@ -134,7 +134,10 @@ def run_once(limit=4,evaluator=None,now=None):
     try:
         # evaluate() rechecks its exact cache, reserves each model batch, and
         # persists validated decisions. It also reports partial batch failures.
-        results=(evaluator or evaluate)(tasks[0]['project'],[t['source'] for t in tasks])
+        from provider_budget import market_budget, project_market
+        project = tasks[0]['project']
+        with market_budget(project_market(project)):
+            results=(evaluator or evaluate)(project,[t['source'] for t in tasks])
     except Exception as failure:
         error=type(failure).__name__
     completed=0;failed=0;finished=now if fixed else time.time()
