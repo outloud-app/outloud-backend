@@ -151,7 +151,8 @@ def test_live_evaluator_mode_cannot_fall_back_to_keyword_results():
  s=source('Looking for a chart scanner that alerts me to setups.')
  chosen,report=select_results(PROJECT,[s],require_evaluation=True)
  assert chosen==[]
- assert report['rejected'][0]['reason']=='Semantic evaluation is required but absent.'
+ assert report['pending'][0]['reason']=='Semantic evaluation is pending.'
+ assert report['rejected']==[]
 
 
 def test_semantic_audience_lead_requires_an_unresolved_need_quote():

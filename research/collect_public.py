@@ -4,6 +4,7 @@ Collection stores candidates only: successful collection is NOT qualified resear
 """
 import argparse
 import json
+import os
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -190,14 +191,24 @@ if __name__=='__main__':
         from workspace_refresh import publish_saved
         print(json.dumps(publish_saved()),flush=True)
     else:
+        next_collection=0
         while True:
             try:
-                result=collect_once()
-                from evaluation_worker import enqueue_subscriptions
-                result['evaluation_queue']=enqueue_subscriptions()
-                from workspace_refresh import publish_saved
-                result['workspace_refresh']=publish_saved()
-                print(json.dumps(result),flush=True)
+                if time.monotonic()>=next_collection:
+                    next_collection=time.monotonic()+1800
+                    result=collect_once()
+                    from evaluation_worker import enqueue_subscriptions
+                    result['evaluation_queue']=enqueue_subscriptions()
+                    from workspace_refresh import publish_saved
+                    result['workspace_refresh']=publish_saved()
+                    print(json.dumps(result),flush=True)
+                if os.environ.get('OUTLOUD_EVALUATION_WORKER_ALLOWED')=='1':
+                    from evaluation_worker import run_once
+                    tick=run_once()
+                    if tick['state']=='processed':
+                        from workspace_refresh import publish_saved
+                        tick['workspace_refresh']=publish_saved()
+                        print(json.dumps(tick),flush=True)
             except Exception as error:print(json.dumps({'status':'paused','reason':type(error).__name__}),flush=True)
             if not args.watch:break
-            time.sleep(1800)
+            time.sleep(30)

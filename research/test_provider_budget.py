@@ -62,3 +62,16 @@ def test_gemini_settles_from_tokens_even_if_the_result_cannot_be_used(monkeypatc
     with sqlite3.connect(budget.budget_path()) as db:
         assert budget.month_used(db) == net
         assert db.execute("SELECT settlement_kind FROM provider_spend WHERE id LIKE 'settled:%'").fetchone() == ('gemini_usage',)
+
+
+def test_review_capacity_is_held_before_collection_and_unused_room_is_released(monkeypatch):
+    monkeypatch.setenv('OUTLOUD_MONTHLY_BUDGET_MICROUSD', '100')
+    path = budget.budget_path()
+    with budget.hold_evaluation(60):
+        with pytest.raises(budget.BudgetExceeded):
+            budget.reserve(path, 'apify', 41)
+        budget.reserve(path, 'apify', 40)
+        budget.reserve(path, 'gemini', 35)
+        with pytest.raises(budget.BudgetExceeded):
+            budget.reserve(path, 'apify', 1)
+    budget.reserve(path, 'apify', 25)

@@ -45,7 +45,7 @@ def refresh(project, snapshot, candidates=None, previous_snapshot=None, native_o
     result['limit']=MAX_RESULTS
     result['lane_limits']=dict(LANE_LIMITS)
     result['quality_report']=quality
-    for diagnostic in ('retrieval','evaluation_failures'):
+    for diagnostic in ('retrieval','evaluation_failures','missing_verdicts'):
         if diagnostic in snapshot.get('quality_report',{}):quality[diagnostic]=snapshot['quality_report'][diagnostic]
     result['coverage']={platform:sum(source['platform']==platform for source in selected)
                         for platform in ('Reddit','X','Instagram','TikTok')}

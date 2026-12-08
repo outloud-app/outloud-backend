@@ -6,6 +6,8 @@ from datetime import datetime, timezone, timedelta
 from provider_budget import project_budget, submit
 import hashlib
 import json
+import logging
+from contextlib import ExitStack
 import re
 from urllib.parse import quote, urlsplit, urlunsplit
 import httpx
@@ -16,9 +18,10 @@ ENDPOINT='https://mcp.exa.ai/mcp'
 VERSION=32
 
 class ResearchUnavailable(Exception):
-    def __init__(self, message, failures=()):
+    def __init__(self, message, failures=(), report=None):
         super().__init__(message)
         self.evaluation_failures = list(failures)
+        self.quality_report = report or {}
 
 
 def provider_cache_signature():
@@ -329,6 +332,26 @@ def balanced_candidates(project,candidates,limit=24):
 
 @project_budget
 def research_live(project,search=call_search,prior_candidates=(),on_progress=None,before_search=None):
+    from research_providers import evaluation_coverage
+    with ExitStack() as scope, evaluation_coverage() as reviewed:
+        try:
+            result = _research_live(project,search,prior_candidates,on_progress,before_search,scope)
+            report = result['quality_report']
+        except ResearchUnavailable as error:
+            record_missing_verdicts(error.quality_report,reviewed)
+            raise
+        record_missing_verdicts(report,reviewed)
+        return result
+
+
+def record_missing_verdicts(report, reviewed):
+    attempted = len(reviewed)
+    missing = sum(not checked for checked in reviewed.values())
+    report['missing_verdicts'] = {'attempted':attempted,'pending':missing,'rate':missing/attempted if attempted else None}
+    logging.getLogger(__name__).info('Research run: missing verdicts %d/%d',missing,attempted)
+
+
+def _research_live(project,search,prior_candidates,on_progress,before_search,scope):
     import os
     # Opening an already researched product must not depend on another paid
     # planning, embedding or collection call. This explicit local mode reads
@@ -385,6 +408,19 @@ def research_live(project,search=call_search,prior_candidates=(),on_progress=Non
                       'research_issues':[str(error)]}
             return refresh(project,snapshot,candidates=stored,native_only=acquisition=='native')
         except NativeAccessUnavailable as error:raise ResearchUnavailable(str(error)) from None
+    if provider['enabled'] and provider['evaluation'] and os.environ.get('OUTLOUD_PAID_RESEARCH')=='1':
+        from provider_budget import hold_evaluation
+        # Hold room for four initial primary-model batches with their full output windows.
+        try:
+            scope.enter_context(hold_evaluation(840_000))
+        except BudgetExceeded as error:
+            failure = evaluation_failure(error,0)
+            if not reusable:
+                raise ResearchUnavailable(failure['message'],[failure]) from None
+            from workspace_refresh import refresh
+            return refresh(project,{'discover':[],'conversations':[],
+                'research_issues':[failure['message']],'mode':'collected_store'},
+                candidates=stored,native_only=acquisition=='native')
     brief={}
     planning_failures=[]
     if provider['enabled'] and provider['evaluation']:
@@ -694,9 +730,9 @@ def research_live(project,search=call_search,prior_candidates=(),on_progress=Non
     quality['research_issues'] = list(dict.fromkeys(media_issues + issues + ([evaluation_error] if evaluation_error else [])))
     if issues and not (selected or reusable or early_checked or conversation_checked
                        or any(source.get('evaluation') for source in sources)):
-        raise ResearchUnavailable(issues[0] + ' Your project is saved.', evaluation_failures)
+        raise ResearchUnavailable(issues[0] + ' Your project is saved.', evaluation_failures, quality)
     if not selected:
-        raise ResearchUnavailable('We couldn’t retrieve useful public posts for this research yet. Your project is saved; retry research without retyping your details.')
+        raise ResearchUnavailable('We couldn’t retrieve useful public posts for this research yet. Your project is saved; retry research without retyping your details.', report=quality)
     return {'discover':[i for i in selected if i['section']=='discover'], 'conversations':[i for i in selected if i['section']=='conversations'],
             'quality_report':quality,'research_issues':quality['research_issues'],'conversation_window_days':30,'limit':MAX_RESULTS,'lane_limits':dict(LANE_LIMITS),'mode':'native_search' if acquisition=='native' else 'live_search','planning_mode':planning_mode,'search_version':VERSION,'category':project.category,'profile':profile_for(project),
             'checked':datetime.now(timezone.utc).isoformat(),'coverage':{p:sum(i['platform']==p for i in selected) for p in ('TikTok','Instagram','Reddit','X')},

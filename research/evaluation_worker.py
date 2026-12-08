@@ -137,7 +137,8 @@ def run_once(limit=4,evaluator=None,now=None):
         from provider_budget import market_budget, project_market
         project = tasks[0]['project']
         with market_budget(project_market(project)):
-            results=(evaluator or evaluate)(project,[t['source'] for t in tasks])
+            sources=[task['source'] for task in tasks]
+            results=evaluator(project,sources) if evaluator else evaluate(project,sources,queue_missing=False)
     except Exception as failure:
         error=type(failure).__name__
     completed=0;failed=0;finished=now if fixed else time.time()

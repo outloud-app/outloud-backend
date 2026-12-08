@@ -1,6 +1,7 @@
 """Durable monthly reservations and provider settlement."""
 import os
 import sqlite3
+import time
 import uuid
 from contextlib import contextmanager
 from contextvars import ContextVar, copy_context
@@ -19,6 +20,7 @@ class RefreshBudgetExceeded(BudgetExceeded):
 
 
 _market = ContextVar('provider_market', default='unassigned')
+_evaluation_hold = ContextVar('evaluation_budget_hold', default=None)
 APIFY_TERMINAL = {'SUCCEEDED', 'FAILED', 'ABORTED', 'TIMED-OUT'}
 
 
@@ -73,6 +75,8 @@ def setup(db):
         db.execute("ALTER TABLE provider_spend ADD COLUMN market TEXT NOT NULL DEFAULT 'unassigned'")
     if 'settlement_kind' not in columns:
         db.execute('ALTER TABLE provider_spend ADD COLUMN settlement_kind TEXT')
+    db.execute("""CREATE TABLE IF NOT EXISTS evaluation_budget_holds(
+        id TEXT PRIMARY KEY, market TEXT NOT NULL, remaining INTEGER NOT NULL, expires REAL NOT NULL)""")
     db.execute("""CREATE TABLE IF NOT EXISTS apify_budget_runs(
         run_id TEXT PRIMARY KEY, reservation TEXT UNIQUE NOT NULL, owner TEXT NOT NULL, actual INTEGER)""")
 
@@ -86,6 +90,49 @@ def month_used(db, market=None):
         AND (? IS NULL OR COALESCE(origin.market,s.market)=?)""", (month_start(), market, market)).fetchone()[0]
 
 
+def check_capacity(db, amount, market, monthly):
+    now = time.time()
+    db.execute('DELETE FROM evaluation_budget_holds WHERE expires<=?', (now,))
+    held, market_held = db.execute("""SELECT COALESCE(SUM(remaining),0),
+        COALESCE(SUM(CASE WHEN market=? THEN remaining ELSE 0 END),0)
+        FROM evaluation_budget_holds""", (market,)).fetchone()
+    if month_used(db) + held + amount > monthly:
+        raise BudgetExceeded('The monthly research budget is reserved or spent.')
+    if market != 'unassigned' and month_used(db, market) + market_held + amount > market_limit():
+        raise BudgetExceeded('This market reached its monthly research budget.')
+    # A bounded audit can impose another cap on provider calls across markets.
+    window = os.environ.get('OUTLOUD_RESERVATION_START_ROWID')
+    maximum = os.environ.get('OUTLOUD_GROSS_RESERVATION_MICROUSD')
+    if window is not None or maximum is not None:
+        if window is None or maximum is None or not window.isdecimal() or not maximum.isdecimal():
+            raise RefreshBudgetExceeded('The refresh reservation limit is unavailable.')
+        gross = db.execute("""SELECT COALESCE(SUM(reserved),0) FROM provider_spend
+            WHERE rowid>? AND reserved>0 AND settlement_kind IS NULL""", (int(window),)).fetchone()[0]
+        if gross + held + amount > int(maximum):
+            raise RefreshBudgetExceeded('The refresh reservation limit has been reached.')
+
+
+@contextmanager
+def hold_evaluation(amount):
+    """Earmark initial review capacity atomically before collection starts."""
+    path = budget_path()
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    identifier = uuid.uuid4().hex
+    with sqlite3.connect(path, timeout=10) as db:
+        db.execute('BEGIN IMMEDIATE')
+        setup(db)
+        check_capacity(db, amount, _market.get(), monthly_limit())
+        db.execute('INSERT INTO evaluation_budget_holds VALUES(?,?,?,?)',
+                   (identifier, _market.get(), amount, time.time()+1800))
+    token = _evaluation_hold.set(identifier)
+    try:
+        yield
+    finally:
+        _evaluation_hold.reset(token)
+        with sqlite3.connect(path, timeout=10) as db:
+            db.execute('DELETE FROM evaluation_budget_holds WHERE id=?', (identifier,))
+
+
 def reserve(path, provider, maximum_microusd, ceiling_microusd=None):
     if type(maximum_microusd) is not int or maximum_microusd <= 0:
         raise ValueError('Invalid reservation')
@@ -95,20 +142,14 @@ def reserve(path, provider, maximum_microusd, ceiling_microusd=None):
     with sqlite3.connect(path, timeout=10) as db:
         db.execute('BEGIN IMMEDIATE')
         setup(db)
-        if month_used(db) + maximum_microusd > monthly:
-            raise BudgetExceeded('The monthly research budget is reserved or spent.')
-        if market != 'unassigned' and month_used(db, market) + maximum_microusd > market_limit():
-            raise BudgetExceeded('This market reached its monthly research budget.')
-        # An audit can additionally cap gross authorizations across all markets.
-        window = os.environ.get('OUTLOUD_RESERVATION_START_ROWID')
-        maximum = os.environ.get('OUTLOUD_GROSS_RESERVATION_MICROUSD')
-        if window is not None or maximum is not None:
-            if window is None or maximum is None or not window.isdecimal() or not maximum.isdecimal():
-                raise RefreshBudgetExceeded('The refresh reservation limit is unavailable.')
-            gross = db.execute("""SELECT COALESCE(SUM(reserved),0) FROM provider_spend
-                WHERE rowid>? AND reserved>0 AND settlement_kind IS NULL""", (int(window),)).fetchone()[0]
-            if gross + maximum_microusd > int(maximum):
-                raise RefreshBudgetExceeded('The refresh reservation limit has been reached.')
+        if provider == 'gemini' and _evaluation_hold.get():
+            hold = db.execute('SELECT remaining FROM evaluation_budget_holds WHERE id=? AND market=? AND expires>?',
+                              (_evaluation_hold.get(), market, time.time())).fetchone()
+            if hold:
+                consumed = min(hold[0], maximum_microusd)
+                db.execute('UPDATE evaluation_budget_holds SET remaining=remaining-? WHERE id=?',
+                           (consumed, _evaluation_hold.get()))
+        check_capacity(db, maximum_microusd, market, monthly)
         identifier = uuid.uuid4().hex
         db.execute('INSERT INTO provider_spend(id,provider,reserved,market) VALUES(?,?,?,?)',
                    (identifier, provider, maximum_microusd, market))

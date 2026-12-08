@@ -7,6 +7,8 @@ import re
 import sqlite3
 import time
 import threading
+from contextlib import contextmanager
+from contextvars import ContextVar
 from urllib.parse import urlsplit
 from datetime import datetime,timezone
 from pathlib import Path
@@ -288,7 +290,48 @@ def read_cached_evaluation(db,project,source,model):
     return None
 
 
-def evaluate(project,sources,on_progress=None):
+_reviewed = ContextVar('research_reviewed', default=None)
+
+
+@contextmanager
+def evaluation_coverage():
+    reviewed = {}
+    token = _reviewed.set(reviewed)
+    try:
+        yield reviewed
+    finally:
+        _reviewed.reset(token)
+
+
+def evaluate(project,sources,on_progress=None,*,queue_missing=True):
+    """Track attempted decisions and durably retry failed originals."""
+    reviewed = _reviewed.get()
+    if reviewed is not None:
+        # A failed original belongs to the durable worker. Other collection
+        # paths in this same refresh can still reuse checked sources.
+        def identity(source):
+            return source.get('url') or source['id'], source.get('title'), source.get('summary')
+        sources = [source for source in sources if reviewed.get(identity(source)) is not False]
+        for source in sources:
+            reviewed.setdefault(identity(source), False)
+    results = {}
+    try:
+        results = _evaluate(project,sources,on_progress)
+        return results
+    finally:
+        if reviewed is not None:
+            for source in sources:
+                if source['id'] in results:
+                    reviewed[identity(source)] = True
+        if queue_missing and callable(getattr(project,'model_dump',None)):
+            pending = [source for source in sources if source['id'] not in results and source.get('url')]
+            if pending:
+                from evaluation_worker import enqueue
+                for index in range(0, len(pending), 100):
+                    enqueue(project,pending[index:index+100],limit=100)
+
+
+def _evaluate(project,sources,on_progress=None):
     """Independent bounded batches; reuse decisions until the input, model or policy changes."""
     from concurrent.futures import ThreadPoolExecutor, as_completed
     if not os.environ.get('GEMINI_API_KEY'):

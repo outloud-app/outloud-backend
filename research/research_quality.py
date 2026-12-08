@@ -166,7 +166,7 @@ def publication_is_verified(value):
 def select_results(project,candidates,require_evaluation=False,native_only=False,*,allow_editorial=False):
     from competitor_accounts import brand, publishers, source_handle
     accounts=publishers(project) if callable(getattr(project,'model_dump',None)) else {}
-    accepted={};rejections=[]
+    accepted={};rejections=[];pending=[]
     for original in candidates:
         source=dict(original)
         if native_only and not is_native_source(source):
@@ -194,7 +194,7 @@ def select_results(project,candidates,require_evaluation=False,native_only=False
                   and len(evaluation['evidence_quote'])>=12
                   and evaluation['evidence_quote'] in source.get('title','')+' '+source.get('summary',''))
         if (native_only or require_evaluation) and not verified:
-            rejections.append({'id':source['id'],'reason':'Semantic evaluation is required but absent.'});continue
+            pending.append({'id':source['id'],'reason':'Semantic evaluation is pending.'});continue
         if verified:
             confidence=evaluation.get('relevance',0)
             if not isinstance(confidence,(int,float)) or isinstance(confidence,bool) or not math.isfinite(confidence) or confidence<.5 or confidence>1 or evaluation.get('intent')=='irrelevant':
@@ -414,7 +414,7 @@ def select_results(project,candidates,require_evaluation=False,native_only=False
                        'match_reason':'Third-party reference · '+source.get('match_reason','')} for source in demos)
     for source in chosen:source.pop('_score',None)
     verified=sum(s['intent']=='discover' and s['attention']['status']=='qualified' for s in chosen)
-    report={'version':QUALITY_VERSION,'candidates':len(candidates),'accepted':len(chosen),'rejected':rejections,'verified_discovery':verified,'measured_discovery':sum(s['intent']=='discover' and s['attention']['status'] in ('qualified','measured') for s in chosen),
+    report={'version':QUALITY_VERSION,'candidates':len(candidates),'accepted':len(chosen),'rejected':rejections,'pending':pending,'verified_discovery':verified,'measured_discovery':sum(s['intent']=='discover' and s['attention']['status'] in ('qualified','measured') for s in chosen),
       'launch_ready':bool(verified and any(s['intent']=='conversations' for s in chosen)),
       'blockers':[] if verified else ['No problem-matched social posts with qualifying measured engagement yet.']}
     # A single good post is not proof of a useful three-tab demo. Require a

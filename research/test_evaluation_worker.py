@@ -197,3 +197,27 @@ def test_old_subscription_aliases_do_not_starve_other_products(monkeypatch):
 @pytest.mark.parametrize('limit',[0,5,True,1.5])
 def test_worker_tick_bounds(limit):
     with pytest.raises(ValueError):worker.run_once(limit)
+
+
+def test_failed_foreground_original_retries_through_worker(monkeypatch):
+    enabled(monkeypatch)
+    item = source()
+    attempts = []
+
+    def check(project, batch):
+        from live_discovery import post_identity
+        assert [post_identity(record['url']) for record in batch] == [post_identity(item['url'])]
+        attempts.append(1)
+        if len(attempts) == 1:
+            raise RuntimeError('Temporary evaluation failure')
+        return {item['id']: verdict(item)}
+
+    monkeypatch.setattr(providers,'evaluate_batch',check)
+    with providers.evaluation_coverage() as reviewed:
+        with pytest.raises(providers.EvaluationUnavailable):
+            providers.evaluate(product(),[item])
+        assert providers.evaluate(product(),[item]) == {}
+        assert list(reviewed.values()) == [False]
+    assert worker.status()['states'] == {'pending':1}
+    assert worker.run_once()['completed'] == 1
+    assert len(attempts) == 2

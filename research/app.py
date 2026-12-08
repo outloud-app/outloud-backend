@@ -429,7 +429,7 @@ def preserve_research_diagnostics(report, results):
     previous=results.get('quality_report',{})
     rejected=previous.get('rejected',[])+report.get('rejected',[])
     report['rejected']=list({(row['id'],row['reason']):row for row in rejected}.values())
-    for diagnostic in ('evaluation_failures','research_issues','refresh'):
+    for diagnostic in ('evaluation_failures','missing_verdicts','research_issues','refresh'):
         if diagnostic in previous:report[diagnostic]=previous[diagnostic]
     if 'retrieval' in previous:
         retrieval=previous['retrieval']
