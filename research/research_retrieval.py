@@ -3,6 +3,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import sqlite3
 import statistics
 import time
@@ -43,6 +44,82 @@ def cached_model(project):
 
 def save_model(project,model):
     with connect() as db:db.execute('INSERT OR REPLACE INTO research_models VALUES(?,?,?)',(model_key(project),json.dumps(model),time.time()))
+
+
+MARKET_PREFIX = 'market-v1:'
+_DATA = Path(__file__).parent / 'data'
+_CATEGORIES = dict(json.loads((_DATA/'categories.json').read_text()))
+_CATEGORY_TERMS = json.loads((_DATA/'category-keywords.json').read_text())
+
+
+def market_cluster(project, model):
+    from product_profile import terms
+    understanding = model.get('product_understanding') or {}
+    brief = ' '.join((project.problem, understanding.get('problem',''), understanding.get('job',''), project.description))
+    inferred = model.get('problem_cluster')
+    # Require concrete overlap with the project evidence. A broad shared
+    # audience or a platform name alone cannot create a market.
+    if not isinstance(inferred,str) or len(terms(inferred))<2 or len(terms(inferred)&terms(brief))<2:
+        inferred = understanding.get('problem') or project.problem or project.description
+    allowed = terms(inferred) - {'desktop','mobile','macos','android','ios','windows','applications','application'}
+    words = [word for word in re.findall(r'[a-z][a-z-]{2,}',inferred.lower()) if word in allowed][:8]
+    return ' '.join(dict.fromkeys(words)) or ' '.join(re.findall(r'\w+',inferred.lower())[:8]) or 'unspecified workflow'
+
+
+def market_category(project, cluster):
+    from product_profile import terms
+    if project.category in _CATEGORIES and project.category!='auto':
+        return project.category
+    words = terms(cluster)
+    matches = [(len(words.intersection(tags)),category) for category,tags in _CATEGORY_TERMS.items()
+               if category in _CATEGORIES and category!='auto']
+    hits, category = max(matches,default=(0,'other'))
+    return category if hits else 'other'
+
+
+def market_key(project, model=None):
+    model = (cached_model(project) or {}) if model is None else model
+    cluster = market_cluster(project,model)
+    category = market_category(project,cluster)
+    words = sorted({word.removesuffix('s') if len(word)>4 else word for word in cluster.split()})
+    digest = hashlib.sha256(' '.join(words).encode()).hexdigest()[:24]
+    return MARKET_PREFIX+category+':'+digest
+
+
+def market_project(project, model=None):
+    from app import Project
+    model = (cached_model(project) or {}) if model is None else model
+    cluster = market_cluster(project,model)
+    # Synthetic evaluation context contains one public market problem, with
+    # no owner, personal preferences, named competitors or product features.
+    key = market_key(project,model)
+    category = market_category(project,cluster)
+    # Use the canonical words so equivalent word order and pluralization share
+    # the exact same semantic cache key as well as the collection pool.
+    problem = ' '.join(sorted({w.removesuffix('s') if len(w)>4 else w for w in cluster.split()}))
+    return Project(name='Market '+key.rsplit(':',1)[1],category=category,platform='Web',status='unlaunched',
+                   problem=problem,description=f'People in {_CATEGORIES[category]} who need to solve this workflow: {problem}.')
+
+
+def remember_market_sources(key, sources):
+    from live_discovery import post_identity
+    rows = {(key, identity[1], time.time()) for source in sources
+            if (identity:=post_identity(source.get('url',''))) and identity[0]==source.get('platform')}
+    if rows:
+        with connect() as db:
+            db.execute("""CREATE TABLE IF NOT EXISTS market_sources(
+                market_key TEXT NOT NULL,url TEXT NOT NULL,seen REAL NOT NULL,PRIMARY KEY(market_key,url))""")
+            db.executemany('INSERT OR REPLACE INTO market_sources VALUES(?,?,?)', rows)
+
+
+def market_sources(key):
+    with connect() as db:
+        tables={name for name, in db.execute("SELECT name FROM sqlite_master WHERE name IN ('public_sources','market_sources')")}
+        if len(tables)<2:return []
+        rows=db.execute("""SELECT p.data FROM market_sources m JOIN public_sources p ON p.url=m.url
+            WHERE m.market_key=? AND m.seen>? ORDER BY m.seen DESC,m.url LIMIT 500""",
+            (key,time.time()-365*86400)).fetchall()
+    return [json.loads(data) for data, in rows]
 
 
 def cohort(source):

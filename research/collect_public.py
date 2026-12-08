@@ -8,7 +8,7 @@ import os
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
-from research_retrieval import connect, cached_model, model_key
+from research_retrieval import connect,cached_model,market_key,market_project,remember_market_sources,MARKET_PREFIX
 from research_providers import remember_public_sources
 from live_discovery import call_search, parse_results, fresh_query
 
@@ -31,6 +31,11 @@ def stored_project(raw):
 
 def setup(db):
     db.execute('CREATE TABLE IF NOT EXISTS collection_subscriptions(key TEXT PRIMARY KEY,project TEXT,cursor INTEGER DEFAULT 0,updated REAL DEFAULT 0)')
+    if 'market_project' not in {row[1] for row in db.execute('PRAGMA table_info(collection_subscriptions)')}:
+        try:
+            db.execute('ALTER TABLE collection_subscriptions ADD COLUMN market_project TEXT')
+        except __import__('sqlite3').OperationalError as error:
+            if 'duplicate column' not in str(error):raise
     db.execute("""CREATE TABLE IF NOT EXISTS collection_checks(
       key TEXT,lane TEXT,platform TEXT,cursor INTEGER NOT NULL DEFAULT 0,
       next_due REAL NOT NULL DEFAULT 0,last_attempt REAL,last_success REAL,
@@ -39,20 +44,38 @@ def setup(db):
 
 
 def subscribe(project):
+    model=cached_model(project) or {}
+    key=market_key(project,model)
+    scope=json.dumps(market_project(project,model).model_dump())
     with connect() as db:
         setup(db)
-        key=model_key(project)
-        db.execute('INSERT OR IGNORE INTO collection_subscriptions(key,project) VALUES(?,?)',(key,json.dumps(project.model_dump())))
+        db.execute('INSERT OR IGNORE INTO collection_subscriptions(key,project,market_project) VALUES(?,?,?)',
+                   (key,json.dumps(project.model_dump()),scope))
+        db.execute('UPDATE collection_subscriptions SET market_project=? WHERE key=? AND market_project IS NULL',
+                   (scope,key))
         for lane,platforms in NETWORKS.items():
             for platform in platforms:
                 db.execute('INSERT OR IGNORE INTO collection_checks(key,lane,platform) VALUES(?,?,?)',(key,lane,platform))
+    return key
 
 
 def migrate_subscriptions():
     with connect() as db:
         setup(db)
-        rows=db.execute('SELECT project FROM collection_subscriptions').fetchall()
-    for raw, in rows:subscribe(stored_project(raw))
+        rows=db.execute('SELECT key,project FROM collection_subscriptions WHERE key NOT LIKE ? ORDER BY key',
+                        (MARKET_PREFIX+'%',)).fetchall()
+    for old_key,raw in rows:
+        project=stored_project(raw)
+        key=market_key(project)
+        with connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            db.execute('INSERT OR IGNORE INTO collection_subscriptions(key,project) VALUES(?,?)',(key,raw))
+            db.execute("""INSERT OR IGNORE INTO collection_checks SELECT ?,lane,platform,cursor,next_due,
+                last_attempt,last_success,failures,error_type,collected,lease,lease_until
+                FROM collection_checks WHERE key=?""",(key,old_key))
+            db.execute('DELETE FROM collection_checks WHERE key=?',(old_key,))
+            db.execute('DELETE FROM collection_subscriptions WHERE key=?',(old_key,))
+        subscribe(project)
 
 
 def plan_queries(project,model,lane,platform,include_feeds=True):
@@ -83,7 +106,7 @@ def status(now=None):
     checks=[]
     for key,lane,platform,due,attempt,success,failures,error,count,lease_until in rows:
         state='running' if lease_until>now else 'retry_wait' if failures and due>now else 'due' if due<=now else 'scheduled'
-        checks.append(dict(product_key=key,lane=lane,platform=platform,state=state,next_due=due,
+        checks.append(dict(market_key=key,lane=lane,platform=platform,state=state,next_due=due,
           last_attempt=attempt,last_success=success,error_type=error,consecutive_failures=failures,
           last_collected=count,overdue=success is None or now-success>CADENCE[lane]))
     return {'checks':checks,'due':sum(c['state']=='due' for c in checks),
@@ -95,13 +118,15 @@ def claim(max_queries,now,include_feeds,native=False):
     tasks=[]
     with connect() as db:
         db.execute('BEGIN IMMEDIATE')
-        rows=db.execute("""SELECT c.key,s.project,c.lane,c.platform,c.cursor,c.failures
+        rows=db.execute("""SELECT c.key,s.project,s.market_project,c.lane,c.platform,c.cursor,c.failures
           FROM collection_checks c JOIN collection_subscriptions s ON c.key=s.key
           WHERE c.next_due<=? AND c.lease_until<=?
           ORDER BY c.next_due,COALESCE(c.last_attempt,0),c.key,c.lane,c.platform""",(now,now)).fetchall()
-        for key,raw,lane,platform,cursor,failures in rows:
-            project=stored_project(raw);model=cached_model(project)
+        for key,raw,scope,lane,platform,cursor,failures in rows:
+            representative=stored_project(raw)
+            model=cached_model(representative)
             if not model:continue
+            project=stored_project(scope) if scope else market_project(representative,model)
             if native:
                 from native_collection import queries as native_queries
                 queries=native_queries(project,model,lane,platform)
@@ -148,6 +173,7 @@ def collect_once(max_queries=4,search=call_search,now=None):
                   +' Preserve original publication dates, text and links. Never invent counts or media.')
                 rows=[s for s in parse_results(search(query,objective),project) if s['platform']==task['platform']]
             remember_public_sources(rows)
+            remember_market_sources(task['key'],rows)
             return task,len(rows),None
         except Exception as error:
             # Store only the exception class, never provider tokens or raw bodies.

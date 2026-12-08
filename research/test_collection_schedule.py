@@ -115,3 +115,20 @@ def test_internal_metadata_context_survives_scheduler_restore(monkeypatch,tmp_pa
     assert store.model_key(collector.stored_project(raw))==store.model_key(enriched)
     assert collector.stored_project(raw).description==enriched.description
     with pytest.raises(ValueError):collector.stored_project(json.dumps({**p.model_dump(),'description':'x'*10001}))
+
+
+def test_market_identity_shares_cluster_across_distinct_briefs(monkeypatch,tmp_path):
+    first=prepared(monkeypatch,tmp_path)
+    other=first.model_copy(update={'name':'BillFlow','description':'Freelancers need to chase overdue invoices and track followups.'})
+    separate=first.model_copy(update={'name':'Expense Book','description':'Freelancers need to track reimbursable expenses and receipts.'})
+    store.save_model(first,{'problem_cluster':'chase overdue invoices'})
+    store.save_model(other,{'problem_cluster':'overdue invoices chase'})
+    store.save_model(separate,{'problem_cluster':'track reimbursable expenses'})
+    assert store.model_key(first)!=store.model_key(other)
+    assert store.market_key(first)==store.market_key(other)!=store.market_key(separate)
+    assert store.market_project(first)==store.market_project(other)
+    collector.subscribe(first)
+    collector.subscribe(other)
+    with store.connect() as db:
+        count=db.execute('SELECT COUNT(*) FROM collection_checks WHERE key=?',(store.market_key(first),)).fetchone()[0]
+    assert count==8

@@ -34,7 +34,13 @@ def market_budget(key):
 
 
 def project_market(project):
-    return getattr(project, 'category', '') or 'unassigned'
+    if not callable(getattr(project,'model_dump',None)):
+        return getattr(project,'category','') or 'unassigned'
+    if getattr(project,'name','').startswith('Market ') and getattr(project,'problem',''):
+        from research_retrieval import MARKET_PREFIX
+        return MARKET_PREFIX+project.category+':'+project.name[7:]
+    from research_retrieval import market_key
+    return market_key(project)
 
 
 def project_budget(function):

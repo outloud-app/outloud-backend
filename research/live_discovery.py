@@ -408,19 +408,6 @@ def _research_live(project,search,prior_candidates,on_progress,before_search,sco
                       'research_issues':[str(error)]}
             return refresh(project,snapshot,candidates=stored,native_only=acquisition=='native')
         except NativeAccessUnavailable as error:raise ResearchUnavailable(str(error)) from None
-    if provider['enabled'] and provider['evaluation'] and os.environ.get('OUTLOUD_PAID_RESEARCH')=='1':
-        from provider_budget import hold_evaluation
-        # Hold room for four initial primary-model batches with their full output windows.
-        try:
-            scope.enter_context(hold_evaluation(840_000))
-        except BudgetExceeded as error:
-            failure = evaluation_failure(error,0)
-            if not reusable:
-                raise ResearchUnavailable(failure['message'],[failure]) from None
-            from workspace_refresh import refresh
-            return refresh(project,{'discover':[],'conversations':[],
-                'research_issues':[failure['message']],'mode':'collected_store'},
-                candidates=stored,native_only=acquisition=='native')
     brief={}
     planning_failures=[]
     if provider['enabled'] and provider['evaluation']:
@@ -443,6 +430,27 @@ def _research_live(project,search,prior_candidates,on_progress,before_search,sco
             # Native adapters plan their own queries using the product brief.
             # A missing indexed search plan must not block those adapters.
             planning_mode='native_product_brief'
+    if callable(getattr(project,'model_dump',None)):
+        from provider_budget import market_budget, project_market
+        scope.enter_context(market_budget(project_market(project)))
+        # The first plan may establish a category/problem cluster that differs
+        # from the raw-brief fallback used before planning.
+        if brief:
+            stored=merge_candidates(remembered_candidates(project)+stored)
+            if acquisition=='native':stored=[row for row in stored if is_native_source(row)]
+    if provider['enabled'] and provider['evaluation'] and os.environ.get('OUTLOUD_PAID_RESEARCH')=='1':
+        from provider_budget import hold_evaluation
+        # Hold room for four initial primary-model batches with their full output windows.
+        try:
+            scope.enter_context(hold_evaluation(840_000))
+        except BudgetExceeded as error:
+            failure = evaluation_failure(error,0)
+            if not reusable:
+                raise ResearchUnavailable(failure['message'],[failure]) from None
+            from workspace_refresh import refresh
+            return refresh(project,{'discover':[],'conversations':[],
+                'research_issues':[failure['message']],'mode':'collected_store'},
+                candidates=stored,native_only=acquisition=='native')
     locations={}
     if acquisition=='native' and os.environ.get('OUTLOUD_SOURCE_DISCOVERY')=='1' and provider['enabled']:
         from source_discovery import source_locations
@@ -612,8 +620,13 @@ def _research_live(project,search,prior_candidates,on_progress,before_search,sco
     for index in range(max(len(historic),len(sources))):
         if index<len(historic):combined.append(historic[index])
         if index<len(sources):combined.append(sources[index])
+    fresh=merge_candidates(sources)
     sources=merge_candidates(combined)
     remember_public_sources(sources)
+    if fresh and callable(getattr(project,'model_dump',None)):
+        from collect_public import subscribe
+        from research_retrieval import remember_market_sources
+        remember_market_sources(subscribe(project),fresh)
     from research_retrieval import shortlist
     official_ids={source['id'] for source in official_sources}
     evaluation_failures = list(early_failures)

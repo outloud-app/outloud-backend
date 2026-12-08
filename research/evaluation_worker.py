@@ -66,27 +66,20 @@ def enqueue(project,sources,limit=90,now=None):
 
 
 def enqueue_subscriptions(limit=20):
-    """Bounded corpus reuse across products; never generates plans or embeddings."""
-    from research_providers import remembered_candidates
-    bounded(limit,100,'Inspect at most one hundred subscribed products.')
+    """Queue one market-scoped semantic review per original, without provider calls."""
+    from research_retrieval import market_project, market_sources
+    from collect_public import migrate_subscriptions
+    bounded(limit,100,'Inspect at most one hundred subscribed markets.')
+    migrate_subscriptions()
     with connect() as db:
-        if not db.execute("SELECT 1 FROM sqlite_master WHERE name='collection_subscriptions'").fetchone():
-            return {'products':0,'queued':0,'provider_calls':0}
-        rows=db.execute('SELECT key,project FROM collection_subscriptions ORDER BY updated,key').fetchall()
-    # Older plan versions may have left subscription aliases for the same brief.
-    # Count each current product once and advance every alias's queue scan time.
-    products={}
-    for subscription_key,raw in rows:
-        project=stored_project(raw);key=model_key(project)
-        if key not in products:products[key]={'project':project,'aliases':[]}
-        products[key]['aliases'].append(subscription_key)
+        rows=db.execute('SELECT key,project,market_project FROM collection_subscriptions ORDER BY updated,key LIMIT ?', (limit,)).fetchall()
     queued=0
-    selected=list(products.values())[:limit]
-    for item in selected:
-        project=item['project']
-        queued+=enqueue(project,remembered_candidates(project,cached_only=True))['queued']
-        with connect() as db:db.executemany('UPDATE collection_subscriptions SET updated=? WHERE key=?',[(time.time(),key) for key in item['aliases']])
-    return {'products':len(selected),'queued':queued,'provider_calls':0}
+    for key,raw,scope in rows:
+        project=stored_project(scope) if scope else market_project(stored_project(raw))
+        queued+=enqueue(project,market_sources(key))['queued']
+        with connect() as db:
+            db.execute('UPDATE collection_subscriptions SET updated=? WHERE key=?',(time.time(),key))
+    return {'markets':len(rows),'queued':queued,'provider_calls':0}
 
 
 def status(now=None):

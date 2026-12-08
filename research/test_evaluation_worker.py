@@ -163,14 +163,18 @@ def test_budget_exhaustion_cannot_start_network_request(monkeypatch):
     assert providers.cached_evaluations(product(),[source()])==[]
 
 
-def test_subscription_inbox_rotates_products_without_provider_calls(monkeypatch):
+def test_subscription_inbox_shares_one_market_review_without_provider_calls(monkeypatch):
     from collect_public import subscribe
-    for name in ('Meal Log','Calorie Journal'):subscribe(product(name))
-    monkeypatch.setattr(providers,'remembered_candidates',lambda p,**kw:[source()])
+    from research_retrieval import remember_market_sources
+    first=subscribe(product('Meal Log'))
+    assert subscribe(product('Calorie Journal'))==first
+    providers.remember_public_sources([source()])
+    remember_market_sources(first,[source()])
     monkeypatch.setattr(providers,'evaluate',lambda *a:pytest.fail('Queueing is local only'))
     assert worker.enqueue_subscriptions(limit=1)['queued']==1
-    assert worker.enqueue_subscriptions(limit=1)['queued']==1
-    with connect() as db:assert db.execute('SELECT COUNT(DISTINCT product_key) FROM evaluation_jobs').fetchone()[0]==2
+    assert worker.enqueue_subscriptions(limit=1)['queued']==0
+    with connect() as db:
+        assert db.execute('SELECT COUNT(*) FROM evaluation_jobs').fetchone()[0]==1
 
 
 def test_late_worker_cannot_overwrite_reclaimed_lease(monkeypatch):
@@ -183,15 +187,18 @@ def test_late_worker_cannot_overwrite_reclaimed_lease(monkeypatch):
     assert worker.status(now=1001)['states']=={'running':1}
 
 
-def test_old_subscription_aliases_do_not_starve_other_products(monkeypatch):
+def test_old_subscription_aliases_do_not_starve_other_markets(monkeypatch):
     from collect_public import subscribe
-    p=product();subscribe(p);subscribe(product('Calorie Journal'))
+    import research_retrieval as retrieval
+    p=product()
+    food=subscribe(p)
+    pet=subscribe(product('Pet Log').model_copy(update={'description':'Schedule dog walking visits for nearby pet sitters.'}))
     with connect() as db:
         db.execute('INSERT INTO collection_subscriptions(key,project) VALUES(?,?)',('legacy-alias',json.dumps(p.model_dump())))
     seen=[]
-    monkeypatch.setattr(providers,'remembered_candidates',lambda p,**kw:seen.append(p.name) or [])
+    monkeypatch.setattr(retrieval,'market_sources',lambda key:seen.append(key) or [])
     worker.enqueue_subscriptions(limit=1);worker.enqueue_subscriptions(limit=1)
-    assert set(seen)=={'Meal Log','Calorie Journal'}
+    assert set(seen)=={food,pet}
 
 
 @pytest.mark.parametrize('limit',[0,5,True,1.5])
