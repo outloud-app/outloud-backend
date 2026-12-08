@@ -5,6 +5,8 @@ Collection stores candidates only: successful collection is NOT qualified resear
 import argparse
 import json
 import os
+import re
+import sqlite3
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -34,7 +36,7 @@ def setup(db):
     if 'market_project' not in {row[1] for row in db.execute('PRAGMA table_info(collection_subscriptions)')}:
         try:
             db.execute('ALTER TABLE collection_subscriptions ADD COLUMN market_project TEXT')
-        except __import__('sqlite3').OperationalError as error:
+        except sqlite3.OperationalError as error:
             if 'duplicate column' not in str(error):raise
     db.execute("""CREATE TABLE IF NOT EXISTS collection_checks(
       key TEXT,lane TEXT,platform TEXT,cursor INTEGER NOT NULL DEFAULT 0,
@@ -78,6 +80,57 @@ def migrate_subscriptions():
         subscribe(project)
 
 
+GENERIC_QUERY_WORDS={'mac','macos','ios','android','windows','mobile','desktop','native','apple','productivity',
+                     'application','applications','app','apps','software','platform','platforms','tools','tool',
+                     'tips','best','help','ideas','management','solution','solutions','recommendations','workflow','workflows'}
+
+
+def problem_query(phrase):
+    from product_profile import terms
+    return isinstance(phrase,str) and bool(terms(phrase)-GENERIC_QUERY_WORDS)
+
+
+def query_key(query):
+    return ' '.join(re.sub(r'\b(?:site|after|before):\S+','',query,flags=re.I).casefold().split())
+
+
+def rank_queries(key,lane,platform,queries):
+    if not queries:return []
+    lane='discover' if lane=='for_you' else lane
+    with connect() as db:
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE name='market_query_yield'").fetchone():return queries
+        history={query:(runs,accepted) for query,runs,accepted in db.execute(
+            'SELECT query,runs,accepted FROM market_query_yield WHERE market_key=? AND lane=? AND platform=?',
+            (key,lane,platform))}
+    def score(query):
+        runs,accepted=history.get(query_key(query),(0,0))
+        return accepted/runs if runs else .25
+    return sorted([query for query in queries if history.get(query_key(query),(0,0))[0]<3 or score(query)>=.25],
+                  key=score,reverse=True)
+
+
+def record_query_yield(key,collections,checked,selected):
+    checked_ids={row['id'] for row in checked}
+    accepted={lane:{row['id'] for row in selected if row['intent']==lane}
+              for lane in ('discover','competitors','conversations')}
+    rows={}
+    for item in collections:
+        query=item.get('query')
+        ids=set(item.get('source_ids',[]))
+        lane=item['lane']
+        if (not query or lane not in accepted or item['status']!='completed'
+                or (not ids and item['returned']) or (ids and not ids<=checked_ids)):
+            continue
+        rows[(key,lane,item['platform'],query_key(query))]=len(ids&accepted[lane])
+    if not rows:return
+    with connect() as db:
+        db.execute("""CREATE TABLE IF NOT EXISTS market_query_yield(
+            market_key TEXT,lane TEXT,platform TEXT,query TEXT,runs INTEGER,accepted INTEGER,
+            PRIMARY KEY(market_key,lane,platform,query))""")
+        db.executemany("""INSERT INTO market_query_yield VALUES(?,?,?,?,1,?) ON CONFLICT DO UPDATE SET
+            runs=runs+1,accepted=accepted+excluded.accepted""", [(*identity,count) for identity,count in rows.items()])
+
+
 def plan_queries(project,model,lane,platform,include_feeds=True):
     domains={'Reddit':'reddit.com','X':'x.com','Instagram':'instagram.com','TikTok':'tiktok.com'}
     phrases=model.get(lane,[])
@@ -85,17 +138,18 @@ def plan_queries(project,model,lane,platform,include_feeds=True):
     if lane=='conversations' and platform=='Reddit' and include_feeds:
         queries.extend('community-feed:'+s for s in model.get('subreddits',[])[:30])
     for index,phrase in enumerate(phrases):
-        if not isinstance(phrase,str) or not phrase.strip():continue
+        if not problem_query(phrase):continue
         known=project.competitors
         competitor=known[index]+' ' if lane=='competitors' and index<len(known) else ''
         queries.append('site:'+domains[platform]+' '+competitor+phrase)
-    # Explore the wider niche for creative inspiration, without broadening the
-    # customer-need and competitor contracts. These remain unverified candidates.
-    if lane=='for_you':
-        for topic in model.get('adjacent_topics',[])[:8]:
-            if isinstance(topic,str) and topic.strip():
-                queries.append('site:'+domains[platform]+' '+topic.strip()[:100])
-    return list(dict.fromkeys(queries))
+    for topic in model.get('adjacent_topics',[])[:8]:
+        if problem_query(topic):
+            focus=topic.strip()[:100]
+            if lane!='for_you':
+                from research_retrieval import market_cluster
+                focus=market_cluster(project,model)+' '+focus
+            queries.append('site:'+domains[platform]+' '+focus)
+    return rank_queries(market_key(project,model),lane,platform,list(dict.fromkeys(queries)))
 
 
 def status(now=None):
@@ -117,7 +171,6 @@ def claim(max_queries,now,include_feeds,native=False):
     migrate_subscriptions()
     tasks=[]
     with connect() as db:
-        db.execute('BEGIN IMMEDIATE')
         rows=db.execute("""SELECT c.key,s.project,s.market_project,c.lane,c.platform,c.cursor,c.failures
           FROM collection_checks c JOIN collection_subscriptions s ON c.key=s.key
           WHERE c.next_due<=? AND c.lease_until<=?
@@ -131,11 +184,25 @@ def claim(max_queries,now,include_feeds,native=False):
                 from native_collection import queries as native_queries
                 queries=native_queries(project,model,lane,platform)
             else:queries=plan_queries(project,model,lane,platform,include_feeds)
+            queries=rank_queries(key,lane,platform,queries)
+            if native and lane=='competitors' and platform in ('Instagram','TikTok','X'):
+                from research_quality import market_matches, top_market_accounts
+                if (os.environ.get('OUTLOUD_MEDIA_START_ALLOWED')=='1'
+                    and os.environ.get('OUTLOUD_MEDIA_SEARCH_ALLOWED')=='1'
+                    and (platform!='X' or os.environ.get('OUTLOUD_X_COLLECTOR','atomus')=='raven')
+                    and (platform!='TikTok' or os.environ.get('OUTLOUD_TIKTOK_EVALUATION_APPROVED')=='1')):
+                    accounts=sorted(handle for network,handle,_ in top_market_accounts(market_matches(representative))
+                                    if network==platform and re.fullmatch(r'[\w.]{1,40}',handle))
+                    queries.extend({'handle':handle} for handle in dict.fromkeys(accounts))
             if not queries:continue
             query=queries[cursor%len(queries)]
             if not native and not query.startswith('community-feed:'):query=fresh_query(platform,query,lane=lane)
             lease=uuid.uuid4().hex
-            db.execute('UPDATE collection_checks SET lease=?,lease_until=?,last_attempt=? WHERE key=? AND lane=? AND platform=?',(lease,now+LEASE_SECONDS,now,key,lane,platform))
+            claimed=db.execute('''UPDATE collection_checks SET lease=?,lease_until=?,last_attempt=?
+                 WHERE key=? AND lane=? AND platform=? AND next_due<=? AND lease_until<=? AND cursor=?''',
+                (lease,now+LEASE_SECONDS,now,key,lane,platform,now,now,cursor)).rowcount
+            db.commit()
+            if not claimed:continue
             tasks.append(dict(key=key,project=project,lane=lane,platform=platform,query=query,query_count=len(queries),lease=lease,failures=failures))
             if len(tasks)>=max_queries:break
     return tasks

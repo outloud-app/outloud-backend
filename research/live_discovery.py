@@ -15,7 +15,7 @@ from product_profile import clean, profile_for, terms
 from research_quality import select_results, MAX_RESULTS, LANE_LIMITS
 
 ENDPOINT='https://mcp.exa.ai/mcp'
-VERSION=32
+VERSION=33
 
 class ResearchUnavailable(Exception):
     def __init__(self, message, failures=(), report=None):
@@ -94,6 +94,9 @@ def fresh_query(platform, query, lane=None):
 
 
 def semantic_search_plan(project, brief, community_feeds=False):
+    from collect_public import problem_query
+    brief={**brief,**{lane:[phrase for phrase in brief[lane] if problem_query(phrase)]
+                     for lane in ('for_you','conversations','competitors')}}
     plan=[]
     communities=brief.get('subreddits', [])[:3]
     for index, phrase in enumerate(brief['conversations'][:3]):
@@ -265,6 +268,8 @@ def revalidate_candidates(project,candidates):
     output=[]
     for original in candidates:
         source=dict(original)
+        if source.get('match_scope')=='market':
+            source.pop('evaluation',None)
         identity=post_identity(source.get('url',''))
         if not identity or identity[0]!=source.get('platform'):continue
         source['url']=identity[1]
@@ -528,7 +533,7 @@ def _research_live(project,search,prior_candidates,on_progress,before_search,sco
                     from native_collection import fallback_media_terms
                     native_terms=fallback_media_terms(project,brief)
                 media_tasks=media_plan({**native_terms,'brief':brief},project)
-                native={submit(pool,native_media,task):(task['platform'],task['lane'],None)
+                native={submit(pool,native_media,task):(task['platform'],task['lane'],task['phrases'][0])
                         for task in media_tasks[:2]}
             except Exception:
                 native={};native_issues.append('Native search planning is temporarily unavailable.')
@@ -558,6 +563,9 @@ def _research_live(project,search,prior_candidates,on_progress,before_search,sco
                         focused = scoped_queries(queries, brief, platform)
                         if focused:
                             queries = [queries[0], *focused]
+                    from collect_public import rank_queries
+                    from provider_budget import project_market
+                    queries=rank_queries(project_market(project),'conversations',platform,queries)
                     discussions.append((platform,queries[:initial_query_limit()]))
                 except ConversationUnavailable as exc:native_issues.append(str(exc))
                 except Exception:native_issues.append(platform+' conversation planning is temporarily unavailable.')
@@ -567,7 +575,7 @@ def _research_live(project,search,prior_candidates,on_progress,before_search,sco
         for platform,queries in discussions:
             if queries:queue_discussion(platform,queries[0])
         for task in media_tasks[2:]:
-            native[submit(pool,native_media,task)]=(task['platform'],task['lane'],None)
+            native[submit(pool,native_media,task)]=(task['platform'],task['lane'],task['phrases'][0])
         for platform,queries in discussions:
             for query in queries[1:]:queue_discussion(platform,query)
         futures={submit(pool,retrieve,platform,query):platform for platform,query in plan} if acquisition=='indexed' else {}
@@ -581,8 +589,9 @@ def _research_live(project,search,prior_candidates,on_progress,before_search,sco
             try:
                 rows=future.result()
                 sources.extend(rows)
-                if query is not None:
+                if lane=='conversations':
                     conversation_candidates.extend(rows)
+                if query is not None:
                     detail['source_ids']=[source['id'] for source in rows]
                 collection_counts.append({'platform':platform,'lane':lane,'returned':len(rows),'status':'completed',**detail})
             except Exception as exc:
@@ -727,6 +736,11 @@ def _research_live(project,search,prior_candidates,on_progress,before_search,sco
         collection_counts.extend(publisher_collections)
     from native_conversations import query_yield
     checked_queries=cached_evaluations(project,conversation_candidates) if config['enabled'] and config['evaluation'] else []
+    if callable(getattr(project,'model_dump',None)):
+        from collect_public import record_query_yield
+        from provider_budget import project_market
+        record_query_yield(project_market(project),collection_counts,
+                           [*checked_queries,*(source for source in sources if source.get('evaluation'))],selected)
     quality['retrieval']={**retrieval_report,'acquisition':acquisition,'indexed_queries':len(plan) if acquisition=='indexed' else 0,
                           'source_discovery':locations,'x_canary':x_canary,'native_collections':[{k:v for k,v in item.items() if k!='source_ids'} for item in collection_counts],
                           'conversation_query_yield':query_yield(collection_counts,checked_queries,selected)}

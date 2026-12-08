@@ -48,7 +48,7 @@ def demo_results(results):
             if image and image.startswith('https://'):
                 teaser['media']={'type':'image','url':image}
             output[lane].append({'id':source['id'],'locked':True,'section':'conversations' if lane=='conversations' else 'discover',
-              'competitor':lane=='competitors','platform':source['platform'],'kind':source['kind'],
+              'competitor':lane=='competitors','match_tier':source.get('match_tier','category'),'platform':source['platform'],'kind':source['kind'],
               'title':'Available in Outloud for Mac','summary':'','author':'','url':'','tone':'neutral','teaser':teaser})
     projected['discover']=output['for_you']+output['competitors']
     projected['conversations']=output['conversations']

@@ -97,11 +97,11 @@ def test_multiple_phrases_rotate_within_lane_refresh_window(monkeypatch,tmp_path
     assert all('after:' in q for q in calls)
 
 
-def test_adjacent_topics_expand_creatives_only(monkeypatch,tmp_path):
+def test_adjacent_topics_expand_each_lane_with_market_context(monkeypatch,tmp_path):
     p=prepared(monkeypatch,tmp_path)
     model={**store.cached_model(p),'adjacent_topics':['freelancer daily routine']}
     assert any('freelancer daily routine' in q for q in collector.plan_queries(p,model,'for_you','TikTok'))
-    assert not any('freelancer daily routine' in q for q in collector.plan_queries(p,model,'conversations','Reddit'))
+    assert any('freelancer daily routine' in q and 'invoices' in q for q in collector.plan_queries(p,model,'conversations','Reddit'))
 
 
 def test_internal_metadata_context_survives_scheduler_restore(monkeypatch,tmp_path):

@@ -240,6 +240,7 @@ def query_yield(collections, checked, selected):
     accepted={source['id'] for source in selected if source.get('intent')=='conversations'}
     output=[]
     for collection in collections:
+        if collection.get('lane') not in (None,'conversations'):continue
         details={key:collection[key] for key in ('query','seed_url') if key in collection}
         if not details:continue
         identifiers=set(collection.get('source_ids',[]))
@@ -293,6 +294,35 @@ def search_input(query, limit=20, platform='X',*,x_adapter=None):
             'maxItems':limit,'language':'en'}
 
 
+def x_post_media(row):
+    """Admit only native media URLs on X's image and video hosts."""
+    def cdn(value, host):
+        try:
+            parsed=urlsplit(value)
+            return value if (parsed.scheme=='https' and parsed.hostname==host and not parsed.username
+                             and not parsed.password and parsed.port in (None,443)) else ''
+        except (ValueError,TypeError,AttributeError):
+            return ''
+    extended=row.get('extendedEntities') or row.get('extended_entities') or {}
+    media=extended.get('media') if isinstance(extended,dict) else None
+    media=media or row.get('media')
+    if not isinstance(media,list):return {}
+    for item in media:
+        if not isinstance(item,dict):continue
+        poster=next((url for field in ('media_url_https','mediaUrl','media_url','url','thumbnailUrl','previewImageUrl')
+                     if (url:=cdn(item.get(field),'pbs.twimg.com'))), '')
+        if not poster:continue
+        if item.get('type') in ('video','animated_gif'):
+            info=item.get('video_info') or item.get('videoInfo') or {}
+            variants=info.get('variants',[]) if isinstance(info,dict) else []
+            video=next((url for entry in variants if isinstance(entry,dict)
+                        and (url:=cdn(entry.get('url'),'video.twimg.com'))), '')
+            return {'type':'video','poster':poster,'url':video}
+        if item.get('type') in ('photo','image'):
+            return {'type':'image','poster':poster,'url':poster}
+    return {}
+
+
 def normalize(rows,platform='X',limit=20):
     from live_discovery import post_identity
     sources=[]
@@ -329,12 +359,14 @@ def normalize(rows,platform='X',limit=20):
         for key,original in fields:
             value=row.get(original)
             if isinstance(value,int) and not isinstance(value,bool) and value>=0:metrics[key]=value
+        media=x_post_media(row) if platform=='X' else {}
+        kind=media['type'].capitalize() if media else 'Post'
         sources.append({'id':'live-'+hashlib.sha256(identity[1].encode()).hexdigest()[:20],
-            'platform':platform,'kind':'Post','title':str(row.get('title') or text.strip().split('\n')[0])[:180],
+            'platform':platform,'kind':kind,'title':str(row.get('title') or text.strip().split('\n')[0])[:180],
             'summary':text.strip()[:8000],'url':identity[1],'author':str(row.get('authorName') or row.get('author') or 'Reddit author') if platform=='Reddit' else (author.get('screen_name') or author.get('username') or author.get('userName') or urlsplit(identity[1]).path.split('/')[1]),
             'published_at':published,'metrics':metrics,'section':'conversations','competitor':False,
             'tone':'cream','matched_terms':[],
-            'evidence':{'type':'original_platform_post','provider':'apify','data_source':row.get('data_source','native'),'engagement_verified':len(metrics)>2}})
+            'evidence':{'type':'original_platform_post','provider':'apify','data_source':row.get('data_source','native'),'engagement_verified':len(metrics)>2}, **({'media':media} if media else {})})
     return sources
 
 

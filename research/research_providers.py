@@ -145,6 +145,7 @@ def search_brief(project):
     if len(prompt.encode())>20000:raise ValueError('Product brief exceeds the planning bound.')
     result,_=gemini_generate(key,prompt,planning_schema(),4096,25,'gemini-query-plan')
     if not isinstance(result,dict):raise ValueError('Invalid research plan.')
+    from collect_public import problem_query
     cleaned={}
     for lane in ('for_you','competitors','conversations'):
         phrases=result.get(lane)
@@ -157,7 +158,7 @@ def search_brief(project):
             # operators instead of losing an entire valid plan to one phrase.
             phrase=re.sub(r'https?://\S+|\b(?:site|after|before):\S+', '', phrase, flags=re.I)
             phrase=' '.join(phrase.split()[:14])[:180].strip()
-            if len(phrase.split())>=2 and phrase not in cleaned[lane]:cleaned[lane].append(phrase)
+            if len(phrase.split())>=2 and problem_query(phrase) and phrase not in cleaned[lane]:cleaned[lane].append(phrase)
         if len(cleaned[lane])<(6 if lane=='conversations' else 3):
             raise ValueError('Insufficient valid research phrases.')
     from product_profile import grounded_understanding

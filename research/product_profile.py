@@ -87,6 +87,7 @@ def rank_catalog(project, catalog, keywords, metadata=None):
         if len(overlap)<2:
             continue
         item = dict(source)
+        item['match_tier'] = 'category'
         item['match_reason'] = 'Matches your product details: ' + ', '.join(overlap[:4]) + '.'
         item['matched_terms'] = overlap[:8]
         item['evidence'] = {'type': 'catalog_reference', 'engagement_verified': False}

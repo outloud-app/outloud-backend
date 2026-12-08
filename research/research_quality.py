@@ -5,7 +5,7 @@ from difflib import SequenceMatcher
 from datetime import datetime, timedelta, timezone
 from product_profile import clean, terms
 
-QUALITY_VERSION=24
+QUALITY_VERSION=25
 # Independent initial workspace targets. One busy lane cannot consume another's
 # capacity; these bound publication, not the reusable source corpus.
 LANE_LIMITS={'discover':40,'competitors':30,'conversations':60}
@@ -163,12 +163,13 @@ def publication_is_verified(value):
         return False
 
 
-def select_results(project,candidates,require_evaluation=False,native_only=False,*,allow_editorial=False):
+def qualify_results(project,candidates,require_evaluation=False,native_only=False,*,allow_editorial=False):
     from competitor_accounts import brand, publishers, source_handle
     accounts=publishers(project) if callable(getattr(project,'model_dump',None)) else {}
     accepted={};rejections=[];pending=[]
     for original in candidates:
         source=dict(original)
+        if source.get('match_scope')=='market':continue
         if native_only and not is_native_source(source):
             rejections.append({'id':source['id'],'reason':'Native collection requires an original platform record.'})
             continue
@@ -317,7 +318,10 @@ def select_results(project,candidates,require_evaluation=False,native_only=False
             rejections.append({'id':source['id'],'reason':'The request concerns a different task; broad audience overlap is not a lead.'});continue
         if lane=='conversations' and verified and not (editorial or niche_question) and route_source({'platform':source['platform'],'title':'','summary':request_quote}, verified_need=strong_need)!='conversations':
             rejections.append({'id':source['id'],'reason':'The quoted evidence is not itself an unresolved request or frustration.'});continue
-        if lane=='discover' and source['platform'] not in ('Instagram','TikTok'):
+        media=source.get('media') or {}
+        x_media=(source['platform']=='X' and is_native_source(source) and str(source.get('kind','')).casefold() in ('image','video')
+                 and bool(media.get('poster') or (media.get('type')=='image' and media.get('url'))))
+        if lane=='discover' and source['platform'] not in ('Instagram','TikTok') and not x_media:
             rejections.append({'id':source['id'],'reason':'For You contains native short-form media; text posts belong in Conversations only when an actual need is evidenced.'});continue
         if lane=='discover' and verified and evaluation.get('relevance',0)<.65:
             rejections.append({'id':source['id'],'reason':'A shared broad theme is insufficient; creative references need a concrete niche connection.'});continue
@@ -370,48 +374,124 @@ def select_results(project,candidates,require_evaluation=False,native_only=False
         # Preserve the richer version of the same original post.
         old=accepted.get(source['url'])
         if not old or source['_score']>old['_score'] or source.get('metrics'):accepted[source['url']]=source
-    ranked=[];seen_posts={}
-    for source in sorted(accepted.values(),key=lambda s:-s['_score']):
-        # Same author's verbatim cross-post is one reference, even when the
-        # platform gave each community submission a different permalink.
-        body=re.sub(r'\s+',' ',source.get('summary','')).strip().casefold()
-        author=str(source.get('author','')).strip().casefold()
-        identity=(source['platform'],author)
-        previous=seen_posts.get(identity,[]) if author else []
-        if len(body)>=120 and any(body==prior or SequenceMatcher(None,body,prior,autojunk=False).ratio()>=.90 for prior in previous):
-            rejections.append({'id':source['id'],'reason':'Duplicate author cross-post.'});continue
-        if len(body)>=120 and author:seen_posts.setdefault(identity,[]).append(body)
-        ranked.append(source)
-    chosen=[]
-    # Keep independent capacities and source diversity within each lane.
-    for lane in ('conversations','discover','competitors'):
-        pool=[s for s in ranked if s['intent']==lane and not (lane=='competitors' and s.get('publisher_basis')=='third_party_demonstration')]
-        if lane == 'conversations':
-            pool.sort(key=lambda source: source.get('published_at') or '', reverse=True)
-        diverse=[]
-        if lane=='conversations':
-            for platform in ('X','Reddit'):
-                diverse.extend([source for source in pool if source['platform']==platform][:PLATFORM_DIVERSITY_SLOTS])
-            diverse.extend(source for source in pool if source not in diverse)
-            chosen.extend(sorted(diverse[:LANE_LIMITS[lane]],key=lambda source:source.get('published_at') or '',reverse=True))
+    return list(accepted.values()),rejections,pending
+
+
+MATCH_TIERS=('exact','adjacent','category')
+SPAM=re.compile(r'\b(?:use my referral|use code for|follow for follow|free money|guaranteed profits?|'
+                r'dm (?:me|us) for (?:access|signals|details)|join (?:my|our) (?:telegram|discord))\b',re.I)
+
+
+def lower_tier_eligible(source):
+    return (publication_is_verified(source.get('published_at')) and has_competitor_engagement(source)
+            and not SPAM.search(source.get('title','')+' '+source.get('summary','')))
+
+
+def named_competitor(project, source):
+    from competitor_accounts import brand, definitions, publishers, source_handle
+    supplied={brand(name) for name in definitions(project)}
+    verdict=source.get('evaluation') or {}
+    reported=brand(verdict.get('competitor_name') or '')
+    recognized=publishers(project).get((source['platform'],source_handle(source))) if supplied else None
+    return bool(reported and reported in supplied or recognized and brand(recognized) in supplied)
+
+
+def top_market_accounts(candidates):
+    from collections import Counter
+    from competitor_accounts import brand, source_handle
+    counts=Counter()
+    for source in candidates:
+        if source.get('intent')!='competitors' or not source.get('publisher_basis') or not lower_tier_eligible(source):
             continue
-        seen=set()
-        for source in pool:
-            if source['platform'] not in seen:
-                diverse.append(source);seen.add(source['platform'])
-        diverse.extend(s for s in pool if s not in diverse)
-        chosen.extend(diverse[:LANE_LIMITS[lane]])
-    if COMPETITOR_INCLUDE_THIRD_PARTY:
-        owned=sum(source['intent']=='competitors' for source in chosen)
-        needed=max(0,RELEASE_MINIMUM['competitors']-owned)
-        for_you=[source for source in chosen if source['intent']=='discover']
-        protected={source['url'] for source in for_you[:RELEASE_MINIMUM['discover']]}
-        demos=[source for source in ranked if source.get('publisher_basis')=='third_party_demonstration'
-               and is_native_source(source) and has_competitor_engagement(source) and source['url'] not in protected and publication_is_verified(source.get('published_at'))][:needed]
-        moved={source['url'] for source in demos}
-        chosen=[source for source in chosen if source['url'] not in moved]
-        chosen.extend({**source,'intent':'competitors','competitor':True,
-                       'match_reason':'Third-party reference · '+source.get('match_reason','')} for source in demos)
+        if source['publisher_basis']=='third_party_demonstration':continue
+        name=(source.get('evaluation') or {}).get('competitor_name')
+        handle=source_handle(source) or source.get('author') or brand(name or '')
+        if name and handle:
+            counts[(source['platform'],handle.casefold(),brand(name))]+=1
+    return {account for account,_ in counts.most_common(30)}
+
+
+def market_matches(project):
+    from research_retrieval import market_key, market_project, market_sources
+    from research_providers import cached_evaluations
+    if not callable(getattr(project,'model_dump',None)):return []
+    scope=market_project(project)
+    checked=cached_evaluations(scope,market_sources(market_key(project)))
+    accepted,_,_=qualify_results(scope,checked,True,True)
+    return [source for source in accepted if lower_tier_eligible(source)]
+
+
+def rank_tier(pool, lane):
+    if lane=='conversations':
+        newest=sorted(pool,key=lambda source:source.get('published_at') or '',reverse=True)
+        diverse=[source for platform in ('X','Reddit') for source in
+                 [record for record in newest if record['platform']==platform][:PLATFORM_DIVERSITY_SLOTS]]
+        return [*diverse,*(source for source in newest if source not in diverse)]
+    first={}
+    for source in pool:first.setdefault(source['platform'],source)
+    return [*first.values(),*(source for source in pool if source is not first[source['platform']])]
+
+
+def select_results(project,candidates,require_evaluation=False,native_only=False,*,allow_editorial=False):
+    from competitor_accounts import brand, source_handle
+    accepted,rejections,pending=qualify_results(project,candidates,require_evaluation,native_only,allow_editorial=allow_editorial)
+    strict=require_evaluation or native_only
+    project_candidates=[]
+    for source in accepted:
+        evaluation=source.get('evaluation') or {}
+        if source['intent']=='competitors' and callable(getattr(project,'model_dump',None)):
+            exact=named_competitor(project,source)
+        else:
+            exact=bool(source['semantic_verified'] and evaluation.get('relevance',0)>=.85)
+        tier='exact' if exact else 'adjacent' if source['semantic_verified'] else 'category'
+        if strict and tier!='exact' and not lower_tier_eligible(source):
+            rejections.append({'id':source['id'],'reason':'Broader matches require verified freshness and engagement and must pass spam checks.'})
+            continue
+        project_candidates.append({**source,'match_tier':tier,'match_scope':'project'})
+
+    exact_counts={lane:sum(s['intent']==lane and s['match_tier']=='exact' for s in project_candidates) for lane in LANE_LIMITS}
+    broader=market_matches(project) if strict and any(n<15 for n in exact_counts.values()) else []
+    market_candidates=[{**source,'match_tier':'category','match_scope':'market',
+        'match_reason':'Market match. '+source.get('match_reason','')} for source in broader]
+    accounts=top_market_accounts([*project_candidates,*market_candidates])
+    project_urls={source['url'] for source in project_candidates}
+    rows=[*project_candidates,*(source for source in market_candidates if source['url'] not in project_urls)]
+    chosen=[];seen_urls=set();seen_posts={}
+    for lane in ('conversations','discover','competitors'):
+        taken=0
+        limit=LANE_LIMITS[lane]
+        for tier in MATCH_TIERS:
+            target=limit if tier=='exact' else RELEASE_MINIMUM[lane]
+            if taken>=target:continue
+            pool=[]
+            for source in rows:
+                if source['intent']!=lane or source['match_tier']!=tier:continue
+                if lane=='competitors':
+                    if source.get('publisher_basis')=='third_party_demonstration':continue
+                    name=(source.get('evaluation') or {}).get('competitor_name')
+                    handle=source_handle(source) or source.get('author') or brand(name or '')
+                    if tier!='exact' and name and (source['platform'],handle.casefold(),brand(name)) not in accounts:
+                        continue
+                    if tier=='category' and callable(getattr(project,'model_dump',None)) and named_competitor(project,source):
+                        continue
+                pool.append(source)
+            pool.sort(key=lambda s:-s['_score'])
+            ranked=rank_tier(pool,lane)
+            if lane=='conversations':
+                ranked=sorted(ranked[:target-taken],key=lambda source:source.get('published_at') or '',reverse=True)+ranked[target-taken:]
+            for source in ranked:
+                if taken>=target:break
+                if source['url'] in seen_urls:continue
+                body=re.sub(r'\s+',' ',source.get('summary','')).strip().casefold()
+                author=str(source.get('author','')).strip().casefold()
+                identity=(source['platform'],author)
+                previous=seen_posts.get(identity,[]) if author else []
+                if len(body)>=120 and any(body==prior or SequenceMatcher(None,body,prior,autojunk=False).ratio()>=.90 for prior in previous):
+                    rejections.append({'id':source['id'],'reason':'Duplicate author cross-post.'});continue
+                if len(body)>=120 and author:seen_posts.setdefault(identity,[]).append(body)
+                seen_urls.add(source['url'])
+                chosen.append(source)
+                taken+=1
     for source in chosen:source.pop('_score',None)
     verified=sum(s['intent']=='discover' and s['attention']['status']=='qualified' for s in chosen)
     report={'version':QUALITY_VERSION,'candidates':len(candidates),'accepted':len(chosen),'rejected':rejections,'pending':pending,'verified_discovery':verified,'measured_discovery':sum(s['intent']=='discover' and s['attention']['status'] in ('qualified','measured') for s in chosen),
@@ -421,6 +501,8 @@ def select_results(project,candidates,require_evaluation=False,native_only=False
     # usable visible selection in each lane, real media, and both lead sources.
     lane_counts={lane:sum(s['intent']==lane for s in chosen) for lane in ('discover','competitors','conversations')}
     report['lane_counts']=lane_counts
+    report['tier_counts']={lane:{tier:sum(source['intent']==lane and source['match_tier']==tier for source in chosen)
+                                 for tier in MATCH_TIERS} for lane in LANE_LIMITS}
     now=datetime.now(timezone.utc)
     recent_conversations=[source for source in chosen if is_recent_conversation(source,now)]
     report['release_minimum']=dict(RELEASE_MINIMUM)

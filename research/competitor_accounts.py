@@ -235,6 +235,7 @@ def collect_for_project(project,*,suggestions=(),located=None):
         for platform in PLATFORMS:
             if name in located and platform not in located[name]['profiles']:continue
             if name not in located and name not in given and name not in inferred and (name,platform) not in cached:continue
+            if platform=='X' and os.environ.get('OUTLOUD_X_COLLECTOR','atomus')!='raven':continue
             if platform=='TikTok' and os.environ.get('OUTLOUD_TIKTOK_EVALUATION_APPROVED')!='1':continue
             try:
                 if (name,platform) in cached and name not in located:

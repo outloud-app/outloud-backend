@@ -24,7 +24,8 @@ def activity_phrases(project, model=None):
     topics=[]
     for value in values:
         cleaned=phrase(value)
-        if not cleaned or not 2<=len(cleaned.split())<=4:continue
+        from collect_public import problem_query
+        if not cleaned or not 2<=len(cleaned.split())<=4 or not problem_query(cleaned):continue
         if cleaned.casefold() in {topic.casefold() for topic in topics}:continue
         topics.append(cleaned)
     return topics[:6]
@@ -75,7 +76,8 @@ def _query_phrases(project,model,lane,platform):
                 cleaned=phrase(hint)
                 if cleaned and len(cleaned.split())>=2:extras.append(cleaned)
             return list(dict.fromkeys([*compiled,*extras]))
-    base=[phrase(q,instagram=platform=='Instagram') for q in model.get(lane,[])]
+    from collect_public import problem_query
+    base=[phrase(q,instagram=platform=='Instagram') for q in model.get(lane,[]) if problem_query(q)]
     # Alternate publisher-grounded niche searches and user-provided topics.
     # A keyword is an exploration hint, never a claimed product feature.
     extra=[]
@@ -93,7 +95,12 @@ def _query_phrases(project,model,lane,platform):
     for index in range(max(len(base),len(extra))):
         for group in (base,extra):
             if index<len(group) and group[index] and group[index] not in result:result.append(group[index])
-    return result
+    if lane in ('competitors','conversations'):
+        from research_retrieval import market_cluster
+        cluster=market_cluster(project,model)
+        result.extend(phrase(cluster+' '+q,instagram=platform=='Instagram') for q in model.get('adjacent_topics',[])[:3]
+                      if problem_query(q))
+    return list(dict.fromkeys(result))
 
 
 def collect(task):
@@ -101,7 +108,18 @@ def collect(task):
     from research_providers import discover_native_media
     from native_conversations import discover
     platform=task['platform']; query=task['query']
-    if platform in ('TikTok','Instagram'):
+    if task['lane']=='competitors' and isinstance(query,dict):
+        from competitor_accounts import collect as collect_account
+        from datetime import datetime,timezone
+        from native_conversations import normalize
+        from research_providers import sources_from_media_rows
+        raw,seen=collect_account(platform,query['handle'],True)
+        if platform=='X':
+            rows=normalize(raw,'X')
+            for row in rows:row['metrics']['checked_at']=datetime.fromtimestamp(seen,timezone.utc).isoformat()
+        else:
+            rows=sources_from_media_rows([{**row,'_outloud_observed_at':seen} for row in raw],platform)
+    elif platform in ('TikTok','Instagram'):
         rows=discover_native_media([query],20,90,platform,platform=='Instagram')
     else:rows=discover(query,20,90,platform)
     return [{**row,'retrieved_for':'discover' if task['lane']=='for_you' else task['lane']} for row in rows]

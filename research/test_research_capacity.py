@@ -19,7 +19,7 @@ def candidate(lane,index=0,days=0):
             'published_at':(now-timedelta(days=days)).isoformat(),
             'metrics':{'provider':'fixture','checked_at':now.isoformat(),'views':1000},
             'evaluation':{'provider':'gemini','checked_at':now.isoformat(),'intent':{'discover':'creative_reference','competitors':'competitor','conversations':'audience_problem'}[lane],
-                          'relevance':.7,'evidence_quote':text,'need_status':'unresolved' if lane=='conversations' else 'unclear','request_quote':text if lane=='conversations' else ''}}
+                          'relevance':.9,'evidence_quote':text,'need_status':'unresolved' if lane=='conversations' else 'unclear','request_quote':text if lane=='conversations' else ''}}
 
 
 def test_lanes_have_independent_capacity_instead_of_shared_fifteen():
