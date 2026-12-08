@@ -12,16 +12,14 @@ def fill(project, selected, quality, on_progress=None, *, brief=None, observed=N
     from native_conversations import ConversationUnavailable,queries_for,discover,discover_replies,initial_query_limit,candidate_limit
     from native_access import NativeCapacityUnavailable
     from research_providers import evaluate
-    from research_quality import MIN_CONVERSATIONS_PER_PLATFORM, RELEASE_MINIMUM, select_results
+    from research_quality import CONVERSATION_STRETCH_TARGET, select_results
     collections=[];issues=[]
     initial=initial_query_limit()
-    def needs_more(platform):
-        conversations = [source for source in selected if source.get('intent') == 'conversations']
-        return (len(conversations) < RELEASE_MINIMUM['conversations']
-                or sum(source['platform'] == platform for source in conversations) < MIN_CONVERSATIONS_PER_PLATFORM)
+    def needs_more():
+        return sum(source.get('intent') == 'conversations' for source in selected) < CONVERSATION_STRETCH_TARGET
 
     for platform in ('X','Reddit'):
-        if not needs_more(platform):continue
+        if not needs_more():continue
         use_fallback=platform=='X' and (bool(brief) or callable(getattr(project,'model_dump',None))) and os.environ.get('OUTLOUD_X_COLLECTOR')!='xquik'
         try:
             try:
@@ -51,7 +49,7 @@ def fill(project, selected, quality, on_progress=None, *, brief=None, observed=N
         targets.extend((query,'search') for query in available)
         unavailable=set()
         for target,method in targets:
-            if not needs_more(platform):break
+            if not needs_more():break
             if method in unavailable:continue
             if method=='thread':
                 details={'seed_url':target}

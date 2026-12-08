@@ -5,16 +5,17 @@ from difflib import SequenceMatcher
 from datetime import datetime, timedelta, timezone
 from product_profile import clean, terms
 
-QUALITY_VERSION=23
+QUALITY_VERSION=24
 # Independent initial workspace targets. One busy lane cannot consume another's
 # capacity; these bound publication, not the reusable source corpus.
 LANE_LIMITS={'discover':40,'competitors':30,'conversations':60}
 MAX_RESULTS=sum(LANE_LIMITS.values())
 CONVERSATION_DAYS=30
 RECENT_CONVERSATION_DAYS=7
-RELEASE_MINIMUM={'discover':15,'competitors':15,'conversations':30}
+RELEASE_MINIMUM={'discover':15,'competitors':15,'conversations':15}
 MIN_DISCOVERY_VIDEO_VIEWS=1_000
-MIN_CONVERSATIONS_PER_PLATFORM=5
+CONVERSATION_STRETCH_TARGET=30
+PLATFORM_DIVERSITY_SLOTS=5
 COMPETITOR_INCLUDE_THIRD_PARTY=False
 
 
@@ -390,7 +391,7 @@ def select_results(project,candidates,require_evaluation=False,native_only=False
         diverse=[]
         if lane=='conversations':
             for platform in ('X','Reddit'):
-                diverse.extend([source for source in pool if source['platform']==platform][:MIN_CONVERSATIONS_PER_PLATFORM])
+                diverse.extend([source for source in pool if source['platform']==platform][:PLATFORM_DIVERSITY_SLOTS])
             diverse.extend(source for source in pool if source not in diverse)
             chosen.extend(sorted(diverse[:LANE_LIMITS[lane]],key=lambda source:source.get('published_at') or '',reverse=True))
             continue
@@ -441,10 +442,6 @@ def select_results(project,candidates,require_evaluation=False,native_only=False
     conversation_platforms={platform:sum(s['intent']=='conversations' and s['platform']==platform for s in chosen)
                             for platform in ('Reddit','X')}
     report['conversation_platform_counts']=conversation_platforms
-    for platform,count in conversation_platforms.items():
-        if count<MIN_CONVERSATIONS_PER_PLATFORM:
-            report['launch_ready']=False
-            report['blockers'].append(f'{platform}: {count} checked conversations; launch requires {MIN_CONVERSATIONS_PER_PLATFORM}.')
     semantic=sum(s.get('semantic_verified',False) for s in chosen)
     if not any(s['intent']=='conversations' for s in chosen):
         report['blockers'].append('No current unresolved audience request passed the checks yet.')

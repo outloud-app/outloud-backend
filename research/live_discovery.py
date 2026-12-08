@@ -485,7 +485,7 @@ def research_live(project,search=call_search,prior_candidates=(),on_progress=Non
                     queries = queries_for(project,platform)
                     if platform == 'Reddit' and os.environ.get('OUTLOUD_GLOBAL_REDDIT_SEARCH') != '1':
                         from conversation_fill import scoped_queries
-                        queries = scoped_queries(queries, brief, platform)
+                        queries = scoped_queries(queries, brief, platform, observed=stored, project=project)
                     if platform == 'X':
                         from conversation_fill import scoped_queries
                         focused = scoped_queries(queries, brief, platform)
@@ -562,7 +562,12 @@ def research_live(project,search=call_search,prior_candidates=(),on_progress=Non
         ranked,retrieval_report = shortlist(project,sources)
         if acquisition == 'native':
             media = [row for row in sources if row['platform'] in ('Instagram','TikTok')]
-            ranked = merge_candidates([*ranked, *official_sources, *media])
+            # Give each scarce lane a place in the first evaluation batch.
+            # A provider outage later in the run should not always hit leads last.
+            priority = []
+            for group in (official_sources, conversation_candidates):
+                priority.extend(group[:10])
+            ranked = merge_candidates([*priority, *ranked, *official_sources, *media])
         sources = ranked
     else:
         sources,retrieval_report = balanced_candidates(project,sources), {'mode':'lexical'}

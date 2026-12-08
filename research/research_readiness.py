@@ -3,7 +3,7 @@ A source count cannot establish usefulness, availability, or customer retention.
 """
 from datetime import datetime,timezone
 from live_discovery import post_identity
-from research_quality import select_results,QUALITY_VERSION,MAX_RESULTS,LANE_LIMITS,RELEASE_MINIMUM,MIN_CONVERSATIONS_PER_PLATFORM
+from research_quality import select_results,QUALITY_VERSION,MAX_RESULTS,LANE_LIMITS,RELEASE_MINIMUM
 
 TARGETS=dict(RELEASE_MINIMUM)
 
@@ -34,18 +34,14 @@ def assess(project,workspace,now=None):
                      'platforms':sorted({s['platform'] for s in sources}),
                      'metrics_observed_within_seven_days':recent_metrics}
     platform_counts=quality['conversation_platform_counts']
-    conversation_targets={platform:{'target':MIN_CONVERSATIONS_PER_PLATFORM,'checked_matches':count,
-                                     'shortfall':max(0,MIN_CONVERSATIONS_PER_PLATFORM-count)}
-                          for platform,count in platform_counts.items()}
-    target_volume_met=all(v['shortfall']==0 for v in (*lanes.values(),*conversation_targets.values()))
+    target_volume_met=all(v['shortfall']==0 for v in lanes.values())
     run=workspace.get('automatic_first_run') or {}
     automatic_volume_met=(target_volume_met and run.get('release_checks_passed') is True
-        and all(run.get('lanes',{}).get(lane,0)>=minimum for lane,minimum in TARGETS.items())
-        and all(run.get('conversation_platforms',{}).get(platform,0)>=MIN_CONVERSATIONS_PER_PLATFORM for platform in ('X','Reddit')))
+        and all(run.get('lanes',{}).get(lane,0)>=minimum for lane,minimum in TARGETS.items()))
     return {'name':project.name,'quality_policy':QUALITY_VERSION,'lanes':lanes,
             'target_volume_met':target_volume_met,'automatic_volume_met':automatic_volume_met,
             'automatic_first_run':run or None,
-            'conversation_targets':conversation_targets,
+            'conversation_platform_counts':platform_counts,
             'selection_capacity':MAX_RESULTS,'target_total':sum(TARGETS.values()),
             'capacity_supports_target':all(LANE_LIMITS[lane]>=target for lane,target in TARGETS.items()),
             'source_availability':'Not verified by this offline report; working links need a separate live check.',

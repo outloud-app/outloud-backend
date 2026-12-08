@@ -39,6 +39,8 @@ def collector(platform,*,x_adapter=None):
 
 def check_collection(rows,platform):
     errors=[row for row in rows if isinstance(row,dict) and (row.get('error') or row.get('status')=='error' or row.get('_type')=='error')]
+    if any(row.get('error_kind')=='search_pool_unavailable' for row in errors):
+        raise ConversationUnavailable('The X collector has no account available for search. Other sources can still be checked.')
     if not errors:return
     if any(row.get('error_kind')=='free_tier_limit' for row in errors):
         raise ConversationUnavailable(platform+' collection is paused because the provider free-tier quota is exhausted.')
@@ -55,11 +57,12 @@ def check_recent_quota(db,platform,prefix=None):
     month=datetime.now(timezone.utc).replace(day=1,hour=0,minute=0,second=0,microsecond=0).timestamp()
     prefix=prefix or collector(platform)[1]
     fingerprint=credential_fingerprint()
-    for run,prior in db.execute('SELECT run,rows FROM media_jobs WHERE key LIKE ? AND created>=? AND rows IS NOT NULL',(prefix+'%',month)):
+    for run,prior,created in db.execute('SELECT run,rows,created FROM media_jobs WHERE key LIKE ? AND created>=? AND rows IS NOT NULL',(prefix+'%',month)):
         if json.loads(run).get('credential_fingerprint')!=fingerprint:
             continue
         failures=json.loads(prior)
-        if any(isinstance(row,dict) and row.get('error_kind')=='free_tier_limit' for row in failures):
+        if any(isinstance(row,dict) and (row.get('error_kind')=='free_tier_limit' or
+                (row.get('error_kind')=='search_pool_unavailable' and created>time.time()-900)) for row in failures):
             check_collection(failures,platform)
 
 
@@ -321,6 +324,19 @@ def discover_replies(url,limit=20,wait_seconds=0):
     return collect_discussions(payload,limit,wait_seconds,'X',provider,root=root)
 
 
+def search_pool_unavailable(run):
+    run_id=run.get('run_id','')
+    if not re.fullmatch(r'[A-Za-z0-9]+',run_id):
+        return False
+    try:
+        response=httpx.get('https://api.apify.com/v2/actor-runs/'+run_id+'/log',
+            headers={'Authorization':'Bearer '+os.environ['APIFY_TOKEN']},timeout=8)
+        response.raise_for_status()
+    except httpx.HTTPError:
+        return False
+    return 'no account in the pool can do SearchTimeline:posts' in response.text
+
+
 def collect_discussions(payload,limit,wait_seconds,platform,provider,*,root=None):
     actor,prefix,cap=provider
     fingerprint=credential_fingerprint()
@@ -351,6 +367,9 @@ def collect_discussions(payload,limit,wait_seconds,platform,provider,*,root=None
             except MediaPending:
                 if time.monotonic()>=deadline:raise
                 time.sleep(min(1,max(0,deadline-time.monotonic())))
+        if not rows and prefix=='native-x-raven-v1:':
+            if search_pool_unavailable(run):
+                rows=[{'error':True,'error_kind':'search_pool_unavailable'}]
         observed=time.time()
         with sqlite3.connect(path,timeout=15) as db:
             db.execute('UPDATE media_jobs SET rows=?,created=? WHERE key=?',(json.dumps(rows),observed,key))

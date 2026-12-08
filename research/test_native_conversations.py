@@ -316,3 +316,15 @@ def test_xquik_uses_a_deeper_bounded_native_search(monkeypatch):
         native.search_input('calorie logging app workflow', 61)
     with pytest.raises(ValueError):
         native.search_input('calorie logging app workflow', 60, 'Reddit')
+
+
+def test_empty_success_with_search_pool_outage_is_unavailable(monkeypatch):
+    import native_conversations as native
+    import httpx
+    monkeypatch.setenv('APIFY_TOKEN','test-placeholder')
+    request=httpx.Request('GET','https://example.com')
+    monkeypatch.setattr(httpx,'get',lambda *a,**kw:httpx.Response(200,request=request,
+        text='WARN Account pool: no account in the pool can do SearchTimeline:posts right now'))
+    assert native.search_pool_unavailable({'run_id':'abc'})
+    with pytest.raises(native.ConversationUnavailable,match='no account available'):
+        native.check_collection([{'error':True,'error_kind':'search_pool_unavailable'}],'X')

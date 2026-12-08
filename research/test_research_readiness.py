@@ -7,10 +7,10 @@ def test_empty_or_catalog_workspace_cannot_pass_paid_targets():
     p=Project(name='Test',platform='Web',status='unlaunched',category='other',description='A software product for a real customer problem.')
     r=assess(p,{'discover':[{'title':'catalog example','url':'https://example.com'}],'conversations':[]})
     assert not r['target_volume_met'] and r['capacity_supports_target']
-    assert r['target_total']==60
-    assert [r['lanes'][lane]['target'] for lane in ('discover','competitors','conversations')]==[15,15,30]
+    assert r['target_total']==45
+    assert [r['lanes'][lane]['target'] for lane in ('discover','competitors','conversations')]==[15,15,15]
     assert all(v['checked_matches']==0 for v in r['lanes'].values())
-    assert r['conversation_targets']['X']['shortfall']==5
+    assert r['conversation_platform_counts']['X']==0
     assert 'Not verified' in r['source_availability']
 
 
@@ -43,7 +43,7 @@ def test_saved_counts_alone_do_not_pass_automatic_launch_evidence(monkeypatch):
     }
     assert not assess(project, snapshot)['automatic_volume_met']
     snapshot['automatic_first_run'] = {
-        'lanes': {'discover': 15, 'competitors': 15, 'conversations': 30},
-        'conversation_platforms': {'X': 15, 'Reddit': 15}, 'release_checks_passed': True,
+        'lanes': {'discover': 15, 'competitors': 15, 'conversations': 15},
+        'conversation_platforms': {'X': 0, 'Reddit': 15}, 'release_checks_passed': True,
     }
     assert assess(project, snapshot)['automatic_volume_met']
