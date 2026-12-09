@@ -80,26 +80,31 @@ def authorize(provider,amount):
     return reserve(budget_path(),provider,amount)
 
 
-def metered_gemini(post, model, method, provider, key, body, timeout):
+def gemini_reservation(model, input_bytes, output_tokens):
     from decimal import ROUND_CEILING
     from provider_budget import gemini_rates
     rates = gemini_rates(model)
     if rates is None:
         raise ProviderNotConfigured('Configure a Gemini model with a supported metering rate.')
-    # Count serialized input bytes as a conservative text bound, with room for
-    # framing. For generation, reserve for the model's full output window,
-    # including reasoning tokens, independently of the requested answer size.
-    output_window = 65536 if method == 'generateContent' else 0
-    maximum = (len(json.dumps(body).encode()) + 1024) * rates[0] + output_window * rates[2]
-    reservation = authorize(provider, int(maximum.to_integral_value(rounding=ROUND_CEILING)))
+    ceiling = (input_bytes + 1024) * rates[0] + output_tokens * rates[2]
+    return int(ceiling.to_integral_value(rounding=ROUND_CEILING))
+
+
+def metered_gemini(post, model, method, provider, key, body, timeout):
+    # For text generation, the configured output limit includes thinking.
+    # The bytes of the text, schema and framing conservatively bound input.
+    output_limit = body.get('generationConfig',{}).get('maxOutputTokens',65536) if method=='generateContent' else 0
+    maximum = gemini_reservation(model,len(json.dumps(body,ensure_ascii=False).encode()),output_limit)
+    reservation = authorize(provider,maximum)
     try:
         response = post('https://generativelanguage.googleapis.com/v1beta/models/'+model+':'+method,
                         headers={'x-goog-api-key':key}, json=body, timeout=timeout)
     except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout):
         release(reservation)
         raise
-    release_rejection = 400 <= response.status_code < 500 and response.status_code != 408
-    if release_rejection:
+    # Google's billing FAQ excludes completed 4xx and 5xx error responses.
+    # A client read timeout does not establish how the provider finished.
+    if 400 <= response.status_code < 600:
         release(reservation)
     elif 200 <= response.status_code < 300:
         try:
@@ -311,13 +316,15 @@ def evaluate(project,sources,on_progress=None,*,queue_missing=True):
     """Track attempted decisions and durably retry failed originals."""
     reviewed = _reviewed.get()
     if reviewed is not None:
+        from research_quality import route_source
         # A failed original belongs to the durable worker. Other collection
         # paths in this same refresh can still reuse checked sources.
         def identity(source):
             return source.get('url') or source['id'], source.get('title'), source.get('summary')
-        sources = [source for source in sources if reviewed.get(identity(source)) is not False]
+        sources = [source for source in sources if reviewed.get(identity(source),(True,None))[0]]
         for source in sources:
-            reviewed.setdefault(identity(source), False)
+            lane=source.get('retrieved_for') or source.get('intent') or route_source(source)
+            reviewed.setdefault(identity(source), (False,lane))
     results = {}
     try:
         results = _evaluate(project,sources,on_progress)
@@ -326,7 +333,7 @@ def evaluate(project,sources,on_progress=None,*,queue_missing=True):
         if reviewed is not None:
             for source in sources:
                 if source['id'] in results:
-                    reviewed[identity(source)] = True
+                    reviewed[identity(source)] = (True,reviewed[identity(source)][1])
         if queue_missing and callable(getattr(project,'model_dump',None)):
             pending = [source for source in sources if source['id'] not in results and source.get('url')]
             if pending:

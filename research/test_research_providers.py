@@ -343,4 +343,4 @@ def test_evaluation_reuses_alternate_model_verdict_after_overload(monkeypatch,tm
  assert module.evaluate(project,[source])['other']['model']=='gemini-3.8-flash'
  assert attempts==['gemini-3.5-flash-lite:generateContent','gemini-3.8-flash:generateContent']
  assert [provider for provider,_ in reservations]==['gemini','gemini']
- assert reservations[1][1]>reservations[0][1]>10000
+ assert reservations[1][1]>reservations[0][1]>=10240

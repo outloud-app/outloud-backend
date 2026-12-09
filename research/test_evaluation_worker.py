@@ -224,7 +224,7 @@ def test_failed_foreground_original_retries_through_worker(monkeypatch):
         with pytest.raises(providers.EvaluationUnavailable):
             providers.evaluate(product(),[item])
         assert providers.evaluate(product(),[item]) == {}
-        assert list(reviewed.values()) == [False]
+        assert list(reviewed.values()) == [(False,'conversations')]
     assert worker.status()['states'] == {'pending':1}
     assert worker.run_once()['completed'] == 1
     assert len(attempts) == 2

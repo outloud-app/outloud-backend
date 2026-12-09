@@ -1,0 +1,269 @@
+#!/usr/bin/env python3
+"""Measure the native pipeline with real sources and an isolated provider budget."""
+import argparse
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import datetime
+from decimal import Decimal
+import os
+from pathlib import Path
+import shlex
+import sqlite3
+import sys
+from tempfile import TemporaryDirectory
+from zoneinfo import ZoneInfo
+
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT/'research'))
+NAIROBI = ZoneInfo('Africa/Nairobi')
+LANES = {'discover':'For You','competitors':'Competitors','conversations':'Conversations'}
+TIERS = ('exact','adjacent','category')
+FLOOR = 15
+CASES = (
+    ('Bible app','books','Finding relevant Bible passages and keeping a daily scripture reading plan',
+     'A Bible study app with passage search, verse notes, bookmarks and daily scripture reading plans.',
+     ['Bible study','scripture reading plan','Bible verse notes'],['YouVersion','Bible Gateway','Logos Bible Study']),
+    ('Notes app','productivity','Capturing notes quickly and finding them again across devices',
+     'A notes app for capturing, organizing, linking, searching and syncing personal notes.',
+     ['note taking','note organization','syncing notes'],['Obsidian','Bear','Joplin']),
+    ('Calorie tracker','fitness','Logging food and estimating calories without tedious manual entry',
+     'A food diary for logging meals and tracking calories and macros, with photo entry and nutrition lookup.',
+     ['calorie tracking','food logging','meal calorie estimate'],['MyFitnessPal','Cronometer','Lose It!']),
+    ('Dating app','dating','Finding compatible local dates and starting meaningful conversations',
+     'A dating app that matches people by interests and relationship goals and suggests personalized conversation starters.',
+     ['dating app matches','dating conversation starters','compatible dates'],['Hinge','Bumble','Tinder']),
+    ('Trading analysis app','finance','Monitoring chart setups and finding reliable technical analysis alerts',
+     'A trading analysis app offering watchlists, technical chart indicators, backtesting and price alerts.',
+     ['chart alerts','technical analysis','stock scanners'],['TradingView','TrendSpider','thinkorswim']),
+    ('Productivity app','productivity','Organizing daily tasks and easily rescheduling unfinished work',
+     'A task planner with a prioritized daily agenda, reminders and automatic rescheduling of unfinished tasks.',
+     ['daily task planning','reschedule tasks','task reminders'],['Todoist','TickTick','Things']),
+    ('Ceramics studio scheduler','art-design','Scheduling shared pottery kilns and managing studio member bookings',
+     'A ceramics studio scheduler for reserving kiln slots, managing firing queues and booking shared pottery equipment.',
+     ['kiln booking','firing queue','pottery studio scheduling'],['Kiln Fire']),
+    ('Pet-sitting marketplace','lifestyle','Finding a trustworthy pet sitter and arranging reliable care',
+     'A pet-sitting marketplace with verified sitter profiles, scheduling and updates during pet care visits.',
+     ['pet sitter booking','finding dog sitters','pet sitting platform'],['Rover','Wag!','Pawshake']),
+    ('Language-learning app','learning','Practicing speaking and remembering vocabulary in a new language',
+     'A language-learning app with speaking practice, pronunciation feedback and spaced repetition vocabulary review.',
+     ['language speaking practice','pronunciation feedback','vocabulary review'],['Duolingo','Babbel','Busuu']),
+    ('Freelance invoicing tool','business','Sending freelance invoices and following up on overdue client payments',
+     'A freelance invoicing tool for creating invoices, tracking outstanding balances and sending payment reminders.',
+     ['overdue invoices','freelance invoicing','client payment reminders'],['Wave','FreshBooks','Invoice Ninja']),
+)
+
+
+def load_private_config():
+    path = Path.home()/'.config/outloud/research.env'
+    if not path.is_file():
+        return
+    for line in path.read_text().splitlines():
+        if not line.strip() or line.lstrip().startswith('#'):
+            continue
+        name, sep, value = line.strip().removeprefix('export ').partition('=')
+        if sep:
+            parts = shlex.split(value, comments=True)
+            os.environ.setdefault(name.strip(), parts[0] if parts else '')
+
+
+def capture_corpus(source, target):
+    if source.is_file():
+        with sqlite3.connect(source.resolve().as_uri()+'?mode=ro', uri=True) as original, sqlite3.connect(target) as copy:
+            original.backup(copy)
+
+
+def spend(project):
+    from provider_budget import budget_path
+    if not Path(budget_path()).exists():
+        return {}
+    with sqlite3.connect(budget_path(), timeout=10) as db:
+        spends = db.execute("""SELECT s.lane,COALESCE(a.settlement_kind,'unsettled'),SUM(s.reserved+COALESCE(a.reserved,0))
+            FROM provider_spend s LEFT JOIN provider_spend a ON a.id='settled:'||s.id
+            WHERE s.audit_project=? AND s.settlement_kind IS NULL
+            GROUP BY s.lane,a.settlement_kind""", (project,)).fetchall()
+    totals = {}
+    for lane, kind, amount in spends:
+        totals.setdefault(lane, {})[kind] = amount
+    return totals
+
+
+def measure(case):
+    from app import Project
+    from live_discovery import ResearchUnavailable, research_live
+    from provider_budget import spend_scope
+    name,category,problem,description,keywords,competitors = case
+    project = Project(name=name, category=category, problem=problem, description=description, keywords=keywords,
+                      competitors=competitors, platform='Web', status='launched')
+    with spend_scope(audit_project=name):
+        try:
+            output = research_live(project)
+            report = output['quality_report']
+            error = None
+        except ResearchUnavailable as failure:
+            report = failure.quality_report
+            error = str(failure)
+        except Exception as failure:
+            report = {}
+            error = type(failure).__name__
+    return {'name':name, 'report':report, 'error':error, 'spend':spend(name)}
+
+
+def currency(amount):
+    return f'${amount/1_000_000:.4f}'
+
+
+def rate(numerator, denominator):
+    return f'{numerator}/{denominator} ({numerator/denominator:.1%})' if denominator else '—'
+
+
+def x_rate(collections, lane):
+    searches = [row for row in collections if row.get('platform')=='X' and row.get('lane')==lane and row.get('query')]
+    completed = [row for row in searches if row['status']=='completed']
+    upstream = sum(row.get('error_type')=='XUpstreamWarning' for row in searches)
+    return rate(sum(row['returned']==0 for row in completed)+upstream,len(completed)+upstream)
+
+
+def cost_cell(spend_by_kind):
+    return ' / '.join(currency(spend_by_kind.get(kind,0)) for kind in ('apify_receipt','gemini_usage','unsettled'))
+
+
+def render(records, *, day, live, budget, prior_bound, finished):
+    totals = {}
+    for record in records:
+        for lane in record['spend'].values():
+            for kind,value in lane.items():
+                totals[kind] = totals.get(kind,0)+value
+    lines = [f'# Research volume verification · {day}', '',
+        f'{"Completed" if finished else "In progress"} · {len(records)}/{len(CASES)} project runs.',
+        '', 'All runs used the backend research entry point and real public records in an isolated copy of the corpus. '
+        + ('New collection and evaluation were enabled for the configured providers.' if live else 'The run used cached evidence with paid execution disabled.'),
+        '', f'Total incremental spend · {currency(totals.get("apify_receipt",0))} Apify receipts, '
+        f'{currency(totals.get("gemini_usage",0))} Gemini token usage at standard rates, '
+        f'{currency(totals.get("unsettled",0))} outstanding reservations. Maximum authorized for this run was {currency(budget)}.',
+        '', (f'An earlier partial audit used up to {currency(prior_bound)}, including outstanding reservations. '
+             f'The combined conservative authorization is {currency(budget+prior_bound)}.' if prior_bound else ''),
+        '', f'Each live project had a {currency(budget//len(CASES))} allowance and one initial review batch reserved before search. '
+        'One initial search per network was allowed, followed by the normal bounded expansion. '
+        'TikTok’s $0.50 start could not fit in the per-project allowance alongside evaluation capacity. '
+        'The audit measured one refresh per brief under these acquisition limits. Scheduled market collection needs a longer observation window.'
+        if live else '',
+        '', 'Missing verdicts cover originals submitted for review, grouped by acquisition lane or initial routing. '
+        'The X rate covers searches with a completed result or a confirmed upstream-warning empty response. '
+        'Canaries and calls that never returned an observable result are reported separately. '
+        'Lane spend shows Apify receipts / Gemini metered usage / outstanding reservations. Shared planning and evaluation appear below each table. '
+        '[Apify run receipts](https://docs.apify.com/api/v2/actor-run-get) · '
+        '[Gemini billing and failed requests](https://ai.google.dev/gemini-api/docs/billing#am-i-charged-for-failed-requests).',
+        '']
+    successes={lane:[] for lane in LANES}
+    misses={lane:[] for lane in LANES}
+    for record in records:
+        name,report = record['name'],record['report']
+        retrieval = report.get('retrieval',{})
+        collections = retrieval.get('native_collections',[])
+        lines.extend([f'## {name}', '', '| Lane | Exact | Adjacent | Category | Total | Missing verdicts | X empty searches | Spend (USD) |',
+            '|---|---:|---:|---:|---:|---|---|---|'])
+        for lane,label in LANES.items():
+            tiers=report.get('tier_counts',{}).get(lane,{})
+            counts=[tiers.get(tier,0) for tier in TIERS]
+            total=sum(counts)
+            (successes if total>=FLOOR else misses)[lane].append(name)
+            missing=report.get('missing_verdicts',{}).get('lanes',{}).get(lane,{})
+            lines.append(f'| {label} | {counts[0]} | {counts[1]} | {counts[2]} | {total} | '
+                f'{rate(missing.get("pending",0),missing.get("attempted",0))} | {x_rate(collections,lane)} | '
+                f'{cost_cell(record["spend"].get(lane,{}))} |')
+        shared=record['spend'].get('shared',{})
+        missing=report.get('missing_verdicts',{})
+        lines.extend(['',f'Shared spend · {cost_cell(shared)}. All reviewed originals missing a verdict · '
+            f'{rate(missing.get("pending",0),missing.get("attempted",0))}.'])
+        probe=retrieval.get('x_canary') or {}
+        if probe:
+            lines.append(f'X canary · {probe["adapter"]} {probe["status"]}'
+                         + (f' ({probe["reason"]}).' if probe.get('reason') else '.'))
+        if record['error']:
+            lines.append(f'Run outcome · {record["error"]}')
+        lines.append('')
+        from collections import Counter
+        rejected=Counter(row['reason'] for row in report.get('rejected',[]))
+        for lane,label in LANES.items():
+            if name not in misses[lane]:
+                continue
+            attempts=[row for row in collections if row.get('lane')==lane]
+            returned=sum(row['returned'] for row in attempts if row['status']=='completed')
+            failures=Counter(row.get('error_type') or row['status'] for row in attempts if row['status']!='completed')
+            pending=missing.get('lanes',{}).get(lane,{}).get('pending',0)
+            detail=f'{returned} reported source rows from completed lane acquisitions'
+            if pending:detail+=f', {pending} pending reviews'
+            if failures:detail+=', unsuccessful acquisition '+', '.join(f'{kind} ({count})' for kind,count in failures.items())
+            if not attempts and record['error']:detail+=', run did not deliver lane acquisition diagnostics'
+            lines.append(f'- {label} below 15 · {detail}. The published selection is limited to posts that passed the current checks.')
+        if rejected:
+            lines.append('')
+            lines.append('Most frequent rejections across the run · '+', '.join(f'{text.rstrip(".")} ({count})' for text,count in rejected.most_common(3))+'.')
+        issues=list(dict.fromkeys(report.get('research_issues',[])))
+        if issues:lines.extend(['','Reported issues · '+' '.join(issues[:6])])
+        lines.append('')
+    lines.extend(['## Coverage across projects',''])
+    for lane,label in LANES.items():
+        lines.append(f'- **{label}** · {len(successes[lane])}/{len(records)} hit 15. '
+            f'Hit · {", ".join(successes[lane]) or "none"}. Missed · {", ".join(misses[lane]) or "none"}.')
+    if finished:
+        lines.append('')
+        if misses['competitors'] or misses['conversations']:
+            lines.append('The 15-item floor failed on at least one project in this sample.')
+        else:
+            lines.append('Both target lanes reached 15 on all ten runs. The sample covers one run per brief.')
+    return '\n'.join(lines)+'\n'
+
+
+def main():
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--live',action='store_true',help='Allow bounded provider spend.')
+    parser.add_argument('--budget',type=Decimal,default=Decimal('5'),help='Total USD budget, up to 5.')
+    parser.add_argument('--prior-bound',type=Decimal,default=Decimal('0'),help='Maximum earlier spend to count against the same $5 limit.')
+    parser.add_argument('--output',type=Path)
+    args=parser.parse_args()
+    if (not args.budget.is_finite() or not args.prior_bound.is_finite()
+            or args.prior_bound<0 or args.budget<=0 or args.budget+args.prior_bound>5):
+        parser.error('--budget must be positive and the combined budget and prior bound must be at most $5.')
+    budget=int(args.budget*1_000_000) if args.live else 0
+    prior_bound=int(args.prior_bound*1_000_000)
+    load_private_config()
+    if args.live and not all(os.environ.get(key) for key in ('APIFY_TOKEN','GEMINI_API_KEY')):
+        parser.error('Live mode requires the existing Apify and Gemini credentials.')
+    day=datetime.now(NAIROBI).date().isoformat()
+    output=args.output or ROOT/'docs'/f'volume-verification-{day}.md'
+    original=Path(os.environ.get('OUTLOUD_PROVIDER_CACHE',ROOT/'research/.data/provider-media.sqlite3'))
+    with TemporaryDirectory(prefix='outloud-volume-') as folder:
+        scratch=Path(folder)
+        provider_cache=scratch/'provider-cache.sqlite3'
+        capture_corpus(original,provider_cache)
+        per_project=budget//len(CASES)
+        os.environ.update(
+            OUTLOUD_PROVIDER_CACHE=str(provider_cache), OUTLOUD_BUDGET_DB=str(scratch/'provider-budget.sqlite3'),
+            OUTLOUD_MONTHLY_BUDGET_MICROUSD=str(budget), OUTLOUD_MARKET_BUDGET_MICROUSD=str(per_project),
+            OUTLOUD_AUDIT_PROJECT_MICROUSD=str(per_project), OUTLOUD_PAID_RESEARCH='1' if args.live else '0',
+            OUTLOUD_RESEARCH_CACHE_ONLY='0' if args.live else '1', OUTLOUD_RETRIEVAL_MODE='native',
+            OUTLOUD_MEDIA_START_ALLOWED='1' if args.live else '0', OUTLOUD_MEDIA_SEARCH_ALLOWED='1' if args.live else '0',
+            OUTLOUD_CONVERSATION_START_ALLOWED='1' if args.live else '0', OUTLOUD_TIKTOK_EVALUATION_APPROVED='1' if args.live else '0',
+            OUTLOUD_SOURCE_DISCOVERY='1' if args.live else '0', OUTLOUD_NATIVE_CONVERSATION_QUERY_LIMIT='1',
+            OUTLOUD_INITIAL_EVALUATION_BATCHES='1', OUTLOUD_GEMINI_REQUESTS_PER_MINUTE='12',
+        )
+        for key in ('OUTLOUD_RESERVATION_START_ROWID','OUTLOUD_GROSS_RESERVATION_MICROUSD'):
+            os.environ.pop(key,None)
+        # Initialize SQLite schemas before workers open independent connections.
+        from provider_budget import setup
+        with sqlite3.connect(scratch/'provider-budget.sqlite3') as db:
+            setup(db)
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            futures={executor.submit(measure,case):case[0] for case in CASES}
+            records={}
+            for future in as_completed(futures):
+                record=future.result()
+                records[record['name']]=record
+                ordered=[records[case[0]] for case in CASES if case[0] in records]
+                output.write_text(render(ordered,day=day,live=args.live,budget=budget,prior_bound=prior_bound,finished=len(ordered)==len(CASES)))
+                print(f'{len(ordered)}/{len(CASES)} {futures[future]}',flush=True)
+
+
+if __name__=='__main__':
+    main()

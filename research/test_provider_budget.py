@@ -58,7 +58,8 @@ def test_actor_rejection_releases_only_a_confirmed_unstarted_call(status, remain
 def test_gemini_settles_from_tokens_even_if_the_result_cannot_be_used(monkeypatch, model, method, tokens, net):
     monkeypatch.setenv('OUTLOUD_PAID_RESEARCH', '1')
     response = httpx.Response(200, json={'usageMetadata': tokens})
-    metered_gemini(lambda *a, **kw: response, model, method, 'gemini', 'test', {}, 1)
+    metered_gemini(lambda *a, **kw: response, model, method, 'gemini', 'test',
+                   {'generationConfig':{'maxOutputTokens':32}}, 1)
     with sqlite3.connect(budget.budget_path()) as db:
         assert budget.month_used(db) == net
         assert db.execute("SELECT settlement_kind FROM provider_spend WHERE id LIKE 'settled:%'").fetchone() == ('gemini_usage',)
@@ -75,3 +76,38 @@ def test_review_capacity_is_held_before_collection_and_unused_room_is_released(m
         with pytest.raises(budget.BudgetExceeded):
             budget.reserve(path, 'apify', 1)
     budget.reserve(path, 'apify', 25)
+
+
+def test_audit_project_cap_counts_reservations_across_market_and_lane_changes(monkeypatch):
+    monkeypatch.setenv('OUTLOUD_AUDIT_PROJECT_MICROUSD','100')
+    path=budget.budget_path()
+    with budget.spend_scope(audit_project='first'):
+        with budget.market_budget('initial'):
+            start=budget.reserve(path,'gemini-plan',60)
+        with budget.market_budget('planned'), budget.spend_scope(lane='conversations'):
+            with pytest.raises(budget.RefreshBudgetExceeded):
+                budget.reserve(path,'apify',41)
+            budget.release(start)
+            budget.reserve(path,'apify',100)
+    with budget.spend_scope(audit_project='second'):
+        budget.reserve(path,'apify',100)
+    with sqlite3.connect(path) as db:
+        assert db.execute("""SELECT SUM(reserved) FROM provider_spend
+            WHERE audit_project='first' AND lane='conversations'""").fetchone()[0]==100
+
+
+def test_gemini_releases_completed_http_failures_but_not_client_read_timeouts(monkeypatch):
+    monkeypatch.setenv('OUTLOUD_PAID_RESEARCH','1')
+    model='gemini-3.5-flash-lite'
+    body={'generationConfig':{'maxOutputTokens':32}}
+    metered_gemini(lambda *a, **kw: httpx.Response(503),model,'generateContent','gemini','test',body,1)
+    with sqlite3.connect(budget.budget_path()) as db:
+        assert budget.month_used(db)==0
+
+    def timeout(*args,**kwargs):
+        raise httpx.ReadTimeout('No terminal response')
+
+    with pytest.raises(httpx.ReadTimeout):
+        metered_gemini(timeout,model,'generateContent','gemini','test',body,1)
+    with sqlite3.connect(budget.budget_path()) as db:
+        assert budget.month_used(db)>0

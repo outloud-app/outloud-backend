@@ -3,7 +3,7 @@ Public-index acquisition is an opt-in diagnostic, never a silent fallback.
 """
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone, timedelta
-from provider_budget import project_budget, submit
+from provider_budget import project_budget, spend_scope, submit
 import hashlib
 import json
 import logging
@@ -350,10 +350,15 @@ def research_live(project,search=call_search,prior_candidates=(),on_progress=Non
 
 
 def record_missing_verdicts(report, reviewed):
-    attempted = len(reviewed)
-    missing = sum(not checked for checked in reviewed.values())
-    report['missing_verdicts'] = {'attempted':attempted,'pending':missing,'rate':missing/attempted if attempted else None}
-    logging.getLogger(__name__).info('Research run: missing verdicts %d/%d',missing,attempted)
+    def rate(values):
+        attempted=len(values)
+        missing=sum(not checked for checked,_ in values)
+        return {'attempted':attempted,'pending':missing,'rate':missing/attempted if attempted else None}
+    report['missing_verdicts']={**rate(list(reviewed.values())), 'lanes':{
+        lane:rate([(checked,routed) for checked,routed in reviewed.values() if routed==lane])
+        for lane in LANE_LIMITS}}
+    totals=report['missing_verdicts']
+    logging.getLogger(__name__).info('Research run: missing verdicts %d/%d',totals['pending'],totals['attempted'])
 
 
 def _research_live(project,search,prior_candidates,on_progress,before_search,scope):
@@ -445,9 +450,11 @@ def _research_live(project,search,prior_candidates,on_progress,before_search,sco
             if acquisition=='native':stored=[row for row in stored if is_native_source(row)]
     if provider['enabled'] and provider['evaluation'] and os.environ.get('OUTLOUD_PAID_RESEARCH')=='1':
         from provider_budget import hold_evaluation
-        # Hold room for four initial primary-model batches with their full output windows.
+        from research_providers import evaluation_models, gemini_reservation
         try:
-            scope.enter_context(hold_evaluation(840_000))
+            batches=max(1,min(4,int(os.environ.get('OUTLOUD_INITIAL_EVALUATION_BATCHES','4'))))
+            unit=gemini_reservation(evaluation_models()[0],160_000,4096)
+            scope.enter_context(hold_evaluation(unit*batches))
         except BudgetExceeded as error:
             failure = evaluation_failure(error,0)
             if not reusable:
@@ -516,7 +523,8 @@ def _research_live(project,search,prior_candidates,on_progress,before_search,sco
 
     with ThreadPoolExecutor(max_workers=4) as pool:
         def native_media(task):
-            rows=discover_native_media(task['phrases'],20,90,task['platform'],task['platform']=='Instagram')
+            with spend_scope(lane=task['lane']):
+                rows=discover_native_media(task['phrases'],20,90,task['platform'],task['platform']=='Instagram')
             # Retrieval intent is provenance, not a substitute for evaluation.
             return [{**row,'retrieved_for':task['lane']} for row in rows]
         # Native video search has a distinct authorization gate. Without it,
@@ -571,7 +579,8 @@ def _research_live(project,search,prior_candidates,on_progress,before_search,sco
                 except Exception:native_issues.append(platform+' conversation planning is temporarily unavailable.')
         elif acquisition=='native':native_issues.append('Native Reddit/X acquisition is disabled; web search was not substituted.')
         def queue_discussion(platform,query):
-            native[submit(pool,native_discussions,query,candidate_limit(platform),90,platform)]=(platform,'conversations',query)
+            with spend_scope(lane='conversations'):
+                native[submit(pool,native_discussions,query,candidate_limit(platform),90,platform)]=(platform,'conversations',query)
         for platform,queries in discussions:
             if queries:queue_discussion(platform,queries[0])
         for task in media_tasks[2:]:
@@ -596,7 +605,7 @@ def _research_live(project,search,prior_candidates,on_progress,before_search,sco
                 collection_counts.append({'platform':platform,'lane':lane,'returned':len(rows),'status':'completed',**detail})
             except Exception as exc:
                 collection_counts.append({'platform':platform,'lane':lane,'returned':0,'status':'unavailable',
-                                          'http_status':getattr(getattr(exc,'response',None),'status_code',None),**detail})
+                                          'http_status':getattr(getattr(exc,'response',None),'status_code',None),'error_type':type(exc).__name__,**detail})
                 from native_conversations import ConversationUnavailable
                 native_issues.append(str(exc) if isinstance(exc,ConversationUnavailable) else 'Native source collection has not completed; only checked sources are shown.')
             else:
@@ -614,7 +623,8 @@ def _research_live(project,search,prior_candidates,on_progress,before_search,sco
     competitor_report={}
     if acquisition=='native' and callable(getattr(project,'model_dump',None)):
         from competitor_accounts import collect_for_project
-        official_sources,competitor_report=collect_for_project(project, located=locations['publishers']) if locations.get('publishers') else collect_for_project(project)
+        with spend_scope(lane='competitors'):
+            official_sources,competitor_report=collect_for_project(project, located=locations['publishers']) if locations.get('publishers') else collect_for_project(project)
         official_sources=merge_candidates(official_sources)
         sources.extend(official_sources)
     evaluation_error=None
@@ -722,17 +732,20 @@ def _research_live(project,search,prior_candidates,on_progress,before_search,sco
     selected,quality=select_results(project,reusable+early_checked+sources+conversation_checked,require_evaluation=config['enabled'] and config['evaluation'],native_only=acquisition=='native')
     if acquisition=='native':
         from conversation_fill import fill
-        selected,quality,filled,fill_issues=fill(project,selected,quality,on_progress,brief=brief,observed=conversation_candidates,evaluation_failures=evaluation_failures,
-                                              attempted={(platform,q) for platform,queries in discussions for q in queries},
-                                              skip_x=bool(x_canary and x_canary['status']=='failed'))
+        with spend_scope(lane='conversations'):
+            selected,quality,filled,fill_issues=fill(project,selected,quality,on_progress,brief=brief,observed=conversation_candidates,evaluation_failures=evaluation_failures,
+                                                  attempted={(platform,q) for platform,queries in discussions for q in queries},
+                                                  skip_x=bool(x_canary and x_canary['status']=='failed'))
         collection_counts.extend(filled)
         native_issues.extend(fill_issues)
         from native_collection import fill_for_you
         used={(task['platform'],query.casefold()) for task in media_tasks for query in task['phrases']}
-        selected,quality,extra_media=fill_for_you(project,brief,selected,quality,used,on_progress=on_progress)
+        with spend_scope(lane='discover'):
+            selected,quality,extra_media=fill_for_you(project,brief,selected,quality,used,on_progress=on_progress)
         collection_counts.extend(extra_media)
         from competitor_fill import fill as fill_competitors
-        selected,quality,publisher_collections=fill_competitors(project,selected,quality,checked_sources=sources+conversation_checked,brief=brief,evaluation_failures=evaluation_failures)
+        with spend_scope(lane='competitors'):
+            selected,quality,publisher_collections=fill_competitors(project,selected,quality,checked_sources=sources+conversation_checked,brief=brief,evaluation_failures=evaluation_failures)
         collection_counts.extend(publisher_collections)
     from native_conversations import query_yield
     checked_queries=cached_evaluations(project,conversation_candidates) if config['enabled'] and config['evaluation'] else []

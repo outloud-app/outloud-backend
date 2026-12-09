@@ -21,6 +21,8 @@ class RefreshBudgetExceeded(BudgetExceeded):
 
 _market = ContextVar('provider_market', default='unassigned')
 _evaluation_hold = ContextVar('evaluation_budget_hold', default=None)
+_lane = ContextVar('provider_lane', default='shared')
+_audit = ContextVar('provider_audit_project', default=None)
 APIFY_TERMINAL = {'SUCCEEDED', 'FAILED', 'ABORTED', 'TIMED-OUT'}
 
 
@@ -31,6 +33,17 @@ def market_budget(key):
         yield
     finally:
         _market.reset(token)
+
+
+@contextmanager
+def spend_scope(*, lane=None, audit_project=None):
+    lane_token = _lane.set(lane or _lane.get())
+    audit_token = _audit.set(audit_project or _audit.get())
+    try:
+        yield
+    finally:
+        _audit.reset(audit_token)
+        _lane.reset(lane_token)
 
 
 def project_market(project):
@@ -75,14 +88,20 @@ def month_start():
 def setup(db):
     db.execute("""CREATE TABLE IF NOT EXISTS provider_spend(
         id TEXT PRIMARY KEY, provider TEXT, reserved INTEGER, created TEXT DEFAULT CURRENT_TIMESTAMP,
-        market TEXT NOT NULL DEFAULT 'unassigned', settlement_kind TEXT)""")
+        market TEXT NOT NULL DEFAULT 'unassigned', settlement_kind TEXT, lane TEXT NOT NULL DEFAULT 'shared', audit_project TEXT)""")
     columns = {row[1] for row in db.execute('PRAGMA table_info(provider_spend)')}
     if 'market' not in columns:
         db.execute("ALTER TABLE provider_spend ADD COLUMN market TEXT NOT NULL DEFAULT 'unassigned'")
+    if 'lane' not in columns:
+        db.execute("ALTER TABLE provider_spend ADD COLUMN lane TEXT NOT NULL DEFAULT 'shared'")
+    if 'audit_project' not in columns:
+        db.execute('ALTER TABLE provider_spend ADD COLUMN audit_project TEXT')
     if 'settlement_kind' not in columns:
         db.execute('ALTER TABLE provider_spend ADD COLUMN settlement_kind TEXT')
     db.execute("""CREATE TABLE IF NOT EXISTS evaluation_budget_holds(
-        id TEXT PRIMARY KEY, market TEXT NOT NULL, remaining INTEGER NOT NULL, expires REAL NOT NULL)""")
+        id TEXT PRIMARY KEY, market TEXT NOT NULL, remaining INTEGER NOT NULL, expires REAL NOT NULL, audit_project TEXT)""")
+    if 'audit_project' not in {row[1] for row in db.execute('PRAGMA table_info(evaluation_budget_holds)')}:
+        db.execute('ALTER TABLE evaluation_budget_holds ADD COLUMN audit_project TEXT')
     db.execute("""CREATE TABLE IF NOT EXISTS apify_budget_runs(
         run_id TEXT PRIMARY KEY, reservation TEXT UNIQUE NOT NULL, owner TEXT NOT NULL, actual INTEGER)""")
 
@@ -106,6 +125,15 @@ def check_capacity(db, amount, market, monthly):
         raise BudgetExceeded('The monthly research budget is reserved or spent.')
     if market != 'unassigned' and month_used(db, market) + market_held + amount > market_limit():
         raise BudgetExceeded('This market reached its monthly research budget.')
+    audit_project = _audit.get()
+    ceiling = os.environ.get('OUTLOUD_AUDIT_PROJECT_MICROUSD')
+    if audit_project and ceiling is not None:
+        spent = db.execute('SELECT COALESCE(SUM(reserved),0) FROM provider_spend WHERE audit_project=?',
+                           (audit_project,)).fetchone()[0]
+        earmarked = db.execute('SELECT COALESCE(SUM(remaining),0) FROM evaluation_budget_holds WHERE audit_project=?',
+                                (audit_project,)).fetchone()[0]
+        if spent + earmarked + amount > int(ceiling):
+            raise RefreshBudgetExceeded('This audit project reached its spend limit.')
     # A bounded audit can impose another cap on provider calls across markets.
     window = os.environ.get('OUTLOUD_RESERVATION_START_ROWID')
     maximum = os.environ.get('OUTLOUD_GROSS_RESERVATION_MICROUSD')
@@ -128,8 +156,8 @@ def hold_evaluation(amount):
         db.execute('BEGIN IMMEDIATE')
         setup(db)
         check_capacity(db, amount, _market.get(), monthly_limit())
-        db.execute('INSERT INTO evaluation_budget_holds VALUES(?,?,?,?)',
-                   (identifier, _market.get(), amount, time.time()+1800))
+        db.execute('INSERT INTO evaluation_budget_holds(id,market,remaining,expires,audit_project) VALUES(?,?,?,?,?)',
+                   (identifier, _market.get(), amount, time.time()+1800, _audit.get()))
     token = _evaluation_hold.set(identifier)
     try:
         yield
@@ -157,8 +185,8 @@ def reserve(path, provider, maximum_microusd, ceiling_microusd=None):
                            (consumed, _evaluation_hold.get()))
         check_capacity(db, maximum_microusd, market, monthly)
         identifier = uuid.uuid4().hex
-        db.execute('INSERT INTO provider_spend(id,provider,reserved,market) VALUES(?,?,?,?)',
-                   (identifier, provider, maximum_microusd, market))
+        db.execute('INSERT INTO provider_spend(id,provider,reserved,market,lane,audit_project) VALUES(?,?,?,?,?,?)',
+                   (identifier, provider, maximum_microusd, market, _lane.get(), _audit.get()))
         return identifier
 
 
@@ -174,8 +202,8 @@ def bind_run(reservation, run_id, owner):
 def record_settlement(db, reservation, actual, kind):
     # Keep the original reservation for gross audit caps. A receipt larger
     # than the reserve is still a debit and can block future authorizations.
-    db.execute("""INSERT OR IGNORE INTO provider_spend(id,provider,reserved,created,market,settlement_kind)
-        SELECT 'settled:'||id,provider||'-settlement',?-reserved,created,market,?
+    db.execute("""INSERT OR IGNORE INTO provider_spend(id,provider,reserved,created,market,settlement_kind,lane,audit_project)
+        SELECT 'settled:'||id,provider||'-settlement',?-reserved,created,market,?,lane,audit_project
         FROM provider_spend WHERE id=?""", (actual, kind, reservation))
 
 
@@ -232,7 +260,16 @@ def settle_gemini(reservation, model, data):
     # free tier, negotiated rates and credits; keep the provenance in the ledger.
     rates = gemini_rates(model)
     usage = data.get('usageMetadata') if isinstance(data, dict) else None
-    if not reservation or not rates or not isinstance(usage, dict) or 'promptTokenCount' not in usage:
+    if not reservation or not rates or not isinstance(data,dict):
+        return
+    feedback = data.get('promptFeedback') or {}
+    candidates = data.get('candidates') or []
+    finish = candidates[0].get('finishReason') if candidates and isinstance(candidates[0],dict) else None
+    if (not candidates and isinstance(feedback,dict) and feedback.get('blockReason')
+            or finish and finish not in ('STOP','MAX_TOKENS','CONTINUATION','SAFETY')):
+        release(reservation)
+        return
+    if not isinstance(usage,dict) or 'promptTokenCount' not in usage:
         return
     prompt, cached, output, thoughts, tools = (
         usage.get(key, 0) for key in ('promptTokenCount', 'cachedContentTokenCount',
@@ -242,5 +279,6 @@ def settle_gemini(reservation, model, data):
         return
     if 'totalTokenCount' in usage and usage['totalTokenCount'] != prompt + output + thoughts + tools:
         return
+    if finish=='SAFETY':output=thoughts=0
     actual = (prompt - cached + tools) * rates[0] + cached * rates[1] + (output + thoughts) * rates[2]
     settle_reservation(reservation, int(actual.to_integral_value(rounding=ROUND_CEILING)), 'gemini_usage')
