@@ -228,3 +228,15 @@ def test_failed_foreground_original_retries_through_worker(monkeypatch):
     assert worker.status()['states'] == {'pending':1}
     assert worker.run_once()['completed'] == 1
     assert len(attempts) == 2
+
+
+def test_throttled_job_stays_pending_until_provider_retry_time(monkeypatch):
+    enabled(monkeypatch)
+    brief=product()
+    worker.enqueue(brief,[source()],now=100, retry_at=150)
+    assert worker.claim(4,149)==[]
+    def throttled(*args):
+        raise providers.GeminiLimited(210)
+    assert worker.run_once(evaluator=throttled,now=150)['failed']==1
+    assert worker.claim(4,209)==[]
+    assert len(worker.claim(4,210))==1

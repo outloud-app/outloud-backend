@@ -1,5 +1,6 @@
 """Opt-in provider adapters. No requests without explicit configuration and a spend reservation."""
 import json
+import hashlib
 import logging
 import math
 import os
@@ -7,10 +8,13 @@ import re
 import sqlite3
 import time
 import threading
+from collections import deque
 from contextlib import contextmanager
 from contextvars import ContextVar
 from urllib.parse import urlsplit
-from datetime import datetime,timezone
+from datetime import datetime,timezone,timedelta
+from email.utils import parsedate_to_datetime
+from zoneinfo import ZoneInfo
 from pathlib import Path
 import httpx
 from provider_budget import (reserve, budget_path, release, settle_gemini, submit,
@@ -18,23 +22,116 @@ from provider_budget import (reserve, budget_path, release, settle_gemini, submi
 
 class ProviderNotConfigured(Exception):pass
 
-_GEMINI_PACING_LOCK=threading.Lock()
-_GEMINI_NEXT_REQUEST=0.0
+_GEMINI_PACING_LOCK = threading.Lock()
+_GEMINI_WINDOWS = {}
+_GEMINI_RUN = ContextVar('gemini_run', default=None)
+
+
+class GeminiLimited(RuntimeError):
+    def __init__(self, retry_at):
+        self.retry_at = retry_at
+        super().__init__('Gemini is rate limited.')
+
+
+@contextmanager
+def gemini_run_metrics():
+    observed = {}
+    token = _GEMINI_RUN.set(observed)
+    try:
+        yield observed
+    finally:
+        _GEMINI_RUN.reset(token)
+
 
 def gemini_post(*args,**kwargs):
-    """Optional shared pacing for the account's known requests/minute quota.
-
-    No retry is hidden here. A failed request remains a reported failure.
-    """
-    global _GEMINI_NEXT_REQUEST
-    rpm=int(os.environ.get('OUTLOUD_GEMINI_REQUESTS_PER_MINUTE','0'))
-    if rpm>0:
-        with _GEMINI_PACING_LOCK:
-            now=time.monotonic()
-            slot=max(now,_GEMINI_NEXT_REQUEST)
-            _GEMINI_NEXT_REQUEST=slot+60/rpm
-        if slot>now:time.sleep(slot-now)
     return httpx.post(*args,**kwargs)
+
+
+def gemini_limits():
+    return (int(os.getenv('OUTLOUD_GEMINI_REQUESTS_PER_MINUTE','12')),
+            int(os.getenv('OUTLOUD_GEMINI_TOKENS_PER_MINUTE','200000')))
+
+
+def gemini_window(model,key,input_tokens):
+    configured_rpm,configured_tpm=gemini_limits()
+    identity=(hashlib.sha256(key.encode()).digest(),model)
+    with _GEMINI_PACING_LOCK:
+        window=_GEMINI_WINDOWS.setdefault(identity, {'calls':deque(),'retry_at':0})
+    while True:
+        with _GEMINI_PACING_LOCK:
+            if window['retry_at']>time.time():
+                raise GeminiLimited(window['retry_at'])
+            rpm=min((value for value in (configured_rpm,window.get('rpm',0)) if value>0),default=0)
+            tpm=min((value for value in (configured_tpm,window.get('tpm',0)) if value>0),default=0)
+            if tpm>0 and input_tokens>tpm:
+                raise ProviderNotConfigured('The Gemini input exceeds the effective tokens-per-minute limit.')
+            now=time.monotonic()
+            calls=window['calls']
+            while calls and calls[0][0]+60<=now:
+                calls.popleft()
+            wait=max(0,calls[-1][0]+60/rpm-now) if rpm>0 and calls else 0
+            if tpm>0:
+                excess=sum(count for _,count in calls)+input_tokens-tpm
+                for stamp,count in calls:
+                    if excess<=0:break
+                    wait=max(wait,stamp+60-now)
+                    excess-=count
+            if wait<=0:
+                calls.append((now,input_tokens))
+                return window
+        time.sleep(min(wait,1))
+
+
+def gemini_response(window,model,response):
+    observed=_GEMINI_RUN.get()
+    quota={}
+    for resource in ('requests','tokens'):
+        value=response.headers.get('x-ratelimit-limit-'+resource,'')
+        if value.isdecimal():quota[resource]=int(value)
+    retry=0.0
+    if response.status_code==429:
+        now=time.time()
+        retry=now+60
+        header=response.headers.get('Retry-After')
+        if header:
+            try:
+                retry=now+float(header)
+            except ValueError:
+                try:retry=parsedate_to_datetime(header).timestamp()
+                except (ValueError,TypeError,OverflowError):pass
+        try:
+            details=response.json().get('error',{}).get('details',[])
+        except (ValueError,AttributeError):
+            details=[]
+        for detail in details:
+            if not isinstance(detail,dict):continue
+            if detail.get('@type','').endswith('RetryInfo'):
+                try:retry=max(retry,now+float(detail['retryDelay'].removesuffix('s')))
+                except (KeyError,ValueError,TypeError):pass
+            for violation in detail.get('violations',[]):
+                if not isinstance(violation,dict):continue
+                ident=re.sub(r'[^a-zA-Z0-9_-]','',str(violation.get('quotaId','')))[:100]
+                value=str(violation.get('quotaValue',''))
+                if ident:quota[ident]=int(value) if value.isdecimal() else None
+                if 'perday' in ident.casefold():
+                    pacific=datetime.now(ZoneInfo('America/Los_Angeles'))
+                    reset=(pacific+timedelta(days=1)).replace(hour=0,minute=0,second=0,microsecond=0)
+                    retry=max(retry,reset.timestamp())
+    with _GEMINI_PACING_LOCK:
+        if retry:window['retry_at']=max(retry,window['retry_at'])
+        for key,value in quota.items():
+            identifier=key.casefold()
+            if value and (identifier in ('requests','tokens') or 'perminute' in identifier):
+                if 'token' in identifier:window['tpm']=value
+                if 'request' in identifier:window['rpm']=value
+        if observed is not None:
+            row=observed.setdefault(model,{'requests':0,'429s':0,'observed_limits':{},'retry_after_seconds':0})
+            row['requests']+=1
+            row['429s']+=int(response.status_code==429)
+            row['observed_limits'].update(quota)
+            if retry:row['retry_after_seconds']=max(row['retry_after_seconds'],math.ceil(max(0,retry-time.time())))
+    return retry
+
 
 class EvaluationResults(dict):
     """Accepted decisions plus explicit unavailable batches, without source fallbacks."""
@@ -52,7 +149,7 @@ class EvaluationUnavailable(RuntimeError):
 
 def evaluation_failure(error, count):
     # Provider error text can include request URLs, credentials or model output.
-    status = error.response.status_code if isinstance(error, httpx.HTTPStatusError) else None
+    status = 429 if isinstance(error,GeminiLimited) else error.response.status_code if isinstance(error,httpx.HTTPStatusError) else None
     if isinstance(error, RefreshBudgetExceeded):
         message = 'This refresh reached its reservation limit. Independently checked sources are available.'
     elif isinstance(error, BudgetExceeded):
@@ -67,7 +164,9 @@ def evaluation_failure(error, count):
         message = 'The evaluation service is unavailable. Try again shortly.'
     kind = type(error).__name__
     logging.getLogger(__name__).warning('Evaluation failed (%s, HTTP %s): %s', kind, status, message)
-    return {'type': kind, 'status': status, 'message': message, 'sources': count}
+    failure={'type':kind,'status':status,'message':message,'sources':count}
+    if isinstance(error,GeminiLimited):failure['retry_at']=error.retry_at
+    return failure
 
 
 def configuration():
@@ -94,8 +193,10 @@ def metered_gemini(post, model, method, provider, key, body, timeout):
     # For text generation, the configured output limit includes thinking.
     # The bytes of the text, schema and framing conservatively bound input.
     output_limit = body.get('generationConfig',{}).get('maxOutputTokens',65536) if method=='generateContent' else 0
-    maximum = gemini_reservation(model,len(json.dumps(body,ensure_ascii=False).encode()),output_limit)
-    reservation = authorize(provider,maximum)
+    input_bytes=len(json.dumps(body,ensure_ascii=False).encode())
+    maximum=gemini_reservation(model,input_bytes,output_limit)
+    window=gemini_window(model,key,input_bytes+1024)
+    reservation=authorize(provider,maximum)
     try:
         response = post('https://generativelanguage.googleapis.com/v1beta/models/'+model+':'+method,
                         headers={'x-goog-api-key':key}, json=body, timeout=timeout)
@@ -113,6 +214,8 @@ def metered_gemini(post, model, method, provider, key, body, timeout):
             pass  # An unreadable receipt has unknown cost.
         else:
             settle_gemini(reservation, model, data)
+    retry=gemini_response(window,model,response)
+    if retry:raise GeminiLimited(retry)
     return response
 
 
@@ -207,8 +310,13 @@ def gemini_generate(key,prompt,schema,token_limit,timeout,provider):
           'generationConfig':{'responseMimeType':'application/json','responseJsonSchema':schema,
                               'temperature':0,'maxOutputTokens':token_limit}}
     models=evaluation_models()
+    limited=[]
     for model in models:
-        response=metered_gemini(gemini_post,model,'generateContent',provider,key,body,timeout)
+        try:
+            response=metered_gemini(gemini_post,model,'generateContent',provider,key,body,timeout)
+        except GeminiLimited as error:
+            limited.append(error.retry_at)
+            continue
         if response.status_code in (502,503,504) and model!=models[-1]:
             continue
         response.raise_for_status()
@@ -217,6 +325,7 @@ def gemini_generate(key,prompt,schema,token_limit,timeout,provider):
         if not candidates:raise ValueError('The model returned no candidates.')
         content=candidates[0].get('content',{}).get('parts',[])
         return json.loads(''.join(part.get('text','') for part in content)),model
+    raise GeminiLimited(min(limited))
 
 
 def read_available_evaluation(db,project,source):
@@ -321,14 +430,20 @@ def evaluate(project,sources,on_progress=None,*,queue_missing=True):
         # paths in this same refresh can still reuse checked sources.
         def identity(source):
             return source.get('url') or source['id'], source.get('title'), source.get('summary')
-        sources = [source for source in sources if reviewed.get(identity(source),(True,None))[0]]
+        if queue_missing:
+            sources = [source for source in sources if reviewed.get(identity(source),(True,None))[0]]
         for source in sources:
             lane=source.get('retrieved_for') or source.get('intent') or route_source(source)
             reviewed.setdefault(identity(source), (False,lane))
     results = {}
+    failure_reasons=[]
     try:
         results = _evaluate(project,sources,on_progress)
+        failure_reasons=getattr(results,'failure_reasons',[])
         return results
+    except EvaluationUnavailable as error:
+        failure_reasons=error.failure_reasons
+        raise
     finally:
         if reviewed is not None:
             for source in sources:
@@ -338,8 +453,9 @@ def evaluate(project,sources,on_progress=None,*,queue_missing=True):
             pending = [source for source in sources if source['id'] not in results and source.get('url')]
             if pending:
                 from evaluation_worker import enqueue
+                retry_at=max((failure.get('retry_at',0) for failure in failure_reasons),default=0)
                 for index in range(0, len(pending), 100):
-                    enqueue(project,pending[index:index+100],limit=100)
+                    enqueue(project,pending[index:index+100],limit=100,retry_at=retry_at)
 
 
 def _evaluate(project,sources,on_progress=None):

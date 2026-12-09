@@ -13,3 +13,5 @@ def isolate_provider_state(monkeypatch,tmp_path):
     monkeypatch.setattr(native_access,'require',lambda:None)
     monkeypatch.setenv('OUTLOUD_PROVIDER_CACHE',str(tmp_path/'provider-media.sqlite3'))
     monkeypatch.setenv('OUTLOUD_BUDGET_DB',str(tmp_path/'provider-budget.sqlite3'))
+    monkeypatch.setenv('OUTLOUD_GEMINI_REQUESTS_PER_MINUTE','0')
+    monkeypatch.setenv('OUTLOUD_GEMINI_TOKENS_PER_MINUTE','0')

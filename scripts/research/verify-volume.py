@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Measure the native pipeline with real sources and an isolated provider budget."""
 import argparse
-from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 from decimal import Decimal
 import os
@@ -9,6 +8,7 @@ from pathlib import Path
 import shlex
 import sqlite3
 import sys
+import time
 from tempfile import TemporaryDirectory
 from zoneinfo import ZoneInfo
 
@@ -93,10 +93,11 @@ def measure(case):
     from app import Project
     from live_discovery import ResearchUnavailable, research_live
     from provider_budget import spend_scope, track_budget_denials
+    from research_providers import gemini_limits, gemini_run_metrics
     name,category,problem,description,keywords,competitors = case
     project = Project(name=name, category=category, problem=problem, description=description, keywords=keywords,
                       competitors=competitors, platform='Web', status='launched')
-    with spend_scope(audit_project=name), track_budget_denials() as denials:
+    with spend_scope(audit_project=name), track_budget_denials() as denials, gemini_run_metrics() as gemini:
         try:
             output = research_live(project)
             report = output['quality_report']
@@ -107,7 +108,7 @@ def measure(case):
         except Exception as failure:
             report = {}
             error = type(failure).__name__
-    return {'name':name, 'report':report, 'error':error, 'spend':spend(name), 'budget_denials':dict(denials)}
+    return {'name':name, 'report':report, 'error':error, 'spend':spend(name), 'budget_denials':dict(denials), 'gemini':gemini, 'gemini_limits':gemini_limits()}
 
 
 def currency(amount):
@@ -180,6 +181,15 @@ def render(records, *, day, live, budget, prior_bound, finished):
         if probe:
             lines.append(f'X canary · {probe["adapter"]} {probe["status"]}'
                          + (f' ({probe["reason"]}).' if probe.get('reason') else '.'))
+        rpm,tpm=record['gemini_limits']
+        lines.append(f'Gemini client limits per model · {rpm} requests/min, {tpm:,} estimated input tokens/min.')
+        for model,observed in sorted(record['gemini'].items()):
+            limits=', '.join(f'{key}={value if value is not None else "undisclosed"}' for key,value in
+                             sorted(observed['observed_limits'].items())) or 'undisclosed'
+            lines.append(f'- {model} · {observed["requests"]} responses, {observed["429s"]} HTTP 429s, '
+                         f'provider limits {limits}, maximum retry delay {observed["retry_after_seconds"]}s.')
+        if not record['gemini']:
+            lines.append('Gemini returned no responses.')
         if record.get('budget_denials'):
             lines.append('Budget denials by lane · '+', '.join(
                 f'{LANES.get(lane,"Shared planning or review")} ({count})'
@@ -226,11 +236,15 @@ def main():
     parser.add_argument('--budget',type=Decimal,default=MAX_BUDGET,help='Total USD budget, up to 15.')
     parser.add_argument('--confirm-spend',action='store_true',help='Required for paid live runs.')
     parser.add_argument('--prior-bound',type=Decimal,default=Decimal('0'),help='Maximum earlier spend to count against the same $15 limit.')
+    parser.add_argument('--pause-between-projects',type=int,default=10,help='Seconds between project starts.')
+    parser.add_argument('--retry-window',type=int,default=90,help='Seconds to drain the current project’s evaluation queue.')
     parser.add_argument('--output',type=Path)
     args=parser.parse_args()
     if (not args.budget.is_finite() or not args.prior_bound.is_finite()
             or args.prior_bound<0 or args.budget<=0 or args.budget+args.prior_bound>MAX_BUDGET):
         parser.error('--budget must be positive and the combined budget and prior bound must be at most $15.')
+    if not 0<=args.pause_between_projects<=3600 or not 0<=args.retry_window<=3600:
+        parser.error('Pauses and retry windows must be between 0 and 3600 seconds.')
     if args.live and not args.confirm_spend:
         parser.error('--live requires --confirm-spend.')
     budget=int(args.budget*1_000_000) if args.live else 0
@@ -254,7 +268,9 @@ def main():
             OUTLOUD_MEDIA_START_ALLOWED='1' if args.live else '0', OUTLOUD_MEDIA_SEARCH_ALLOWED='1' if args.live else '0',
             OUTLOUD_CONVERSATION_START_ALLOWED='1' if args.live else '0', OUTLOUD_TIKTOK_EVALUATION_APPROVED='1' if args.live else '0',
             OUTLOUD_SOURCE_DISCOVERY='1' if args.live else '0', OUTLOUD_NATIVE_CONVERSATION_QUERY_LIMIT='1',
-            OUTLOUD_INITIAL_EVALUATION_BATCHES='1', OUTLOUD_GEMINI_REQUESTS_PER_MINUTE='12',
+            OUTLOUD_INITIAL_EVALUATION_BATCHES='1',
+            OUTLOUD_EVALUATION_WORKER_ALLOWED='1' if args.live else '0',
+            OUTLOUD_RESEARCH_FOREGROUND_RETRY_SECONDS=str(args.retry_window if args.live else 0),
         )
         for key in ('OUTLOUD_RESERVATION_START_ROWID','OUTLOUD_GROSS_RESERVATION_MICROUSD'):
             os.environ.pop(key,None)
@@ -267,15 +283,15 @@ def main():
         from provider_budget import setup
         with sqlite3.connect(scratch/'provider-budget.sqlite3') as db:
             setup(db)
-        with ThreadPoolExecutor(max_workers=2) as executor:
-            futures={executor.submit(measure,case):case[0] for case in CASES}
-            records={}
-            for future in as_completed(futures):
-                record=future.result()
-                records[record['name']]=record
-                ordered=[records[case[0]] for case in CASES if case[0] in records]
-                output.write_text(render(ordered,day=day,live=args.live,budget=budget,prior_bound=prior_bound,finished=len(ordered)==len(CASES)))
-                print(f'{len(ordered)}/{len(CASES)} {futures[future]}',flush=True)
+        pause=args.pause_between_projects if args.live else 0
+        records=[]
+        for index,case in enumerate(CASES):
+            if index and pause:time.sleep(pause)
+            record=measure(case)
+            records.append(record)
+            output.write_text(render(records,day=day,live=args.live,budget=budget,prior_bound=prior_bound,finished=len(records)==len(CASES)))
+            print(f'{len(records)}/{len(CASES)} {record["name"]}',flush=True)
+
 
 
 if __name__=='__main__':

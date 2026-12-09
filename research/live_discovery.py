@@ -756,6 +756,15 @@ def _research_live(project,search,prior_candidates,on_progress,before_search,sco
         with spend_scope(lane='discover'):
             selected,quality,extra_media=fill_for_you(project,brief,selected,quality,used,on_progress=on_progress)
         collection_counts.extend(extra_media)
+    retry_seconds=float(os.getenv('OUTLOUD_RESEARCH_FOREGROUND_RETRY_SECONDS','0'))
+    if retry_seconds>0 and config['enabled'] and config['evaluation'] and callable(getattr(project,'model_dump',None)):
+        from evaluation_worker import retry_project
+        recovered=retry_project(project,retry_seconds)
+        if recovered:
+            prior_rejections=quality['rejected']
+            selected,quality=select_results(project,selected+recovered,require_evaluation=True,native_only=acquisition=='native')
+            recovered_ids={row['id'] for row in recovered}
+            quality['rejected']=[row for row in prior_rejections if row['id'] not in recovered_ids]+quality['rejected']
     from native_conversations import query_yield
     checked_queries=cached_evaluations(project,conversation_candidates) if config['enabled'] and config['evaluation'] else []
     if callable(getattr(project,'model_dump',None)):

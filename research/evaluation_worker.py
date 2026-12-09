@@ -28,7 +28,7 @@ def bounded(value,maximum,label):
         raise ValueError(label)
 
 
-def enqueue(project,sources,limit=90,now=None):
+def enqueue(project,sources,limit=90,now=None,*,retry_at=0):
     """Canonical originals only. Drop supplied verdicts, then check exact cache keys."""
     from live_discovery import post_identity,publication,merge_candidates,balanced_candidates
     bounded(limit,100,'Queue one to one hundred candidates per product.')
@@ -61,7 +61,7 @@ def enqueue(project,sources,limit=90,now=None):
             db.execute("UPDATE evaluation_jobs SET state='superseded',lease=NULL,lease_until=0 WHERE product_key=? AND url=? AND key!=? AND state IN ('pending','retry')",
                        (product,source['url'],key))
             inserted+=db.execute('INSERT OR IGNORE INTO evaluation_jobs(key,product_key,url,project,source,state,created,next_due,completed) VALUES(?,?,?,?,?,?,?,?,?)',
-                (key,product,source['url'],json.dumps(project.model_dump()),json.dumps(source),'pending',now,now,None)).rowcount
+                (key,product,source['url'],json.dumps(project.model_dump()),json.dumps(source),'pending',now,max(now,retry_at),None)).rowcount
     return {'queued':inserted,'candidates':len(candidates),'cached':len(cached),'provider_calls':0}
 
 
@@ -94,13 +94,13 @@ def status(now=None):
             'note':'Queued candidates are not accepted recommendations.'}
 
 
-def claim(limit,now):
+def claim(limit,now,*,only_product=None):
     bounded(limit,4,'Evaluate one to four candidates per tick.')
     model=os.environ.get('OUTLOUD_GEMINI_MODEL','gemini-3.5-flash-lite')
     tasks=[];product=None;identifiers=set()
     with connect() as db:
         setup(db);db.execute('BEGIN IMMEDIATE')
-        rows=db.execute("SELECT key,product_key,project,source FROM evaluation_jobs WHERE (state IN ('pending','retry') AND next_due<=?) OR (state='running' AND lease_until<=?) ORDER BY next_due,created,key LIMIT 500",(now,now)).fetchall()
+        rows=db.execute("SELECT key,product_key,project,source FROM evaluation_jobs WHERE ((state IN ('pending','retry') AND next_due<=?) OR (state='running' AND lease_until<=?)) AND (? IS NULL OR product_key=?) ORDER BY next_due,created,key LIMIT 500",(now,now,only_product,only_product)).fetchall()
         for key,product_key,raw,source_json in rows:
             if product is not None and product_key!=product:continue
             project=stored_project(raw);source=json.loads(source_json)
@@ -115,15 +115,15 @@ def claim(limit,now):
     return tasks
 
 
-def run_once(limit=4,evaluator=None,now=None):
+def run_once(limit=4,evaluator=None,now=None,*,only_product=None):
     """An explicit switch plus provider budget authorization precede paid work."""
     bounded(limit,4,'Evaluate one to four candidates per tick.')
     if os.environ.get('OUTLOUD_EVALUATION_WORKER_ALLOWED')!='1':
         return {'state':'disabled','evaluated':0,'completed':0,'failed':0,'provider_calls':0}
     fixed=now is not None;now=time.time() if now is None else now
-    tasks=claim(limit,now)
+    tasks=claim(limit,now,only_product=only_product)
     if not tasks:return {'state':'idle','evaluated':0,'completed':0,'failed':0,'provider_calls':0}
-    results={};error=None
+    results={};error=None;retry_at=0
     try:
         # evaluate() rechecks its exact cache, reserves each model batch, and
         # persists validated decisions. It also reports partial batch failures.
@@ -134,18 +134,45 @@ def run_once(limit=4,evaluator=None,now=None):
             results=evaluator(project,sources) if evaluator else evaluate(project,sources,queue_missing=False)
     except Exception as failure:
         error=type(failure).__name__
+        failures=getattr(failure,'failure_reasons',[])
+        retry_at=getattr(failure,'retry_at',0)
+    else:
+        failures=getattr(results,'failure_reasons',[])
+    retry_at=max(retry_at,max((entry.get('retry_at',0) for entry in failures),default=0))
     completed=0;failed=0;finished=now if fixed else time.time()
+    completed_sources=[]
     with connect() as db:
         for task in tasks:
             success=task['source']['id'] in results
             reason=None if success else error or 'DecisionUnavailable'
             row=db.execute('SELECT attempts FROM evaluation_jobs WHERE key=?',(task['key'],)).fetchone()
             attempts=row[0]
-            delay=min(86400,3600*2**min(attempts-1,5))
+            delay=max(1,retry_at-finished) if retry_at else min(86400,3600*2**min(attempts-1,5))
             changed=db.execute('''UPDATE evaluation_jobs SET state=?,error_type=?,next_due=?,completed=?,lease=NULL,lease_until=0
               WHERE key=? AND lease=?''',('complete' if success else 'retry',reason,finished+delay,finished if success else None,task['key'],task['lease'])).rowcount
             if changed:
-                if success:completed+=1
+                if success:
+                    completed+=1
+                    completed_sources.append(task['source'])
                 else:failed+=1
     return {'state':'processed','evaluated':len(tasks),'completed':completed,'failed':failed,
-            'errors':{error or 'DecisionUnavailable':failed} if failed else {}}
+            'errors':{error or 'DecisionUnavailable':failed} if failed else {},
+            **({'completed_sources': completed_sources} if only_product else {})}
+
+def retry_project(project,seconds):
+    """One foreground verification drain, restricted to the current project."""
+    product=model_key(project)
+    deadline=time.time()+seconds
+    recovered=[]
+    while time.time()<deadline:
+        outcome=run_once(only_product=product)
+        recovered.extend(outcome.get('completed_sources',[]))
+        if outcome['state']=='disabled':
+            break
+        if outcome['state']=='idle':
+            with connect() as db:
+                due=db.execute("SELECT MIN(next_due) FROM evaluation_jobs WHERE product_key=? AND state IN ('pending','retry')",
+                               (product,)).fetchone()[0]
+            if due is None or due>=deadline:break
+            time.sleep(min(1,max(0,due-time.time())))
+    return cached_evaluations(project,recovered) if recovered else []

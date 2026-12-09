@@ -344,3 +344,38 @@ def test_evaluation_reuses_alternate_model_verdict_after_overload(monkeypatch,tm
  assert attempts==['gemini-3.5-flash-lite:generateContent','gemini-3.8-flash:generateContent']
  assert [provider for provider,_ in reservations]==['gemini','gemini']
  assert reservations[1][1]>reservations[0][1]>=10240
+
+
+def test_gemini_fallback_honors_retry_after_and_records_actual_429(monkeypatch):
+    monkeypatch.setattr(module,'_GEMINI_WINDOWS',{})
+    monkeypatch.setattr(module,'authorize',lambda *a:None)
+    attempts=[]
+    def response(url,**kwargs):
+        model=url.split('/models/')[1].split(':')[0]
+        attempts.append(model)
+        req=httpx.Request('POST',url)
+        if model=='gemini-3.5-flash-lite':
+            return httpx.Response(429,headers={'Retry-After':'120'},request=req,json={'error':{'details':[{'violations':[
+                {'quotaId':'GenerateRequestsPerMinute','quotaValue':'7'}]}]}})
+        return httpx.Response(200,request=req,json={'candidates':[{'content':{'parts':[{'text':'{}'}]}}]})
+    monkeypatch.setattr(module,'gemini_post',response)
+    with module.gemini_run_metrics() as metrics:
+        for _ in range(2):
+            assert module.gemini_generate('offline','prompt',{},100,1,'gemini')[1]=='gemini-3.8-flash'
+    assert attempts==['gemini-3.5-flash-lite','gemini-3.8-flash','gemini-3.8-flash']
+    assert metrics['gemini-3.5-flash-lite']['429s']==1
+    assert metrics['gemini-3.5-flash-lite']['observed_limits']=={'GenerateRequestsPerMinute':7}
+    assert metrics['gemini-3.5-flash-lite']['retry_after_seconds']==120
+
+
+def test_gemini_limiter_checks_rolling_input_tokens(monkeypatch):
+    monkeypatch.setattr(module,'_GEMINI_WINDOWS',{})
+    monkeypatch.setenv('OUTLOUD_GEMINI_TOKENS_PER_MINUTE','100')
+    now=[100.]
+    monkeypatch.setattr(module.time,'monotonic',lambda:now[0])
+    monkeypatch.setattr(module.time,'sleep',lambda seconds:now.__setitem__(0,now[0]+seconds))
+    module.gemini_window('alpha','test',60)
+    module.gemini_window('beta','test',60)
+    assert now[0]==100
+    module.gemini_window('alpha','test',60)
+    assert now[0]==160
