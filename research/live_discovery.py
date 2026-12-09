@@ -799,6 +799,10 @@ def _research_live(project,search,prior_candidates,on_progress,before_search,sco
     if competitor_report:
         competitor_report['posts_accepted']=sum(source['intent']=='competitors' and source['id'] in official_ids for source in selected)
         quality['retrieval']['competitor_accounts']=competitor_report
+    if os.getenv('OUTLOUD_RESEARCH_AUDIT_EVIDENCE')=='1':
+        quality['retrieval']['conversation_source_queries']={
+            item['query']:item.get('source_ids',[]) for item in collection_counts
+            if item.get('lane')=='conversations' and item.get('query') and item.get('source_ids')}
     quality['evaluation_failures']=evaluation_failures
     media_issues=list(dict.fromkeys(media_issues+native_issues))
     quality['blockers'].extend(media_issues)

@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Measure the native pipeline with real sources and an isolated provider budget."""
 import argparse
+from collections import Counter
+from html import escape
 from datetime import datetime
 from decimal import Decimal
 import os
@@ -93,14 +95,16 @@ def measure(case):
     from app import Project
     from live_discovery import ResearchUnavailable, research_live
     from provider_budget import spend_scope, track_budget_denials
-    from research_providers import gemini_limits, gemini_run_metrics
+    from research_providers import gemini_limits, gemini_run_metrics, review_evidence
     name,category,problem,description,keywords,competitors = case
     project = Project(name=name, category=category, problem=problem, description=description, keywords=keywords,
                       competitors=competitors, platform='Web', status='launched')
-    with spend_scope(audit_project=name), track_budget_denials() as denials, gemini_run_metrics() as gemini:
+    accepted={}
+    with spend_scope(audit_project=name), track_budget_denials() as denials, gemini_run_metrics() as gemini, review_evidence(name=='Calorie tracker') as trace:
         try:
             output = research_live(project)
             report = output['quality_report']
+            accepted={row['url']:row['match_tier'] for row in output['conversations']}
             error = None
         except ResearchUnavailable as failure:
             report = failure.quality_report
@@ -108,7 +112,7 @@ def measure(case):
         except Exception as failure:
             report = {}
             error = type(failure).__name__
-    return {'name':name, 'report':report, 'error':error, 'spend':spend(name), 'budget_denials':dict(denials), 'gemini':gemini, 'gemini_limits':gemini_limits()}
+    return {'name':name, 'report':report, 'error':error, 'spend':spend(name), 'budget_denials':dict(denials), 'gemini':gemini, 'gemini_limits':gemini_limits(), 'conversation_evidence':list(trace.values()), 'accepted_conversations':accepted}
 
 
 def currency(amount):
@@ -121,6 +125,59 @@ def rate(numerator, denominator):
 
 def cost_cell(spend_by_kind):
     return ' / '.join(currency(spend_by_kind.get(kind,0)) for kind in ('apify_receipt','gemini_usage','x_api_usage','unsettled'))
+
+
+def table_text(value):
+    return escape(' '.join(str(value or '').split()),quote=False).replace('|','&#124;').replace('[','&#91;').replace(']','&#93;')
+
+
+def calorie_evidence(record):
+    report=record['report']
+    accepted=record['accepted_conversations']
+    reasons={}
+    for rejection in report.get('rejected',[]):
+        reasons.setdefault(rejection['id'],set()).add(rejection['reason'])
+    queries=report.get('retrieval',{}).get('conversation_source_queries',{})
+    stats=Counter()
+    table=[]
+    for row in sorted(record['conversation_evidence'],key=lambda row:(not bool(row['verdict']),row['url'])):
+        verdict=row['verdict'] or {}
+        why=sorted(reasons.get(row['id'],()))
+        if tier:=accepted.get(row['url']):
+            label='Accepted '+tier
+            group='Published'
+            why=[]
+        elif not verdict:
+            label='Pending'
+            group='Missing verdict'
+            why=['No usable verdict after the review attempts.']
+        elif verdict.get('intent')=='irrelevant':
+            label='Rejected'
+            group='Problem mismatch'
+            why=why or ['The semantic reviewer found no relevant problem match.']
+        elif verdict.get('intent')!='audience_problem':
+            label='Outside Conversations'
+            group='Different intent'
+        elif why:
+            label='Rejected'
+            group='Publication gate'
+        else:
+            label='Reviewed'
+            group='Unpublished without a recorded rejection'
+            why=['The run recorded no individual publication decision for this result.']
+        stats[group]+=1
+        notes=' '.join(dict.fromkeys([*why,verdict.get('reason') or ''])).strip()
+        source=', '.join(query for query,ids in queries.items() if row['id'] in ids) or 'Corpus or unrecorded query'
+        table.append(f"| [{table_text(row['title'])}](<{row['url']}>) | {table_text(source)} | {label} | {table_text(notes)} |")
+    return [
+        '## Calorie tracker Conversations diagnosis','',
+        'The previous audit reported 4 accepted Conversations, 30 reviewed Conversation-routed posts, and 26 semantic problem-match rejections across the run. '
+        'That report preserved aggregate counts. Its temporary database was deleted, so the 26 individual decisions and their lane assignments cannot be recovered. '
+        'The table records the originals and decisions from this rerun.', '',
+        *[f'- {name} · {count}' for name,count in sorted(stats.items())], '',
+        '| Original post | Acquisition query | Decision | Recorded reason |',
+        '|---|---|---|---|', *table, ''
+    ]
 
 
 def render(records, *, day, live, budget, prior_bound, finished):
@@ -195,7 +252,6 @@ def render(records, *, day, live, budget, prior_bound, finished):
         if record['error']:
             lines.append(f'Run outcome · {record["error"]}')
         lines.append('')
-        from collections import Counter
         rejected=Counter(row['reason'] for row in report.get('rejected',[]))
         for lane,label in LANES.items():
             if name not in misses[lane]:
@@ -215,6 +271,8 @@ def render(records, *, day, live, budget, prior_bound, finished):
         issues=list(dict.fromkeys(report.get('research_issues',[])))
         if issues:lines.extend(['','Reported issues · '+' '.join(issues[:6])])
         lines.append('')
+    if calorie:=next((record for record in records if record['name']=='Calorie tracker'),None):
+        lines.extend(calorie_evidence(calorie))
     lines.extend(['## Coverage across projects',''])
     for lane,label in LANES.items():
         lines.append(f'- **{label}** · {len(successes[lane])}/{len(records)} hit 15. '
@@ -267,7 +325,7 @@ def main():
             OUTLOUD_CONVERSATION_START_ALLOWED='1' if args.live else '0', OUTLOUD_TIKTOK_EVALUATION_APPROVED='1' if args.live else '0',
             OUTLOUD_SOURCE_DISCOVERY='1' if args.live else '0', OUTLOUD_NATIVE_CONVERSATION_QUERY_LIMIT='1',
             OUTLOUD_INITIAL_EVALUATION_BATCHES='1', OUTLOUD_RESEARCH_FORCE_LIVE='1' if args.live else '0',
-            OUTLOUD_X_PROJECT_BUDGET_MICROUSD='200000',
+            OUTLOUD_X_PROJECT_BUDGET_MICROUSD='200000', OUTLOUD_RESEARCH_AUDIT_EVIDENCE='1' if args.live else '0',
             OUTLOUD_EVALUATION_WORKER_ALLOWED='1' if args.live else '0',
             OUTLOUD_RESEARCH_FOREGROUND_RETRY_SECONDS=str(args.retry_window if args.live else 0),
         )

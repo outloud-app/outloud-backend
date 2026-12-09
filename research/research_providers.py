@@ -409,6 +409,19 @@ def read_cached_evaluation(db,project,source,model):
 
 
 _reviewed = ContextVar('research_reviewed', default=None)
+_review_evidence = ContextVar('research_review_evidence', default=None)
+
+
+@contextmanager
+def review_evidence(enabled):
+    """Opt-in trace of the originals and verdicts considered by an audit."""
+    rows={}
+    token=_review_evidence.set(rows if enabled else None)
+    try:
+        yield rows
+    finally:
+        _review_evidence.reset(token)
+
 
 
 @contextmanager
@@ -449,6 +462,18 @@ def evaluate(project,sources,on_progress=None,*,queue_missing=True):
             for source in sources:
                 if source['id'] in results:
                     reviewed[identity(source)] = (True,reviewed[identity(source)][1])
+        trace=_review_evidence.get()
+        if trace is not None:
+            from research_quality import route_source
+            for source in sources:
+                if source.get('platform') not in ('Reddit','X') or not source.get('url'):continue
+                verdict=results.get(source['id'])
+                routed=source.get('retrieved_for') or source.get('intent') or route_source(source)
+                prior=trace.get(source['url'])
+                if not (routed=='conversations' or (verdict or {}).get('intent')=='audience_problem' or prior):
+                    continue
+                trace[source['url']]={**{key:source.get(key) for key in ('id','url','title','platform','published_at')},
+                    'verdict':verdict or (prior or {}).get('verdict')}
         if queue_missing and callable(getattr(project,'model_dump',None)):
             pending = [source for source in sources if source['id'] not in results and source.get('url')]
             if pending:

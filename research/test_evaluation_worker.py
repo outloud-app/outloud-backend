@@ -240,3 +240,13 @@ def test_throttled_job_stays_pending_until_provider_retry_time(monkeypatch):
     assert worker.run_once(evaluator=throttled,now=150)['failed']==1
     assert worker.claim(4,209)==[]
     assert len(worker.claim(4,210))==1
+
+
+def test_conversation_audit_records_actual_decisions_and_pending_originals(monkeypatch):
+    enabled(monkeypatch)
+    first,second=source(1),source(2)
+    monkeypatch.setattr(providers,'_evaluate',lambda *args:{first['id']:verdict(first,'irrelevant')})
+    with providers.evaluation_coverage(), providers.review_evidence(True) as trace:
+        providers.evaluate(product(),[first,second])
+    assert trace[first['url']]['verdict']['intent']=='irrelevant'
+    assert trace[second['url']]['verdict'] is None
