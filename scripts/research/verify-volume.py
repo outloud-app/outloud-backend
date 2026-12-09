@@ -91,6 +91,22 @@ def spend(project):
     return totals
 
 
+def apify_capacity_blocked(report):
+    retrieval=report.get('retrieval',{})
+    return (report.get('acquisition_blocker')=='apify_monthly_capacity'
+            or (retrieval.get('x_canary') or {}).get('reason')=='NativeCapacityUnavailable'
+            or any(item.get('error_type')=='NativeCapacityUnavailable' for item in retrieval.get('native_collections',[]))
+            or any(item.get('reason')=='NativeCapacityUnavailable'
+                   for item in retrieval.get('competitor_accounts',{}).get('unavailable',[])))
+
+
+def stopped_record(name):
+    from research_providers import gemini_limits
+    return {'name':name, 'report':{'acquisition_blocker':'apify_monthly_capacity'}, 'error':'Apify monthly account allowance reached.',
+            'spend':{}, 'gemini':{}, 'gemini_limits':gemini_limits(),
+            'conversation_evidence':[], 'accepted_conversations':{}}
+
+
 def measure(case):
     from app import Project
     from live_discovery import ResearchUnavailable, research_live
@@ -186,8 +202,11 @@ def render(records, *, day, live, budget, prior_bound, finished):
         for lane in record['spend'].values():
             for kind,value in lane.items():
                 totals[kind] = totals.get(kind,0)+value
+    blocked=[record['name'] for record in records if apify_capacity_blocked(record['report'])]
+    unmeasured=[record['name'] for record in records if record['name'] in blocked and 'tier_counts' not in record['report']]
     lines = [f'# Research volume verification · {day}', '',
-        f'{"Completed" if finished else "In progress"} · {len(records)}/{len(CASES)} project runs.',
+        f'Apify account allowance reached · {len(unmeasured)} briefs without a result.' if finished and blocked else
+        f'{"Completed" if finished else "In progress"} · {len(records)}/{len(CASES)} project outcomes recorded.',
         '', 'All runs used the backend research entry point and real public records in an isolated copy of the corpus. '
         + ('New collection and evaluation were enabled for the configured providers.' if live else 'The run used cached evidence with paid execution disabled.'),
         '', f'Total incremental spend · {currency(totals.get("apify_receipt",0))} Apify receipts, '
@@ -198,13 +217,17 @@ def render(records, *, day, live, budget, prior_bound, finished):
              f'The combined conservative authorization is {currency(budget+prior_bound)}.' if prior_bound else ''),
         '', f'Each live project had a {currency(budget//len(CASES))} allowance and one initial review batch reserved before search. '
         'Competitors and Conversations have first access to the acquisition budget. '
+        'The audit starts up to three scoped Conversations searches and one initial Competitors search per media platform. '
         'The audit measured one refresh per brief under these acquisition limits. Scheduled market collection needs a longer observation window.'
         if live else '',
         '', 'Missing verdicts cover originals submitted for review, grouped by acquisition lane or initial routing. '
-        'The X rate covers searches with a completed result or a confirmed upstream-warning empty response. '
-        'Canaries and calls that never returned an observable result are reported separately. '
+        'When no X canary succeeds, the Conversations lane uses Reddit only. '
+        'Two retained Raven runs completed at the actor level while their logs recorded an unavailable SearchTimeline account pool. '
+        'Canary outcomes are reported by project. '
         'Lane spend shows Apify receipts / Gemini metered usage / official X metered usage / outstanding reservations. Shared planning and evaluation appear below each table. '
         '[Apify run receipts](https://docs.apify.com/api/v2/actor-run-get) · '
+        '[Official X pricing](https://docs.x.com/x-api/getting-started/pricing) · '
+        '[Gemini rate limits](https://ai.google.dev/gemini-api/docs/rate-limits) · '
         '[Gemini billing and failed requests](https://ai.google.dev/gemini-api/docs/billing#am-i-charged-for-failed-requests).',
         '']
     successes={lane:[] for lane in LANES}
@@ -223,10 +246,12 @@ def render(records, *, day, live, budget, prior_bound, finished):
             tiers=report.get('tier_counts',{}).get(lane,{})
             counts=[tiers.get(tier,0) for tier in TIERS]
             total=sum(counts)
-            (successes if total>=FLOOR else misses)[lane].append(name)
+            counts_cell=' | '.join(map(str,(*counts,total))) if name not in unmeasured else '— | — | — | —'
+            if name not in unmeasured:
+                (successes if total>=FLOOR else misses)[lane].append(name)
             missing=report.get('missing_verdicts',{}).get('lanes',{}).get(lane,{})
-            lines.append(f'| {label} | {counts[0]} | {counts[1]} | {counts[2]} | {total} | '
-                f'{rate(missing.get("pending",0),missing.get("attempted",0))} | {status if lane=='conversations' else '—'} | '
+            lines.append(f'| {label} | {counts_cell} | '
+                f'{rate(missing.get("pending",0),missing.get("attempted",0))} | {('X unavailable · untested' if name in unmeasured else status) if lane=='conversations' else '—'} | '
                 f'{cost_cell(record["spend"].get(lane,{}))} |')
         shared=record['spend'].get('shared',{})
         missing=report.get('missing_verdicts',{})
@@ -238,6 +263,7 @@ def render(records, *, day, live, budget, prior_bound, finished):
                          + (f' ({probe["reason"]}).' if probe.get('reason') else '.'))
         rpm,tpm=record['gemini_limits']
         lines.append(f'Gemini client limits per model · {rpm} requests/min, {tpm:,} estimated input tokens/min.')
+        if record['gemini']:lines.append('')
         for model,observed in sorted(record['gemini'].items()):
             limits=', '.join(f'{key}={value if value is not None else "undisclosed"}' for key,value in
                              sorted(observed['observed_limits'].items())) or 'undisclosed'
@@ -246,6 +272,7 @@ def render(records, *, day, live, budget, prior_bound, finished):
         if not record['gemini']:
             lines.append('Gemini returned no responses.')
         if record.get('budget_denials'):
+            lines.append('')
             lines.append('Budget denials by lane · '+', '.join(
                 f'{LANES.get(lane,"Shared planning or review")} ({count})'
                 for lane,count in sorted(record['budget_denials'].items()))+'.')
@@ -273,13 +300,19 @@ def render(records, *, day, live, budget, prior_bound, finished):
         lines.append('')
     if calorie:=next((record for record in records if record['name']=='Calorie tracker'),None):
         lines.extend(calorie_evidence(calorie))
+        if apify_capacity_blocked(calorie['report']) and not calorie['conversation_evidence']:
+            lines.extend(['The Apify account allowance stopped this brief before any post reached review. No new per-post diagnosis is available.', ''])
     lines.extend(['## Coverage across projects',''])
+    if unmeasured:
+        lines.extend(['Blocked before lane counts · '+', '.join(unmeasured)+'.',''])
     for lane,label in LANES.items():
-        lines.append(f'- **{label}** · {len(successes[lane])}/{len(records)} hit 15. '
+        lines.append(f'- **{label}** · {len(successes[lane])}/{len(records)-len(unmeasured)} with lane counts hit 15. '
             f'Hit · {", ".join(successes[lane]) or "none"}. Missed · {", ".join(misses[lane]) or "none"}.')
     if finished:
         lines.append('')
-        if misses['competitors'] or misses['conversations']:
+        if blocked:
+            lines.append('The provider’s account allowance prevented a full ten-project comparison.')
+        elif misses['competitors'] or misses['conversations']:
             lines.append('The 15-item floor failed on at least one project in this sample.')
         else:
             lines.append('Both target lanes reached 15 on all ten runs. The sample covers one run per brief.')
@@ -323,7 +356,7 @@ def main():
             OUTLOUD_RESEARCH_CACHE_ONLY='0' if args.live else '1', OUTLOUD_RETRIEVAL_MODE='native',
             OUTLOUD_MEDIA_START_ALLOWED='1' if args.live else '0', OUTLOUD_MEDIA_SEARCH_ALLOWED='1' if args.live else '0',
             OUTLOUD_CONVERSATION_START_ALLOWED='1' if args.live else '0', OUTLOUD_TIKTOK_EVALUATION_APPROVED='1' if args.live else '0',
-            OUTLOUD_SOURCE_DISCOVERY='1' if args.live else '0', OUTLOUD_NATIVE_CONVERSATION_QUERY_LIMIT='1',
+            OUTLOUD_SOURCE_DISCOVERY='1' if args.live else '0', OUTLOUD_NATIVE_CONVERSATION_QUERY_LIMIT='3',
             OUTLOUD_INITIAL_EVALUATION_BATCHES='1', OUTLOUD_RESEARCH_FORCE_LIVE='1' if args.live else '0',
             OUTLOUD_X_PROJECT_BUDGET_MICROUSD='200000', OUTLOUD_RESEARCH_AUDIT_EVIDENCE='1' if args.live else '0',
             OUTLOUD_EVALUATION_WORKER_ALLOWED='1' if args.live else '0',
@@ -336,7 +369,9 @@ def main():
             one_batch=gemini_reservation(evaluation_models()[0],160_000,4096)
             if 500_000+one_batch>per_project:
                 parser.error('The per-project allowance must fit a TikTok start and one evaluation batch.')
-        # Initialize SQLite schemas before workers open independent connections.
+        import app
+        app.DB=scratch/'workspace.sqlite3'
+        # Initialize the spend ledger before workers open independent connections.
         from provider_budget import setup
         with sqlite3.connect(scratch/'provider-budget.sqlite3') as db:
             setup(db)
@@ -346,8 +381,14 @@ def main():
             if index and pause:time.sleep(pause)
             record=measure(case)
             records.append(record)
+            blocked=apify_capacity_blocked(record['report'])
+            if blocked:
+                records.extend(stopped_record(remaining[0]) for remaining in CASES[index+1:])
             output.write_text(render(records,day=day,live=args.live,budget=budget,prior_bound=prior_bound,finished=len(records)==len(CASES)))
-            print(f'{len(records)}/{len(CASES)} {record["name"]}',flush=True)
+            print(f'{index+1}/{len(CASES)} {record["name"]}',flush=True)
+            if blocked:
+                print('Stopped paid verification after Apify reported its monthly account allowance.',flush=True)
+                break
 
 
 

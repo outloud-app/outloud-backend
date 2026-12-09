@@ -188,3 +188,17 @@ def test_builder_soliciting_other_peoples_needs_is_not_a_lead():
     source = {'title': 'Developer here: what scheduling tools do you wish existed?',
               'summary': 'What tool have you wanted but could not find?', 'platform': 'Reddit'}
     assert route_source(source, verified_need=True) == 'reject'
+
+
+def test_apify_capacity_report_keeps_unmeasured_briefs_out_of_floor_counts():
+    from pathlib import Path
+    from runpy import run_path
+
+    script=run_path(str(Path(__file__).parents[1]/'scripts/research/verify-volume.py'))
+    blocked=script['stopped_record']('Calorie tracker')
+    assert script['apify_capacity_blocked'](blocked['report'])
+    output=script['render']([blocked],day='2026-12-09',live=True,budget=15_000_000,
+                            prior_bound=0,finished=True)
+    assert '| Competitors | — | — | — | — |' in output
+    assert 'Blocked before lane counts · Calorie tracker.' in output
+    assert 'Missed · Calorie tracker' not in output
