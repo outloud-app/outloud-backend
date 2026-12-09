@@ -6,7 +6,7 @@ import os
 from datetime import datetime, timedelta, timezone
 
 
-def fill(project, selected, quality, on_progress=None, *, brief=None, observed=None, evaluation_failures=None, attempted=(), skip_x=False):
+def fill(project, selected, quality, on_progress=None, *, brief=None, observed=None, evaluation_failures=None, attempted=(), skip_x=False, x_adapter=None):
     if os.environ.get('OUTLOUD_CONVERSATION_START_ALLOWED')!='1':
         return selected,quality,[],[]
     from native_conversations import ConversationUnavailable,queries_for,discover,discover_replies,initial_query_limit,candidate_limit
@@ -21,7 +21,8 @@ def fill(project, selected, quality, on_progress=None, *, brief=None, observed=N
     for platform in ('X','Reddit'):
         if not needs_more() or (platform=='X' and skip_x):continue
         try:
-            plan=queries_for(project,platform)[:3]
+            plan=(queries_for(project,platform,x_adapter=x_adapter) if platform=='X' and x_adapter
+                  else queries_for(project,platform))[:3]
             allow_global = platform != 'Reddit' or os.environ.get('OUTLOUD_GLOBAL_REDDIT_SEARCH') == '1'
             remaining = plan[initial:] if allow_global else []
             scoped = scoped_queries(plan, brief, platform, observed=observed or [], project=project)
@@ -34,7 +35,7 @@ def fill(project, selected, quality, on_progress=None, *, brief=None, observed=N
         from provider_budget import BudgetExceeded
         examined={source['id'] for source in selected}
         targets=[]
-        if platform=='X' and os.environ.get('OUTLOUD_X_COLLECTOR')=='raven' and (selected or observed):
+        if platform=='X' and (x_adapter or os.environ.get('OUTLOUD_X_COLLECTOR'))=='raven' and (selected or observed):
             targets.extend((url,'thread') for url in thread_seeds(project,selected,observed or []))
         targets.extend((query,'search') for query in available)
         unavailable=set()
@@ -49,7 +50,8 @@ def fill(project, selected, quality, on_progress=None, *, brief=None, observed=N
                 if method=='thread':
                     rows=discover_replies(target,20,20)
                 else:
-                    rows=discover(target,candidate_limit(platform),90,platform)
+                    kwargs={'x_adapter':x_adapter} if platform=='X' and x_adapter else {}
+                    rows=discover(target,candidate_limit(platform,**kwargs),90,platform,**kwargs)
                 if observed is not None:observed.extend(rows)
                 collections.append({'platform':platform,'lane':'conversations','phase':'fill','returned':len(rows),'status':'completed',
                                     **details,'source_ids':[source['id'] for source in rows]})

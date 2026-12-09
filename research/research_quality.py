@@ -432,12 +432,14 @@ def rank_tier(pool, lane):
     return [*first.values(),*(source for source in pool if source is not first[source['platform']])]
 
 
-def select_results(project,candidates,require_evaluation=False,native_only=False,*,allow_editorial=False):
+def select_results(project,candidates,require_evaluation=False,native_only=False,*,allow_editorial=False,conversation_platforms=None):
     from competitor_accounts import brand, source_handle
     accepted,rejections,pending=qualify_results(project,candidates,require_evaluation,native_only,allow_editorial=allow_editorial)
     strict=require_evaluation or native_only
     project_candidates=[]
     for source in accepted:
+        if source['intent']=='conversations' and conversation_platforms and source['platform'] not in conversation_platforms:
+            continue
         evaluation=source.get('evaluation') or {}
         if source['intent']=='competitors' and callable(getattr(project,'model_dump',None)):
             exact=named_competitor(project,source)
@@ -466,6 +468,7 @@ def select_results(project,candidates,require_evaluation=False,native_only=False
             pool=[]
             for source in rows:
                 if source['intent']!=lane or source['match_tier']!=tier:continue
+                if lane=='conversations' and conversation_platforms and source['platform'] not in conversation_platforms:continue
                 if lane=='competitors':
                     if source.get('publisher_basis')=='third_party_demonstration':continue
                     name=(source.get('evaluation') or {}).get('competitor_name')

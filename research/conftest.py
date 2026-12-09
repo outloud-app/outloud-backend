@@ -6,7 +6,7 @@ import pytest
 def isolate_provider_state(monkeypatch,tmp_path):
     # Unit fixtures exercise request contracts without touching a real account.
     # Dedicated native_access tests override this and test the preflight boundary.
-    for name in ('APIFY_TOKEN', 'GEMINI_API_KEY', 'OUTLOUD_PAID_RESEARCH', 'OUTLOUD_MEDIA_START_ALLOWED',
+    for name in ('APIFY_TOKEN', 'GEMINI_API_KEY', 'X_BEARER_TOKEN', 'OUTLOUD_X_BEARER_TOKEN', 'OUTLOUD_PAID_RESEARCH', 'OUTLOUD_MEDIA_START_ALLOWED',
                  'OUTLOUD_MEDIA_SEARCH_ALLOWED', 'OUTLOUD_CONVERSATION_START_ALLOWED'):
         monkeypatch.delenv(name, raising=False)
     import native_access

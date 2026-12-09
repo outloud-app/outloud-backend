@@ -352,3 +352,47 @@ def test_canary_uses_probe_mode_and_a_single_result(monkeypatch):
 def test_warning_dataset_exposes_x_failure():
     with pytest.raises(native.XUpstreamWarning):
         native.check_collection([{'warning':'The upstream search provider is unavailable'}],'X')
+
+
+def test_official_x_requires_token_and_reserves_before_fetch(monkeypatch):
+    from provider_budget import spend_scope,BudgetExceeded
+    monkeypatch.setenv('OUTLOUD_CONVERSATION_START_ALLOWED','1')
+    monkeypatch.setenv('OUTLOUD_PAID_RESEARCH','1')
+    monkeypatch.setenv('OUTLOUD_X_PROJECT_BUDGET_MICROUSD','50000')
+    calls=[]
+    def fetch(url, **kwargs):
+        calls.append(kwargs['params'])
+        assert url=='https://api.x.com/2/tweets/search/recent'
+        assert 'expansions' not in kwargs['params']
+        return native.httpx.Response(200,json={'data':[{'id':'123456','author_id':'123',
+            'text':'I need to find a better tool for recording meals.',
+            'created_at':'2026-12-09T00:00:00Z','public_metrics':{'like_count':1}}]*10})
+    monkeypatch.setattr(native.httpx,'get',fetch)
+    adapter=native.OfficialXSearch()
+    with pytest.raises(native.ProviderNotConfigured):
+        adapter.search('meal logging',1,10)
+    monkeypatch.setenv('X_BEARER_TOKEN','test-only')
+    with spend_scope(audit_project='calorie tracker',lane='conversations'):
+        rows=adapter.search('meal logging',1,10,probe=True)
+        assert rows[0]['evidence']['provider']=='x-api'
+        assert rows[0]['metrics']['likes']==1
+        with pytest.raises(BudgetExceeded):
+            adapter.search('meal logging',1,10)
+    assert len(calls)==1 and calls[0]['max_results']==10
+
+
+def test_official_x_canary_is_tried_only_when_token_exists(monkeypatch):
+    monkeypatch.setenv('X_BEARER_TOKEN','test-only')
+    class Raven:
+        name='raven'
+        def search(self,*args,**kwargs):
+            raise native.XUpstreamWarning('upstream')
+    class Official:
+        name='official'
+        def search(self,*args,**kwargs):
+            assert kwargs['probe']
+            return [{}]
+    monkeypatch.setattr(native,'x_search_adapter',lambda choice=None: Official() if choice else Raven())
+    result=native.canary()
+    assert result['status']=='healthy' and result['adapter']=='official'
+    assert result['earlier_probes']==[{'adapter':'raven','status':'failed','reason':'XUpstreamWarning'}]

@@ -37,8 +37,64 @@ class ApifyXSearch:
         return collect_discussions(payload,limit,wait_seconds,'X',collector('X',x_adapter=self.name),probe=probe)
 
 
+@dataclass(frozen=True)
+class OfficialXSearch:
+    name: str = 'official'
+
+    def search(self, query, limit, wait_seconds, *, probe=False):
+        token=os.getenv('X_BEARER_TOKEN') or os.getenv('OUTLOUD_X_BEARER_TOKEN')
+        if not token or os.getenv('OUTLOUD_CONVERSATION_START_ALLOWED')!='1':
+            raise ProviderNotConfigured('Official X search requires an enabled bearer token.')
+        if type(limit) is not int or not 1<=limit<=20:
+            raise ValueError('Official X search takes one bounded page.')
+        request_query=query.strip()+' lang:en -is:retweet'
+        if len(query.strip())<4 or len(request_query)>512:
+            raise ValueError('Official X search requires a bounded query.')
+        maximum=max(10,limit)
+        from provider_budget import release, settle_reservation
+        # The endpoint bills per returned post. Leave user/media expansions out.
+        unit=5_000
+        reservation=authorize('x-api-search',maximum*unit)
+        try:
+            response=httpx.get('https://api.x.com/2/tweets/search/recent',
+                params={'query':request_query,'max_results':maximum,'tweet.fields':'author_id,created_at,public_metrics'},
+                headers={'Authorization':'Bearer '+token},timeout=min(max(wait_seconds,5),25),follow_redirects=False)
+        except (httpx.ConnectError,httpx.ConnectTimeout,httpx.PoolTimeout):
+            release(reservation)
+            raise
+        if response.status_code in (400,401,402,403,429):release(reservation)
+        if not response.is_success:
+            raise ConversationUnavailable(f'Official X search returned HTTP {response.status_code}.')
+        data=response.json()
+        posts=data.get('data',[])
+        if not isinstance(posts,list) or len(posts)>maximum or (not posts and data.get('errors')):
+            raise ConversationUnavailable('Official X search did not return a usable result page.')
+        settle_reservation(reservation,len(posts)*unit,'x_api_usage')
+        rows=[]
+        for post in posts:
+            if not isinstance(post,dict):continue
+            identifier=str(post.get('id',''))
+            if not re.fullmatch(r'[0-9]{3,25}',identifier):continue
+            metrics=post.get('public_metrics') or {}
+            author=str(post.get('author_id',''))
+            rows.append({'url':'https://x.com/i/status/'+identifier,'text':post.get('text'),
+                 'created_at':post.get('created_at'),'author':{'username':'X user '+author} if author.isdecimal() else {},
+                 'likeCount':metrics.get('like_count'),'replyCount':metrics.get('reply_count'),
+                 'repostCount':metrics.get('retweet_count'),'viewCount':metrics.get('impression_count'),
+                 'data_source':'official_x_api'})
+        sources=normalize(rows,'X',limit)
+        for source in sources:
+            source['evidence']['provider']='x-api'
+            source['metrics']['provider']='x-api'
+        if not probe:
+            from research_providers import remember_public_sources
+            remember_public_sources(sources)
+        return sources
+
+
 def x_search_adapter(name=None):
-    return ApifyXSearch(name or os.environ.get('OUTLOUD_X_COLLECTOR','atomus'))
+    choice=name or os.environ.get('OUTLOUD_X_COLLECTOR','atomus')
+    return OfficialXSearch() if choice=='official' else ApifyXSearch(choice)
 
 
 def collector(platform,*,x_adapter=None):
@@ -136,7 +192,8 @@ def queries_for(project,platform='X',*,x_adapter=None):
     if path.exists():
         with sqlite3.connect(path,timeout=15) as db:
             if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='media_jobs'").fetchone():
-                check_recent_quota(db,platform,collector(platform,x_adapter=x_adapter)[1])
+                if platform!='X' or (x_adapter or os.getenv('OUTLOUD_X_COLLECTOR'))!='official':
+                    check_recent_quota(db,platform,collector(platform,x_adapter=x_adapter)[1])
     # Prefer separate concrete phrases grounded in the brief. Brand names
     # and generic intent suffixes are not substitutes for a customer task.
     from product_profile import terms
@@ -286,7 +343,7 @@ def search_input(query, limit=20, platform='X',*,x_adapter=None):
         return {'scrapeType':'search','targets':[query.strip()],'maxItems':limit,'searchType':'latest',
                 'start':(datetime.now(timezone.utc)-timedelta(days=30)).date().isoformat(),
                 'tweetLanguage':'en','excludeReposts':True,'findEmails':False,'includeAbout':False}
-    collector(platform,x_adapter=x_adapter)
+    if adapter!='official':collector(platform,x_adapter=x_adapter)
     return {'searchType':'search','searchQuery':query.strip(),'sortOrder':'Latest',
             'since':(datetime.now(timezone.utc)-timedelta(days=30)).date().isoformat(),
             'maxItems':limit,'language':'en'}
@@ -395,16 +452,29 @@ def discover(query,limit=20,wait_seconds=0,platform='X',*,x_adapter=None):
 
 
 def canary():
-    from provider_budget import BudgetExceeded
-    adapter=x_search_adapter()
-    try:
-        # Probe records must never enter the product corpus or the yield stats.
-        rows=adapter.search('weather forecast',1,25,probe=True)
-    except (BudgetExceeded,ProviderNotConfigured) as error:
-        return {'adapter':adapter.name,'status':'not_run','reason':type(error).__name__}
-    except Exception as error:
-        return {'adapter':adapter.name,'status':'failed','reason':type(error).__name__}
-    return {'adapter':adapter.name,'status':'healthy' if rows else 'empty','returned':len(rows)}
+    from provider_budget import BudgetExceeded, spend_scope
+    adapters=[x_search_adapter()]
+    if adapters[0].name!='official' and (os.getenv('X_BEARER_TOKEN') or os.getenv('OUTLOUD_X_BEARER_TOKEN')):
+        adapters.append(x_search_adapter('official'))
+    failures=[]
+    for adapter in adapters:
+        try:
+            # Probe records never enter the product corpus.
+            with spend_scope(lane='conversations'):
+                rows=adapter.search('weather forecast',1,25,probe=True)
+        except (BudgetExceeded,ProviderNotConfigured) as error:
+            result={'adapter':adapter.name,'status':'not_run','reason':type(error).__name__}
+        except Exception as error:
+            result={'adapter':adapter.name,'status':'failed','reason':type(error).__name__}
+        else:
+            if rows:
+                result={'adapter':adapter.name,'status':'healthy','returned':len(rows)}
+                if failures:result['earlier_probes']=failures
+                return result
+            result={'adapter':adapter.name,'status':'empty','returned':0}
+        failures.append(result)
+    result=failures[-1]
+    return {**result,'earlier_probes':failures[:-1]} if len(failures)>1 else result
 
 
 def discover_replies(url,limit=20,wait_seconds=0):

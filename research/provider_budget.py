@@ -79,7 +79,9 @@ def project_market(project):
 def project_budget(function):
     @wraps(function)
     def run(project, *args, **kwargs):
-        with market_budget(project_market(project)):
+        from research_retrieval import model_key
+        identity=model_key(project) if callable(getattr(project,'model_dump',None)) else None
+        with market_budget(project_market(project)), spend_scope(audit_project=_audit.get() or identity):
             return function(project, *args, **kwargs)
     return run
 
@@ -203,6 +205,16 @@ def reserve(path, provider, maximum_microusd, ceiling_microusd=None):
                 consumed = min(hold[0], maximum_microusd)
                 db.execute('UPDATE evaluation_budget_holds SET remaining=remaining-? WHERE id=?',
                            (consumed, _evaluation_hold.get()))
+        if provider == 'x-api-search':
+            project=_audit.get()
+            if not project:
+                raise BudgetExceeded('Official X reads require a project spend scope.')
+            used=db.execute("""SELECT COALESCE(SUM(reserved),0) FROM provider_spend
+                WHERE audit_project=? AND provider IN ('x-api-search','x-api-search-settlement') AND created>=?""",
+                (project,month_start())).fetchone()[0]
+            x_cap=int(os.getenv('OUTLOUD_X_PROJECT_BUDGET_MICROUSD','200000'))
+            if used+maximum_microusd>x_cap:
+                raise BudgetExceeded('The project reached its official X search budget.')
         check_capacity(db, maximum_microusd, market, monthly)
         identifier = uuid.uuid4().hex
         db.execute('INSERT INTO provider_spend(id,provider,reserved,market,lane,audit_project) VALUES(?,?,?,?,?,?)',

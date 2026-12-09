@@ -400,7 +400,7 @@ def _research_live(project,search,prior_candidates,on_progress,before_search,sco
         reusable,reuse_report=select_results(project,checked,require_evaluation=True,native_only=acquisition=='native')
         if on_progress and reusable:on_progress({'stage':'collecting','discover':[s for s in reusable if s['section']=='discover'],'conversations':[s for s in reusable if s['section']=='conversations']})
         # A complete checked mix can be served without another network search.
-        if reuse_report['launch_ready']:
+        if reuse_report['launch_ready'] and os.getenv('OUTLOUD_RESEARCH_FORCE_LIVE')!='1':
             return {'discover':[s for s in reusable if s['section']=='discover'],'conversations':[s for s in reusable if s['section']=='conversations'],'quality_report':reuse_report,'research_issues':[],
                 'limit':MAX_RESULTS,'lane_limits':dict(LANE_LIMITS),'mode':'collected_store','planning_mode':planning_mode,'search_version':VERSION,'category':project.category,'profile':profile_for(project),'checked':datetime.now(timezone.utc).isoformat(),
                 'coverage':{platform:sum(s['platform']==platform for s in reusable) for platform in ('Instagram','TikTok','X','Reddit')},'unavailable_platforms':[],
@@ -486,6 +486,7 @@ def _research_live(project,search,prior_candidates,on_progress,before_search,sco
     # The connected Apify free account permits five active runs. Leave one
     # slot free instead of launching six actors and losing a whole platform.
     x_canary=None
+    x_adapter=None
     conversation_candidates=[]
     early_checked=[]
     early_failures=list(planning_failures)
@@ -569,18 +570,21 @@ def _research_live(project,search,prior_candidates,on_progress,before_search,sco
         discussions=[]
         if can_plan_native and os.environ.get('OUTLOUD_CONVERSATION_START_ALLOWED')=='1':
             from native_conversations import discover as native_discussions,queries_for,ConversationUnavailable,initial_query_limit,candidate_limit
-            if provider['media'] and os.environ.get('APIFY_TOKEN'):
+            if (provider['media'] and os.environ.get('APIFY_TOKEN')) or os.getenv('X_BEARER_TOKEN') or os.getenv('OUTLOUD_X_BEARER_TOKEN'):
                 from native_conversations import canary
                 x_canary=canary()
-                if x_canary['status']=='failed':
-                    native_issues.append('The configured X adapter failed its canary search.')
+                if x_canary['status']=='healthy':
+                    x_adapter=x_canary['adapter']
+                else:
+                    native_issues.append('X unavailable. Conversations acquisition used Reddit only.')
             for platform in ('X','Reddit'):
-                if platform=='X' and x_canary and x_canary['status']=='failed':
+                if platform=='X' and x_canary and x_canary['status']!='healthy':
                     continue
                 try:
                     # Separate searches avoid one broad latest-results list
                     # exhausting the candidate pool. Each is budget-gated.
-                    queries = queries_for(project,platform)
+                    kwargs={'x_adapter':x_adapter} if platform=='X' and x_adapter else {}
+                    queries = queries_for(project,platform,**kwargs)
                     if platform == 'Reddit' and os.environ.get('OUTLOUD_GLOBAL_REDDIT_SEARCH') != '1':
                         from conversation_fill import scoped_queries
                         queries = scoped_queries(queries, brief, platform, observed=stored, project=project)
@@ -598,7 +602,13 @@ def _research_live(project,search,prior_candidates,on_progress,before_search,sco
         elif acquisition=='native':native_issues.append('Native Reddit/X acquisition is disabled; web search was not substituted.')
         def queue_discussion(platform,query):
             with spend_scope(lane='conversations'):
-                native[submit(pool,native_discussions,query,candidate_limit(platform),90,platform)]=(platform,'conversations',query)
+                if platform=='X' and x_adapter:
+                    from functools import partial
+                    fetch=partial(native_discussions,x_adapter=x_adapter)
+                    limit=candidate_limit(platform,x_adapter=x_adapter)
+                else:
+                    fetch,limit=native_discussions,candidate_limit(platform)
+                native[submit(pool,fetch,query,limit,90,platform)]=(platform,'conversations',query)
         for platform,queries in discussions:
             if queries:queue_discussion(platform,queries[0])
         for task in media_tasks:
@@ -738,13 +748,16 @@ def _research_live(project,search,prior_candidates,on_progress,before_search,sco
     # A failed or crowded fresh shortlist must not erase current-policy,
     # independently checked matches from the shared corpus. These decisions
     # were validated against this exact product and unchanged source text above.
-    selected,quality=select_results(project,reusable+early_checked+sources+conversation_checked,require_evaluation=config['enabled'] and config['evaluation'],native_only=acquisition=='native')
+    reddit_only=bool(os.getenv('OUTLOUD_RESEARCH_FORCE_LIVE')=='1' and x_canary and x_canary['status']!='healthy')
+    selection_options={'conversation_platforms':('Reddit',)} if reddit_only else {}
+    selected,quality=select_results(project,reusable+early_checked+sources+conversation_checked,
+        require_evaluation=config['enabled'] and config['evaluation'],native_only=acquisition=='native',**selection_options)
     if acquisition=='native':
         from conversation_fill import fill
         with spend_scope(lane='conversations'):
             selected,quality,filled,fill_issues=fill(project,selected,quality,on_progress,brief=brief,observed=conversation_candidates,evaluation_failures=evaluation_failures,
                                                   attempted={(platform,q) for platform,queries in discussions for q in queries},
-                                                  skip_x=bool(x_canary and x_canary['status']=='failed'))
+                                                  skip_x=bool(x_canary and x_canary['status']!='healthy'),x_adapter=x_adapter)
         collection_counts.extend(filled)
         native_issues.extend(fill_issues)
         from competitor_fill import fill as fill_competitors
@@ -765,6 +778,11 @@ def _research_live(project,search,prior_candidates,on_progress,before_search,sco
             selected,quality=select_results(project,selected+recovered,require_evaluation=True,native_only=acquisition=='native')
             recovered_ids={row['id'] for row in recovered}
             quality['rejected']=[row for row in prior_rejections if row['id'] not in recovered_ids]+quality['rejected']
+    if reddit_only:
+        previous=quality['rejected']
+        selected,quality=select_results(project,reusable+early_checked+sources+conversation_checked+selected,
+            require_evaluation=True,native_only=True,conversation_platforms=('Reddit',))
+        quality['rejected']=previous+quality['rejected']
     from native_conversations import query_yield
     checked_queries=cached_evaluations(project,conversation_candidates) if config['enabled'] and config['evaluation'] else []
     if callable(getattr(project,'model_dump',None)):

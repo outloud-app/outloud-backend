@@ -119,15 +119,8 @@ def rate(numerator, denominator):
     return f'{numerator}/{denominator} ({numerator/denominator:.1%})' if denominator else '—'
 
 
-def x_rate(collections, lane):
-    searches = [row for row in collections if row.get('platform')=='X' and row.get('lane')==lane and row.get('query')]
-    completed = [row for row in searches if row['status']=='completed']
-    upstream = sum(row.get('error_type')=='XUpstreamWarning' for row in searches)
-    return rate(sum(row['returned']==0 for row in completed)+upstream,len(completed)+upstream)
-
-
 def cost_cell(spend_by_kind):
-    return ' / '.join(currency(spend_by_kind.get(kind,0)) for kind in ('apify_receipt','gemini_usage','unsettled'))
+    return ' / '.join(currency(spend_by_kind.get(kind,0)) for kind in ('apify_receipt','gemini_usage','x_api_usage','unsettled'))
 
 
 def render(records, *, day, live, budget, prior_bound, finished):
@@ -142,6 +135,7 @@ def render(records, *, day, live, budget, prior_bound, finished):
         + ('New collection and evaluation were enabled for the configured providers.' if live else 'The run used cached evidence with paid execution disabled.'),
         '', f'Total incremental spend · {currency(totals.get("apify_receipt",0))} Apify receipts, '
         f'{currency(totals.get("gemini_usage",0))} Gemini token usage at standard rates, '
+        f'{currency(totals.get("x_api_usage",0))} official X usage at published rates, '
         f'{currency(totals.get("unsettled",0))} outstanding reservations. Maximum authorized for this run was {currency(budget)}.',
         '', (f'An earlier partial audit used up to {currency(prior_bound)}, including outstanding reservations. '
              f'The combined conservative authorization is {currency(budget+prior_bound)}.' if prior_bound else ''),
@@ -152,7 +146,7 @@ def render(records, *, day, live, budget, prior_bound, finished):
         '', 'Missing verdicts cover originals submitted for review, grouped by acquisition lane or initial routing. '
         'The X rate covers searches with a completed result or a confirmed upstream-warning empty response. '
         'Canaries and calls that never returned an observable result are reported separately. '
-        'Lane spend shows Apify receipts / Gemini metered usage / outstanding reservations. Shared planning and evaluation appear below each table. '
+        'Lane spend shows Apify receipts / Gemini metered usage / official X metered usage / outstanding reservations. Shared planning and evaluation appear below each table. '
         '[Apify run receipts](https://docs.apify.com/api/v2/actor-run-get) · '
         '[Gemini billing and failed requests](https://ai.google.dev/gemini-api/docs/billing#am-i-charged-for-failed-requests).',
         '']
@@ -162,7 +156,11 @@ def render(records, *, day, live, budget, prior_bound, finished):
         name,report = record['name'],record['report']
         retrieval = report.get('retrieval',{})
         collections = retrieval.get('native_collections',[])
-        lines.extend([f'## {name}', '', '| Lane | Exact | Adjacent | Category | Total | Missing verdicts | X empty searches | Spend (USD) |',
+        probe=retrieval.get('x_canary') or {}
+        status=('X available ('+probe['adapter']+')' if probe.get('status')=='healthy'
+                else 'X unavailable')
+
+        lines.extend([f'## {name}', '', '| Lane | Exact | Adjacent | Category | Total | Missing verdicts | X status | Spend (USD) |',
             '|---|---:|---:|---:|---:|---|---|---|'])
         for lane,label in LANES.items():
             tiers=report.get('tier_counts',{}).get(lane,{})
@@ -171,7 +169,7 @@ def render(records, *, day, live, budget, prior_bound, finished):
             (successes if total>=FLOOR else misses)[lane].append(name)
             missing=report.get('missing_verdicts',{}).get('lanes',{}).get(lane,{})
             lines.append(f'| {label} | {counts[0]} | {counts[1]} | {counts[2]} | {total} | '
-                f'{rate(missing.get("pending",0),missing.get("attempted",0))} | {x_rate(collections,lane)} | '
+                f'{rate(missing.get("pending",0),missing.get("attempted",0))} | {status if lane=='conversations' else '—'} | '
                 f'{cost_cell(record["spend"].get(lane,{}))} |')
         shared=record['spend'].get('shared',{})
         missing=report.get('missing_verdicts',{})
@@ -268,7 +266,8 @@ def main():
             OUTLOUD_MEDIA_START_ALLOWED='1' if args.live else '0', OUTLOUD_MEDIA_SEARCH_ALLOWED='1' if args.live else '0',
             OUTLOUD_CONVERSATION_START_ALLOWED='1' if args.live else '0', OUTLOUD_TIKTOK_EVALUATION_APPROVED='1' if args.live else '0',
             OUTLOUD_SOURCE_DISCOVERY='1' if args.live else '0', OUTLOUD_NATIVE_CONVERSATION_QUERY_LIMIT='1',
-            OUTLOUD_INITIAL_EVALUATION_BATCHES='1',
+            OUTLOUD_INITIAL_EVALUATION_BATCHES='1', OUTLOUD_RESEARCH_FORCE_LIVE='1' if args.live else '0',
+            OUTLOUD_X_PROJECT_BUDGET_MICROUSD='200000',
             OUTLOUD_EVALUATION_WORKER_ALLOWED='1' if args.live else '0',
             OUTLOUD_RESEARCH_FOREGROUND_RETRY_SECONDS=str(args.retry_window if args.live else 0),
         )
