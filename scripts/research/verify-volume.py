@@ -19,6 +19,8 @@ NAIROBI = ZoneInfo('Africa/Nairobi')
 LANES = {'discover':'For You','competitors':'Competitors','conversations':'Conversations'}
 TIERS = ('exact','adjacent','category')
 FLOOR = 15
+MAX_BUDGET = Decimal('15')
+PROJECT_MICROUSD = 1_500_000
 CASES = (
     ('Bible app','books','Finding relevant Bible passages and keeping a daily scripture reading plan',
      'A Bible study app with passage search, verse notes, bookmarks and daily scripture reading plans.',
@@ -90,11 +92,11 @@ def spend(project):
 def measure(case):
     from app import Project
     from live_discovery import ResearchUnavailable, research_live
-    from provider_budget import spend_scope
+    from provider_budget import spend_scope, track_budget_denials
     name,category,problem,description,keywords,competitors = case
     project = Project(name=name, category=category, problem=problem, description=description, keywords=keywords,
                       competitors=competitors, platform='Web', status='launched')
-    with spend_scope(audit_project=name):
+    with spend_scope(audit_project=name), track_budget_denials() as denials:
         try:
             output = research_live(project)
             report = output['quality_report']
@@ -105,7 +107,7 @@ def measure(case):
         except Exception as failure:
             report = {}
             error = type(failure).__name__
-    return {'name':name, 'report':report, 'error':error, 'spend':spend(name)}
+    return {'name':name, 'report':report, 'error':error, 'spend':spend(name), 'budget_denials':dict(denials)}
 
 
 def currency(amount):
@@ -143,8 +145,7 @@ def render(records, *, day, live, budget, prior_bound, finished):
         '', (f'An earlier partial audit used up to {currency(prior_bound)}, including outstanding reservations. '
              f'The combined conservative authorization is {currency(budget+prior_bound)}.' if prior_bound else ''),
         '', f'Each live project had a {currency(budget//len(CASES))} allowance and one initial review batch reserved before search. '
-        'One initial search per network was allowed, followed by the normal bounded expansion. '
-        'TikTok’s $0.50 start could not fit in the per-project allowance alongside evaluation capacity. '
+        'Competitors and Conversations have first access to the acquisition budget. '
         'The audit measured one refresh per brief under these acquisition limits. Scheduled market collection needs a longer observation window.'
         if live else '',
         '', 'Missing verdicts cover originals submitted for review, grouped by acquisition lane or initial routing. '
@@ -179,6 +180,10 @@ def render(records, *, day, live, budget, prior_bound, finished):
         if probe:
             lines.append(f'X canary · {probe["adapter"]} {probe["status"]}'
                          + (f' ({probe["reason"]}).' if probe.get('reason') else '.'))
+        if record.get('budget_denials'):
+            lines.append('Budget denials by lane · '+', '.join(
+                f'{LANES.get(lane,"Shared planning or review")} ({count})'
+                for lane,count in sorted(record['budget_denials'].items()))+'.')
         if record['error']:
             lines.append(f'Run outcome · {record["error"]}')
         lines.append('')
@@ -218,13 +223,16 @@ def render(records, *, day, live, budget, prior_bound, finished):
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--live',action='store_true',help='Allow bounded provider spend.')
-    parser.add_argument('--budget',type=Decimal,default=Decimal('5'),help='Total USD budget, up to 5.')
-    parser.add_argument('--prior-bound',type=Decimal,default=Decimal('0'),help='Maximum earlier spend to count against the same $5 limit.')
+    parser.add_argument('--budget',type=Decimal,default=MAX_BUDGET,help='Total USD budget, up to 15.')
+    parser.add_argument('--confirm-spend',action='store_true',help='Required for paid live runs.')
+    parser.add_argument('--prior-bound',type=Decimal,default=Decimal('0'),help='Maximum earlier spend to count against the same $15 limit.')
     parser.add_argument('--output',type=Path)
     args=parser.parse_args()
     if (not args.budget.is_finite() or not args.prior_bound.is_finite()
-            or args.prior_bound<0 or args.budget<=0 or args.budget+args.prior_bound>5):
-        parser.error('--budget must be positive and the combined budget and prior bound must be at most $5.')
+            or args.prior_bound<0 or args.budget<=0 or args.budget+args.prior_bound>MAX_BUDGET):
+        parser.error('--budget must be positive and the combined budget and prior bound must be at most $15.')
+    if args.live and not args.confirm_spend:
+        parser.error('--live requires --confirm-spend.')
     budget=int(args.budget*1_000_000) if args.live else 0
     prior_bound=int(args.prior_bound*1_000_000)
     load_private_config()
@@ -237,7 +245,7 @@ def main():
         scratch=Path(folder)
         provider_cache=scratch/'provider-cache.sqlite3'
         capture_corpus(original,provider_cache)
-        per_project=budget//len(CASES)
+        per_project=min(PROJECT_MICROUSD,budget//len(CASES))
         os.environ.update(
             OUTLOUD_PROVIDER_CACHE=str(provider_cache), OUTLOUD_BUDGET_DB=str(scratch/'provider-budget.sqlite3'),
             OUTLOUD_MONTHLY_BUDGET_MICROUSD=str(budget), OUTLOUD_MARKET_BUDGET_MICROUSD=str(per_project),
@@ -250,6 +258,11 @@ def main():
         )
         for key in ('OUTLOUD_RESERVATION_START_ROWID','OUTLOUD_GROSS_RESERVATION_MICROUSD'):
             os.environ.pop(key,None)
+        if args.live:
+            from research_providers import evaluation_models, gemini_reservation
+            one_batch=gemini_reservation(evaluation_models()[0],160_000,4096)
+            if 500_000+one_batch>per_project:
+                parser.error('The per-project allowance must fit a TikTok start and one evaluation batch.')
         # Initialize SQLite schemas before workers open independent connections.
         from provider_budget import setup
         with sqlite3.connect(scratch/'provider-budget.sqlite3') as db:

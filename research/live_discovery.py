@@ -521,12 +521,32 @@ def _research_live(project,search,prior_candidates,on_progress,before_search,sco
         early_checked.extend({**row,'evaluation':verdicts[row['id']]} for row in batch if row['id'] in verdicts)
         publish_checked([])
 
+    def native_media(task):
+        with spend_scope(lane=task['lane']):
+            rows=discover_native_media(task['phrases'],20,90,task['platform'],task['platform']=='Instagram')
+        return [{**row,'retrieved_for':task['lane']} for row in rows]
+
+    def finish_native(future, platform, lane, query):
+        detail={'query':query} if query is not None else {}
+        try:
+            rows=future.result()
+        except Exception as exc:
+            collection_counts.append({'platform':platform,'lane':lane,'returned':0,'status':'unavailable',
+                'http_status':getattr(getattr(exc,'response',None),'status_code',None),'error_type':type(exc).__name__,**detail})
+            from native_conversations import ConversationUnavailable
+            native_issues.append(str(exc) if isinstance(exc,ConversationUnavailable)
+                                 else f"{lane.capitalize()} collection on {platform} did not complete.")
+            return
+        sources.extend(rows)
+        if lane=='conversations':
+            conversation_candidates.extend(rows)
+        if query is not None:
+            detail['source_ids']=[source['id'] for source in rows]
+        collection_counts.append({'platform':platform,'lane':lane,'returned':len(rows),'status':'completed',**detail})
+        evaluate_early(rows)
+
     with ThreadPoolExecutor(max_workers=4) as pool:
-        def native_media(task):
-            with spend_scope(lane=task['lane']):
-                rows=discover_native_media(task['phrases'],20,90,task['platform'],task['platform']=='Instagram')
-            # Retrieval intent is provenance, not a substitute for evaluation.
-            return [{**row,'retrieved_for':task['lane']} for row in rows]
+        native={}
         # Native video search has a distinct authorization gate. Without it,
         # keep using already-collected public sources; never start paid runs.
         media_tasks=[]
@@ -541,8 +561,6 @@ def _research_live(project,search,prior_candidates,on_progress,before_search,sco
                     from native_collection import fallback_media_terms
                     native_terms=fallback_media_terms(project,brief)
                 media_tasks=media_plan({**native_terms,'brief':brief},project)
-                native={submit(pool,native_media,task):(task['platform'],task['lane'],task['phrases'][0])
-                        for task in media_tasks[:2]}
             except Exception:
                 native={};native_issues.append('Native search planning is temporarily unavailable.')
         else:
@@ -583,8 +601,9 @@ def _research_live(project,search,prior_candidates,on_progress,before_search,sco
                 native[submit(pool,native_discussions,query,candidate_limit(platform),90,platform)]=(platform,'conversations',query)
         for platform,queries in discussions:
             if queries:queue_discussion(platform,queries[0])
-        for task in media_tasks[2:]:
-            native[submit(pool,native_media,task)]=(task['platform'],task['lane'],task['phrases'][0])
+        for task in media_tasks:
+            if task['lane']=='competitors':
+                native[submit(pool,native_media,task)]=(task['platform'],task['lane'],task['phrases'][0])
         for platform,queries in discussions:
             for query in queries[1:]:queue_discussion(platform,query)
         futures={submit(pool,retrieve,platform,query):platform for platform,query in plan} if acquisition=='indexed' else {}
@@ -593,23 +612,7 @@ def _research_live(project,search,prior_candidates,on_progress,before_search,sco
             try:sources.extend(item for item in future.result() if item['platform']==platform)
             except Exception:failures.append(platform)
         for future in as_completed(native):
-            platform,lane,query=native[future]
-            detail={'query':query} if query is not None else {}
-            try:
-                rows=future.result()
-                sources.extend(rows)
-                if lane=='conversations':
-                    conversation_candidates.extend(rows)
-                if query is not None:
-                    detail['source_ids']=[source['id'] for source in rows]
-                collection_counts.append({'platform':platform,'lane':lane,'returned':len(rows),'status':'completed',**detail})
-            except Exception as exc:
-                collection_counts.append({'platform':platform,'lane':lane,'returned':0,'status':'unavailable',
-                                          'http_status':getattr(getattr(exc,'response',None),'status_code',None),'error_type':type(exc).__name__,**detail})
-                from native_conversations import ConversationUnavailable
-                native_issues.append(str(exc) if isinstance(exc,ConversationUnavailable) else 'Native source collection has not completed; only checked sources are shown.')
-            else:
-                evaluate_early(rows)
+            finish_native(future,*native[future])
     feeds = []
     if acquisition == 'native' and brief.get('subreddits'):
         from community_feeds import collect_communities
@@ -627,6 +630,12 @@ def _research_live(project,search,prior_candidates,on_progress,before_search,sco
             official_sources,competitor_report=collect_for_project(project, located=locations['publishers']) if locations.get('publishers') else collect_for_project(project)
         official_sources=merge_candidates(official_sources)
         sources.extend(official_sources)
+    # Settle the initial target-lane acquisitions before starting inspiration.
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        inspiration={submit(pool,native_media,task):task for task in media_tasks if task['lane']=='discover'}
+        for future in as_completed(inspiration):
+            task=inspiration[future]
+            finish_native(future,task['platform'],task['lane'],task['phrases'][0])
     evaluation_error=None
     from research_providers import configuration,evaluate,enrich_media,remembered_candidates,remember_public_sources
     config=configuration()
@@ -738,15 +747,15 @@ def _research_live(project,search,prior_candidates,on_progress,before_search,sco
                                                   skip_x=bool(x_canary and x_canary['status']=='failed'))
         collection_counts.extend(filled)
         native_issues.extend(fill_issues)
+        from competitor_fill import fill as fill_competitors
+        with spend_scope(lane='competitors'):
+            selected,quality,publisher_collections=fill_competitors(project,selected,quality,checked_sources=sources+conversation_checked,brief=brief,evaluation_failures=evaluation_failures)
+        collection_counts.extend(publisher_collections)
         from native_collection import fill_for_you
         used={(task['platform'],query.casefold()) for task in media_tasks for query in task['phrases']}
         with spend_scope(lane='discover'):
             selected,quality,extra_media=fill_for_you(project,brief,selected,quality,used,on_progress=on_progress)
         collection_counts.extend(extra_media)
-        from competitor_fill import fill as fill_competitors
-        with spend_scope(lane='competitors'):
-            selected,quality,publisher_collections=fill_competitors(project,selected,quality,checked_sources=sources+conversation_checked,brief=brief,evaluation_failures=evaluation_failures)
-        collection_counts.extend(publisher_collections)
     from native_conversations import query_yield
     checked_queries=cached_evaluations(project,conversation_candidates) if config['enabled'] and config['evaluation'] else []
     if callable(getattr(project,'model_dump',None)):

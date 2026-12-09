@@ -3,6 +3,8 @@ import os
 import sqlite3
 import time
 import uuid
+from collections import Counter
+from threading import Lock
 from contextlib import contextmanager
 from contextvars import ContextVar, copy_context
 from functools import wraps
@@ -12,7 +14,13 @@ from pathlib import Path
 
 
 class BudgetExceeded(Exception):
-    pass
+    def __init__(self, message='Research spending limit reached.'):
+        super().__init__(message)
+        self.lane = _lane.get()
+        denials = _denials.get()
+        if denials is not None:
+            with _denial_lock:
+                denials[self.lane] += 1
 
 
 class RefreshBudgetExceeded(BudgetExceeded):
@@ -23,6 +31,8 @@ _market = ContextVar('provider_market', default='unassigned')
 _evaluation_hold = ContextVar('evaluation_budget_hold', default=None)
 _lane = ContextVar('provider_lane', default='shared')
 _audit = ContextVar('provider_audit_project', default=None)
+_denials = ContextVar('provider_budget_denials', default=None)
+_denial_lock = Lock()
 APIFY_TERMINAL = {'SUCCEEDED', 'FAILED', 'ABORTED', 'TIMED-OUT'}
 
 
@@ -33,6 +43,16 @@ def market_budget(key):
         yield
     finally:
         _market.reset(token)
+
+
+@contextmanager
+def track_budget_denials():
+    denials = Counter()
+    token = _denials.set(denials)
+    try:
+        yield denials
+    finally:
+        _denials.reset(token)
 
 
 @contextmanager

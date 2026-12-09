@@ -111,3 +111,21 @@ def test_gemini_releases_completed_http_failures_but_not_client_read_timeouts(mo
         metered_gemini(timeout,model,'generateContent','gemini','test',body,1)
     with sqlite3.connect(budget.budget_path()) as db:
         assert budget.month_used(db)>0
+
+
+def test_tiktok_and_initial_review_fit_a_dollar_fifty(monkeypatch):
+    from research_providers import gemini_reservation
+    monkeypatch.setenv('OUTLOUD_AUDIT_PROJECT_MICROUSD','1500000')
+    monkeypatch.setenv('OUTLOUD_MARKET_BUDGET_MICROUSD','1500000')
+    path=budget.budget_path()
+    one_batch=gemini_reservation('gemini-3.5-flash-lite',160_000,4096)
+    with budget.track_budget_denials() as denials, budget.market_budget('audit-market'):
+        with budget.spend_scope(audit_project='Calorie tracker'), budget.hold_evaluation(one_batch):
+            with budget.spend_scope(lane='competitors'):
+                budget.reserve(path,'apify-search',500_000)
+            with budget.spend_scope(lane='conversations'):
+                with pytest.raises(budget.BudgetExceeded) as caught:
+                    budget.reserve(path,'apify-native-reddit-search',1_000_000)
+                assert caught.value.lane=='conversations'
+            budget.reserve(path,'gemini',one_batch)
+        assert dict(denials)=={'conversations':1}
