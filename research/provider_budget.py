@@ -1,5 +1,6 @@
 """Durable monthly reservations and provider settlement."""
 import os
+import re
 import sqlite3
 import time
 import uuid
@@ -275,12 +276,49 @@ def settle_run(run_id, owner, receipt):
             db.execute('UPDATE apify_budget_runs SET actual=? WHERE run_id=?', (actual, run_id))
 
 
+def refresh_audit_apify_receipts():
+    """Refresh linked receipts for this audit brief without starting any actors."""
+    project = _audit.get()
+    token = os.environ.get('APIFY_TOKEN')
+    if not project or not token or not Path(budget_path()).is_file():
+        return
+    from concurrent.futures import ThreadPoolExecutor
+    import httpx
+    from native_conversations import credential_fingerprint
+
+    owner = credential_fingerprint()
+    with sqlite3.connect(budget_path(), timeout=10) as db:
+        setup(db)
+        runs = db.execute("""SELECT r.run_id FROM apify_budget_runs r
+            JOIN provider_spend s ON r.reservation=s.id
+            WHERE r.owner=? AND r.actual IS NULL AND s.audit_project=?
+            ORDER BY s.reserved DESC LIMIT 20""", (owner, project)).fetchall()
+
+    def read(run_id):
+        if not re.fullmatch(r'[A-Za-z0-9]+', run_id):
+            return
+        try:
+            response = httpx.get('https://api.apify.com/v2/actor-runs/'+run_id,
+                                 headers={'Authorization':'Bearer '+token}, timeout=5, follow_redirects=False)
+            response.raise_for_status()
+            receipt = response.json().get('data')
+        except (httpx.HTTPError, ValueError, AttributeError):
+            return
+        if isinstance(receipt, dict):
+            settle_run(run_id, owner, receipt)
+
+    if runs:
+        with ThreadPoolExecutor(max_workers=4) as workers:
+            list(workers.map(read, (row[0] for row in runs)))
+
+
 def gemini_rates(model):
     """Standard text rates in USD per million tokens (input, cached input, output)."""
     if model == 'gemini-3.8-flash':
         rates = ('0.75', '0.075', '3.75') if month_start() < '2027-01-01' else ('1.50', '0.15', '7.50')
     else:
         rates = {
+            'gemini-3.1-flash-lite': ('0.25', '0.025', '1.50'),
             'gemini-3.5-flash-lite': ('0.30', '0.03', '2.50'),
             'gemini-embedding-001': ('0.15', '0.15', '0'),
         }.get(model)

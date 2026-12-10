@@ -226,7 +226,8 @@ def test_query_yield_counts_only_checked_verdicts_and_delivered_conversations():
     checked=[{'id':'off_topic','evaluation':{'intent':'irrelevant'}}]
     selected=[{'id':'hit','intent':'conversations'},{'id':'publisher','intent':'competitors'}]
     assert native.query_yield(queries,checked,selected)==[
-        {'query':'food diary','platform':'Reddit','returned':4,'irrelevant':1,'accepted':1,'status':'completed'}]
+        {'query':'food diary','platform':'Reddit','returned':4,'unique_originals':4,'reviewed':1,
+         'irrelevant':1,'accepted':1,'status':'completed'}]
 
 
 def test_scoped_reddit_queries_use_provider_community_filter(monkeypatch):

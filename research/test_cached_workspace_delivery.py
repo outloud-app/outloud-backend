@@ -59,3 +59,15 @@ def test_empty_project_opens_verified_corpus_without_network_and_survives_restar
         assert result['refresh']['provider_calls']==0
         assert not result['quality_report']['launch_ready']
         assert client.get('/health').json()['search_provider']=='collected_store'
+
+
+def test_desktop_revalidation_keeps_provider_state_and_grounded_context():
+    previous={'stopping_condition':'apify_monthly_capacity','acquisition_blocker':'apify_monthly_capacity',
+              'product_context':{'customer_problem':'Track exam revision schedules.'},
+              'retrieval':{'native_collections':[{'platform':'Reddit','status':'unavailable'}]}}
+    refreshed={'lane_counts':{'conversations':2}}
+    app.preserve_research_diagnostics(refreshed,{'quality_report':previous})
+    assert refreshed['stopping_condition']=='apify_monthly_capacity'
+    assert refreshed['product_context']==previous['product_context']
+    assert refreshed['retrieval']['native_collections'][0]['lane']=='unknown'
+    assert refreshed['lane_counts']=={'conversations':2}

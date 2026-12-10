@@ -216,10 +216,10 @@ def test_native_research_publishes_checked_cards_while_another_collector_runs(mo
 
     def collect(phrases, limit, wait, platform, keyword):
         if platform == 'Instagram':
-            return [post.copy()]
+            return providers.CollectionRows([post.copy(),post.copy()],raw=4)
         if appeared.wait(timeout=3):
             slow_collector_finished.set()
-        return []
+        return providers.CollectionRows([],raw=0)
 
     def publish(snapshot):
         snapshots.append(snapshot)
@@ -250,3 +250,79 @@ def test_native_research_publishes_checked_cards_while_another_collector_runs(mo
     assert slow_collector_finished.is_set()
     assert any(snapshot['discover'] for snapshot in snapshots)
     assert [source['id'] for source in result['discover']] == [post['id']]
+    funnel=result['quality_report']['retrieval']['lane_funnel']['discover']
+    assert [funnel[field] for field in ('raw_rows','normalized_rows','unique_originals','published')]==[4,2,1,1]
+
+
+def test_deficit_order_serves_thin_lanes_before_a_lane_above_the_floor():
+    from live_discovery import deficient_lanes
+    assert deficient_lanes({'discover':30,'competitors':5,'conversations':2})==('conversations','competitors')
+    assert deficient_lanes({'discover':28,'competitors':17,'conversations':15})==()
+
+
+def test_final_selection_prefers_refined_reviews_and_keeps_unreviewed_carried_posts(monkeypatch):
+    from datetime import datetime, timezone
+    import live_discovery
+    import research_retrieval
+    import competitor_accounts
+
+    monkeypatch.setenv('OUTLOUD_RETRIEVAL_MODE','native')
+    monkeypatch.setenv('OUTLOUD_RESEARCH_CACHE_ONLY','0')
+    monkeypatch.setenv('OUTLOUD_PAID_RESEARCH','0')
+    for flag in ('OUTLOUD_MEDIA_SEARCH_ALLOWED','OUTLOUD_CONVERSATION_START_ALLOWED','OUTLOUD_SOURCE_DISCOVERY'):
+        monkeypatch.setenv(flag,'0')
+    now=datetime.now(timezone.utc).isoformat()
+    posts=[]
+    for label in ('reviewed','carried'):
+        quote=f'The {label} demo shows using a phone for a lost television remote.'
+        posts.append({'id':label,'platform':'Instagram','url':f'https://instagram.com/p/{label}/',
+                      'kind':'Video','title':quote,'summary':quote,'author':label,
+                      'published_at':now,'section':'discover','competitor':False,
+                      'metrics':{'provider':'apify','checked_at':now,'views':12000},
+                      'evidence':{'type':'original_platform_post'}})
+    earlier={row['id']:{'provider':'gemini','checked_at':now,'intent':'creative_reference',
+                       'relevance':.9,'evidence_quote':row['title']} for row in posts}
+    refined={**earlier['reviewed'],'intent':'irrelevant','relevance':.1}
+    planned=False
+
+    def plan(project):
+        nonlocal planned
+        planned=True
+        return {'for_you':['phone remote demo']}
+
+    def cached(project,sources):
+        verdicts={'reviewed':refined} if planned else earlier
+        return [{**row,'evaluation':verdicts[row['id']]} for row in sources if row['id'] in verdicts]
+
+    monkeypatch.setattr(providers,'configuration',lambda:{'enabled':True,'evaluation':True})
+    monkeypatch.setattr(providers,'gemini_daily_resume_at',lambda:None)
+    monkeypatch.setattr(providers,'remembered_candidates',lambda project:posts)
+    monkeypatch.setattr(providers,'remember_public_sources',lambda sources:None)
+    monkeypatch.setattr(providers,'cached_evaluations',cached)
+    monkeypatch.setattr(providers,'search_brief',plan)
+    monkeypatch.setattr(providers,'evaluate',lambda project,sources,**kwargs:{'reviewed':refined})
+    monkeypatch.setattr(providers,'enrich_media',lambda sources:(sources,[]))
+    monkeypatch.setattr(research_retrieval,'shortlist',lambda project,sources:(sources,{}))
+    monkeypatch.setattr(competitor_accounts,'collect_for_project',lambda project:([],{}))
+
+    result=live_discovery.research_live(product())
+
+    assert [row['id'] for row in result['discover']]==['carried']
+
+
+def test_known_review_daily_limit_stops_before_native_actor_starts(monkeypatch):
+    import time
+    import live_discovery
+    import native_access
+
+    retry_at=time.time()+7200
+    monkeypatch.setenv('OUTLOUD_RETRIEVAL_MODE','native')
+    monkeypatch.setenv('OUTLOUD_MEDIA_SEARCH_ALLOWED','1')
+    monkeypatch.setattr(providers,'configuration',lambda:{'enabled':True,'evaluation':True})
+    monkeypatch.setattr(providers,'gemini_daily_resume_at',lambda:retry_at)
+    monkeypatch.setattr(native_access,'require',lambda:pytest.fail('Provider intake must wait for the evaluation quota'))
+    monkeypatch.setattr(providers,'search_brief',lambda project:pytest.fail('Do not plan with a confirmed daily quota outage'))
+    with pytest.raises(live_discovery.ResearchUnavailable) as stopped:
+        live_discovery.research_live(product())
+    assert stopped.value.quality_report['stopping_condition']=='gemini_daily_quota'
+    assert stopped.value.quality_report['evaluation_retry_at']==retry_at

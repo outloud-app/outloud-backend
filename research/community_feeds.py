@@ -34,12 +34,14 @@ class PostText(HTMLParser):
 
 def parse_feed(xml, now=None):
     from live_discovery import post_identity, plain_excerpt
+    from research_providers import CollectionRows
     if len(xml.encode()) > 750_000 or '<!DOCTYPE' in xml.upper() or '<!ENTITY' in xml.upper():
         raise ValueError('Unsupported public feed.')
     now = now or datetime.now(timezone.utc)
     results = []
     root = ET.fromstring(xml)
-    for entry in root.findall(ATOM+'entry')[:25]:
+    entries = root.findall(ATOM+'entry')
+    for entry in entries[:25]:
         link = next((link.get('href', '') for link in entry.findall(ATOM+'link') if link.get('rel', 'alternate') == 'alternate'), '')
         identity = post_identity(link)
         if not identity or identity[0] != 'Reddit':
@@ -75,12 +77,13 @@ def parse_feed(xml, now=None):
             'evidence': {'type': 'original_platform_post', 'provider': 'reddit_public_feed',
                          'engagement_verified': False, 'excerpt': False},
         })
-    return results
+    return CollectionRows(results,raw=len(entries))
 
 
 def fetch_recent(community):
     global _retry_after
     from research_retrieval import connect
+    from research_providers import CollectionRows
     if not re.fullmatch(r'[A-Za-z0-9_]{2,40}', community):
         raise ValueError('Invalid community name.')
     key = community.lower()
@@ -89,7 +92,7 @@ def fetch_recent(community):
         now = time.monotonic()
         cached = _cache.get(key)
         if cached and now-cached[0] < 900:
-            return [dict(item) for item in cached[1]]
+            return CollectionRows((dict(item) for item in cached[1]),raw=cached[1].raw)
         with connect() as db:
             db.execute('CREATE TABLE IF NOT EXISTS community_feed_cache(community TEXT PRIMARY KEY,data TEXT,checked REAL)')
             db.execute('CREATE TABLE IF NOT EXISTS community_feed_state(name TEXT PRIMARY KEY,value REAL)')
@@ -97,7 +100,8 @@ def fetch_recent(community):
             retry = db.execute("SELECT value FROM community_feed_state WHERE name='retry_after'").fetchone()
         if stored:
             import json
-            return json.loads(stored[0])
+            data=json.loads(stored[0])
+            return CollectionRows(data['rows'],raw=data['raw']) if isinstance(data,dict) else data
         if now < _retry_after or retry and time.time() < retry[0]:
             raise FeedUnavailable('Public community feeds are temporarily rate-limited.')
         response = httpx.get('https://www.reddit.com/r/'+community+'/new/.rss',
@@ -114,31 +118,52 @@ def fetch_recent(community):
         results = parse_feed(response.text)
         import json
         with connect() as db:
-            db.execute('INSERT OR REPLACE INTO community_feed_cache VALUES(?,?,?)', (key,json.dumps(results),time.time()))
+            db.execute('INSERT OR REPLACE INTO community_feed_cache VALUES(?,?,?)',
+                       (key,json.dumps({'rows':results,'raw':results.raw}),time.time()))
             db.execute('DELETE FROM community_feed_cache WHERE checked<?', (time.time()-86400,))
         if len(_cache) >= 100:
             _cache.pop(next(iter(_cache)))
         _cache[key] = (time.monotonic(), results)
-        return [dict(item) for item in results]
+        return CollectionRows((dict(item) for item in results),raw=results.raw)
 
 
-def collect_communities(project, names, limit=3):
+def ranked_communities(project, names):
+    """Keep verified producers in rotation while testing unexplored communities."""
     from live_discovery import cache_key
     from research_retrieval import connect
-    key = cache_key(project)
     valid = list(dict.fromkeys(name.lower() for name in names
                               if isinstance(name, str) and re.fullmatch(r'[A-Za-z0-9_]{2,40}', name)))
-    observations = []
     if not valid:
-        return observations
+        return []
     with connect() as db:
         db.execute('CREATE TABLE IF NOT EXISTS subreddit_yield(project TEXT, community TEXT, checked REAL, '
                    'fetched INTEGER, accepted INTEGER, PRIMARY KEY(project, community))')
-        previous = dict(db.execute('SELECT community, checked FROM subreddit_yield WHERE project=?', (key,)))
-    for name in sorted(valid, key=lambda name: previous.get(name, 0))[:limit]:
+        history = {name:(checked,fetched,accepted) for name,checked,fetched,accepted in db.execute(
+            'SELECT community,checked,fetched,accepted FROM subreddit_yield WHERE project=?', (cache_key(project),))}
+    def yield_score(name):
+        checked,fetched,accepted=history.get(name,(0,0,0))
+        return (-accepted/max(1,fetched),checked)
+    ranked=sorted(valid,key=yield_score)
+    unexplored=[name for name in ranked if name not in history]
+    if unexplored and ranked[0] in history:
+        ranked.remove(unexplored[0])
+        ranked.insert(1,unexplored[0])
+    return ranked
+
+
+def collect_communities(project, names, limit=3, *, exclude=()):
+    from live_discovery import cache_key
+    from research_retrieval import connect
+    from research_providers import CollectionRows
+    key=cache_key(project)
+    observations=[]
+    ranked=ranked_communities(project,names)
+    for name in [name for name in ranked if name not in exclude][:limit]:
         try:
-            rows = [row for row in fetch_recent(name) if
-                    re.match(r'https://(?:www\.)?reddit\.com/r/' + re.escape(name) + r'/', row['url'], re.I)]
+            fetched=fetch_recent(name)
+            rows=CollectionRows((row for row in fetched if
+                    re.match(r'https://(?:www\.)?reddit\.com/r/' + re.escape(name) + r'/', row['url'], re.I)),
+                    raw=getattr(fetched,'raw',None),normalized=len(fetched))
             status = 'completed'
         except FeedUnavailable:
             observations.append((name, [], 'unavailable'))

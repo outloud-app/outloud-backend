@@ -2,9 +2,11 @@
 """Measure the native pipeline with real sources and an isolated provider budget."""
 import argparse
 from collections import Counter
+from contextlib import nullcontext
 from html import escape
 from datetime import datetime
 from decimal import Decimal
+import json
 import os
 from pathlib import Path
 import shlex
@@ -93,34 +95,57 @@ def spend(project):
 
 def apify_capacity_blocked(report):
     retrieval=report.get('retrieval',{})
+    probe=retrieval.get('x_canary') or {}
     return (report.get('acquisition_blocker')=='apify_monthly_capacity'
-            or (retrieval.get('x_canary') or {}).get('reason')=='NativeCapacityUnavailable'
+            or any(item.get('reason')=='NativeCapacityUnavailable' for item in [probe,*probe.get('earlier_probes',[])])
             or any(item.get('error_type')=='NativeCapacityUnavailable' for item in retrieval.get('native_collections',[]))
             or any(item.get('reason')=='NativeCapacityUnavailable'
                    for item in retrieval.get('competitor_accounts',{}).get('unavailable',[])))
 
 
-def stopped_record(name):
+def stopped_record(name, blocker='apify_monthly_capacity'):
     from research_providers import gemini_limits
-    return {'name':name, 'report':{'acquisition_blocker':'apify_monthly_capacity'}, 'error':'Apify monthly account allowance reached.',
+    message={'apify_monthly_capacity':'Apify monthly account allowance reached.',
+             'gemini_daily_quota':'Configured Gemini models reached their daily evaluation quotas.'}[blocker]
+    return {'name':name, 'report':{'acquisition_blocker':blocker}, 'error':message,
             'spend':{}, 'gemini':{}, 'gemini_limits':gemini_limits(),
             'conversation_evidence':[], 'accepted_conversations':{}}
 
 
-def measure(case):
+def preflight():
+    from native_conversations import canary
+    from provider_budget import refresh_audit_apify_receipts, spend_scope
+    name='Shared native capacity check'
+    with spend_scope(audit_project=name):
+        outcome=canary()
+        refresh_audit_apify_receipts()
+    return {'x_canary':outcome,'spend':spend(name)}
+
+
+def measure(case, *, x_health=None, full_evidence=False):
     from app import Project
     from live_discovery import ResearchUnavailable, research_live
-    from provider_budget import spend_scope, track_budget_denials
+    from provider_budget import refresh_audit_apify_receipts, spend_scope, track_budget_denials
     from research_providers import gemini_limits, gemini_run_metrics, review_evidence
     name,category,problem,description,keywords,competitors = case
     project = Project(name=name, category=category, problem=problem, description=description, keywords=keywords,
                       competitors=competitors, platform='Web', status='launched')
     accepted={}
-    with spend_scope(audit_project=name), track_budget_denials() as denials, gemini_run_metrics() as gemini, review_evidence(name=='Calorie tracker') as trace:
+    published=[]
+    started=time.monotonic()
+    first_useful=None
+    def progress(snapshot):
+        nonlocal first_useful
+        if first_useful is None and (snapshot.get('discover') or snapshot.get('conversations')):
+            first_useful=round(time.monotonic()-started,2)
+    with spend_scope(audit_project=name), track_budget_denials() as denials, gemini_run_metrics() as gemini, review_evidence(full_evidence or name=='Calorie tracker',all_lanes=full_evidence) as trace:
         try:
-            output = research_live(project)
+            output = research_live(project,on_progress=progress,x_health=x_health)
             report = output['quality_report']
             accepted={row['url']:row['match_tier'] for row in output['conversations']}
+            published=[row for lane in ('discover','conversations') for row in output[lane]]
+            if published:
+                progress(output)
             error = None
         except ResearchUnavailable as failure:
             report = failure.quality_report
@@ -128,7 +153,22 @@ def measure(case):
         except Exception as failure:
             report = {}
             error = type(failure).__name__
-    return {'name':name, 'report':report, 'error':error, 'spend':spend(name), 'budget_denials':dict(denials), 'gemini':gemini, 'gemini_limits':gemini_limits(), 'conversation_evidence':list(trace.values()), 'accepted_conversations':accepted}
+        if os.getenv('OUTLOUD_RESEARCH_FORCE_LIVE')=='1':
+            refresh_audit_apify_receipts()
+    samples={}
+    for row in sorted(published,key=lambda row:row['url']):
+        lane=row['intent']
+        if len(samples.setdefault(lane,[]))<4:
+            samples[lane].append({'url':row['url'],'tier':row['match_tier'],'platform':row['platform'],
+                'evidence':(row.get('evaluation') or {}).get('evidence_quote','')})
+    return {'name':name, 'report':report, 'error':error, 'spend':spend(name), 'budget_denials':dict(denials),
+            'gemini':gemini, 'gemini_limits':gemini_limits(),
+            'conversation_evidence':[row for row in trace.values() if row['platform'] in ('Reddit','X')],
+            **({'review_evidence':list(trace.values()),'published':[
+                {field:row[field] for field in ('id','url','intent','match_tier','platform')} for row in published]}
+                if full_evidence else {}),
+            'accepted_conversations':accepted,'samples':samples,'elapsed_seconds':round(time.monotonic()-started,2),
+            'first_useful_seconds':first_useful}
 
 
 def currency(amount):
@@ -147,13 +187,81 @@ def table_text(value):
     return escape(' '.join(str(value or '').split()),quote=False).replace('|','&#124;').replace('[','&#91;').replace(']','&#93;')
 
 
+def render_funnel(report):
+    retrieval=report.get('retrieval',{})
+    lines=[]
+    if context:=report.get('product_context'):
+        lines.extend([
+            f'Customer problem ({table_text(context["problem_source"])}) · {table_text(context["customer_problem"])}',
+            f'Customer job · {table_text(context["product_job"])}',
+            'Supported capabilities · '+(', '.join(map(table_text,context['features'])) or 'none evidenced'),
+            'Problem groups · '+(', '.join(map(table_text,context['problem_groups']+context['secondary_problems'])) or 'none evidenced'),
+        ])
+        if uncertain:=context.get('uncertain'):
+            lines.append('Unverified inferences · '+table_text(', '.join(value for values in uncertain.values() for value in values)))
+    if provider:=report.get('provider_configuration'):
+        lines.append('Provider configuration · '+', '.join(f'{key}={str(value).lower()}' for key,value in provider.items())+'.')
+    if stop:=report.get('stopping_condition'):
+        lines.append('Stopping condition · '+table_text(stop)+'.')
+    if corpus:=retrieval.get('corpus'):
+        lines.append('Corpus · '+', '.join(f'{key.replace("_"," ")} {value}' for key,value in corpus.items())+'.')
+    if funnel:=retrieval.get('lane_funnel'):
+        lines.extend(['','| Lane | Raw rows | Normalized rows | Unique originals | Initial shortlist | Completed reviews | Missing | Queued | Qualified | Published |',
+                    '|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|'])
+        for lane,data in funnel.items():
+            verdicts=report.get('missing_verdicts',{}).get('lanes',{}).get(lane,{})
+            raw=data['raw_rows'] if data['raw_rows'] is not None else '—'
+            if data['responses_without_raw_count']:
+                raw=f'{raw} ({data["responses_without_raw_count"]} responses uncounted)'
+            cells=[LANES[lane],raw,data['normalized_rows'],data['unique_originals'],data['shortlisted'],
+                   verdicts.get('completed',0),verdicts.get('missing',0),verdicts.get('queued',0),data['qualified'],data['published']]
+            lines.append('| '+' | '.join(map(str,cells))+' |')
+        for lane,data in funnel.items():
+            for gate,reasons in data['rejections'].items():
+                if reasons:
+                    lines.append(f'- {LANES[lane]} {gate} rejections · '+', '.join(
+                        f'{table_text(reason).rstrip(".")} ({count})' for reason,count in sorted(reasons.items(),key=lambda item:-item[1]))+'.')
+    if retrieval:
+        lines.extend(['','Suggested communities · '+(', '.join(map(table_text,retrieval.get('suggested_communities',[]))) or 'none')+'.',
+                      'Attempted communities · '+(', '.join(map(table_text,retrieval.get('searched_communities',[]))) or 'none')+'.'])
+    accounts=retrieval.get('competitor_accounts',{})
+    collections=retrieval.get('native_collections',[])
+    names=list(dict.fromkeys([*accounts.get('competitors_given',[]),*accounts.get('competitors_discovered',[]),
+        *(name for row in collections for name in row.get('competitors_identified',[]))]))
+    verified=[*accounts.get('accounts_verified',[]),*(account for row in collections for account in row.get('accounts_verified',[]))]
+    if names:
+        lines.append('Competitors considered · '+', '.join(map(table_text,names))+'.')
+    if verified:
+        lines.append('Verified accounts · '+', '.join(dict.fromkeys(
+            f'{table_text(item["competitor"])} / {table_text(item["platform"])} / @{table_text(item["handle"])}'
+            for item in verified))+'.')
+    for query in retrieval.get('source_discovery',{}).get('executed_queries',[]):
+        lines.append(f'- Source discovery · {table_text(query)}')
+    for attempt in collections:
+        query=(', '.join(attempt.get('phrases') or []) or attempt.get('query') or attempt.get('seed_url') or attempt.get('competitor') or '')
+        if query or attempt.get('error_type'):
+            label=LANES.get(attempt.get('lane'), 'Shared')
+            status=table_text(attempt.get('error_type') or attempt['status'])
+            lines.append(f'- {label} / {table_text(attempt["platform"])} · {table_text(query)} · {status}, {attempt["returned"]} accepted by normalization.')
+    failures=Counter()
+    for failure in report.get('evaluation_failures',[]):
+        lanes=failure.get('lanes') or {failure.get('lane','shared'):failure.get('sources',0)}
+        for lane,count in lanes.items():
+            failures[lane,failure['type']]+=count
+    for (lane,kind),count in sorted(failures.items()):
+        lines.append(f'- {LANES.get(lane,lane)} evaluation · {table_text(kind)} ({count} candidate reviews).')
+    return lines
+
+
 def calorie_evidence(record):
     report=record['report']
     accepted=record['accepted_conversations']
     reasons={}
     for rejection in report.get('rejected',[]):
         reasons.setdefault(rejection['id'],set()).add(rejection['reason'])
-    queries=report.get('retrieval',{}).get('conversation_source_queries',{})
+    retrieval=report.get('retrieval',{})
+    queries=retrieval.get('conversation_source_queries',{})
+    canary=retrieval.get('x_canary') or {}
     stats=Counter()
     table=[]
     for row in sorted(record['conversation_evidence'],key=lambda row:(not bool(row['verdict']),row['url'])):
@@ -177,6 +285,10 @@ def calorie_evidence(record):
         elif why:
             label='Rejected'
             group='Publication gate'
+        elif row.get('platform')=='X' and canary and canary['status']!='healthy':
+            label='Excluded from Reddit-only result'
+            group='X unavailable'
+            why=['X originals from the corpus are outside this rerun’s Conversations results.']
         else:
             label='Reviewed'
             group='Unpublished without a recorded rejection'
@@ -196,33 +308,43 @@ def calorie_evidence(record):
     ]
 
 
-def render(records, *, day, live, budget, prior_bound, finished):
+def render(records, *, day, live, budget, prior_bound, finished, total_cases=len(CASES),cold_start=False,
+           shared_preflight=None, per_project=None):
     totals = {}
     for record in records:
         for lane in record['spend'].values():
             for kind,value in lane.items():
                 totals[kind] = totals.get(kind,0)+value
+    if shared_preflight:
+        for lane in shared_preflight['spend'].values():
+            for kind,value in lane.items():
+                totals[kind]=totals.get(kind,0)+value
+    preflight_blocked=bool(shared_preflight and apify_capacity_blocked({'retrieval':shared_preflight}))
+    if per_project is None:
+        per_project=budget//total_cases if cold_start else min(PROJECT_MICROUSD,budget//total_cases)
     blocked=[record['name'] for record in records if apify_capacity_blocked(record['report'])]
-    unmeasured=[record['name'] for record in records if record['name'] in blocked and 'tier_counts' not in record['report']]
+    unmeasured=[record['name'] for record in records if record['error'] and 'tier_counts' not in record['report']]
+    capacity_unmeasured=[name for name in unmeasured if name in blocked]
     lines = [f'# Research volume verification · {day}', '',
-        f'Apify account allowance reached · {len(unmeasured)} briefs without a result.' if finished and blocked else
-        f'{"Completed" if finished else "In progress"} · {len(records)}/{len(CASES)} project outcomes recorded.',
-        '', 'All runs used the backend research entry point and real public records in an isolated copy of the corpus. '
-        + ('New collection and evaluation were enabled for the configured providers.' if live else 'The run used cached evidence with paid execution disabled.'),
+        f'Apify account allowance reached · {len(capacity_unmeasured)} briefs without a result.' if finished and blocked else
+        f'{"Completed" if finished else "In progress"} · {len(records)}/{total_cases} project outcomes recorded.',
+        '', ('The shared provider check stopped the audit before any project collection or evaluation.'
+             if preflight_blocked else 'The verifier used the application research entry point. '
+             + ('Each project used its own empty provider store.' if cold_start else 'The run used an isolated copy of the local corpus.')
+             + (' New collection and evaluation were enabled.' if live else ' Paid execution was disabled.')),
         '', f'Total incremental spend · {currency(totals.get("apify_receipt",0))} Apify receipts, '
         f'{currency(totals.get("gemini_usage",0))} Gemini token usage at standard rates, '
         f'{currency(totals.get("x_api_usage",0))} official X usage at published rates, '
         f'{currency(totals.get("unsettled",0))} outstanding reservations. Maximum authorized for this run was {currency(budget)}.',
         '', (f'An earlier partial audit used up to {currency(prior_bound)}, including outstanding reservations. '
              f'The combined conservative authorization is {currency(budget+prior_bound)}.' if prior_bound else ''),
-        '', f'Each live project had a {currency(budget//len(CASES))} allowance and one initial review batch reserved before search. '
+        '', f'Each live project had a {currency(per_project)} allowance and one initial review batch reserved before search. '
         'Competitors and Conversations have first access to the acquisition budget. '
         'The audit starts up to three scoped Conversations searches and one initial Competitors search per media platform. '
-        'The audit measured one refresh per brief under these acquisition limits. Scheduled market collection needs a longer observation window.'
-        if live else '',
+        'The audit measured one refresh per brief under these acquisition limits.'
+        if live and not preflight_blocked else '',
         '', 'Missing verdicts cover originals submitted for review, grouped by acquisition lane or initial routing. '
-        'When no X canary succeeds, the Conversations lane uses Reddit only. '
-        'Two retained Raven runs completed at the actor level while their logs recorded an unavailable SearchTimeline account pool. '
+        'When an X canary fails in a live audit, published Conversations use Reddit only. '
         'Canary outcomes are reported by project. '
         'Lane spend shows Apify receipts / Gemini metered usage / official X metered usage / outstanding reservations. Shared planning and evaluation appear below each table. '
         '[Apify run receipts](https://docs.apify.com/api/v2/actor-run-get) · '
@@ -230,6 +352,12 @@ def render(records, *, day, live, budget, prior_bound, finished):
         '[Gemini rate limits](https://ai.google.dev/gemini-api/docs/rate-limits) · '
         '[Gemini billing and failed requests](https://ai.google.dev/gemini-api/docs/billing#am-i-charged-for-failed-requests).',
         '']
+    if shared_preflight:
+        outcome=shared_preflight['x_canary']
+        for probe in [*outcome.get('earlier_probes',[]),outcome]:
+            reason=f' ({probe["reason"]})' if probe.get('reason') else ''
+            lines.append(f'Shared X capacity check · {probe["adapter"]} {probe["status"]}{reason}.')
+        lines.append('')
     successes={lane:[] for lane in LANES}
     misses={lane:[] for lane in LANES}
     for record in records:
@@ -238,7 +366,7 @@ def render(records, *, day, live, budget, prior_bound, finished):
         collections = retrieval.get('native_collections',[])
         probe=retrieval.get('x_canary') or {}
         status=('X available ('+probe['adapter']+')' if probe.get('status')=='healthy'
-                else 'X unavailable')
+                else 'X unavailable' if probe else 'X untested')
 
         lines.extend([f'## {name}', '', '| Lane | Exact | Adjacent | Category | Total | Missing verdicts | X status | Spend (USD) |',
             '|---|---:|---:|---:|---:|---|---|---|'])
@@ -267,7 +395,8 @@ def render(records, *, day, live, budget, prior_bound, finished):
         for model,observed in sorted(record['gemini'].items()):
             limits=', '.join(f'{key}={value if value is not None else "undisclosed"}' for key,value in
                              sorted(observed['observed_limits'].items())) or 'undisclosed'
-            lines.append(f'- {model} · {observed["requests"]} responses, {observed["429s"]} HTTP 429s, '
+            statuses=', '.join(f'{count} HTTP {status}' for status,count in sorted(observed.get('http_statuses',{}).items()))
+            lines.append(f'- {model} · {observed["requests"]} responses, {statuses or str(observed["429s"])+" HTTP 429s"}, '
                          f'provider limits {limits}, maximum retry delay {observed["retry_after_seconds"]}s.')
         if not record['gemini']:
             lines.append('Gemini returned no responses.')
@@ -276,10 +405,24 @@ def render(records, *, day, live, budget, prior_bound, finished):
             lines.append('Budget denials by lane · '+', '.join(
                 f'{LANES.get(lane,"Shared planning or review")} ({count})'
                 for lane,count in sorted(record['budget_denials'].items()))+'.')
+        if record.get('earlier_spend'):
+            lines.append(f'Earlier spend deducted from the project allowance · {currency(record["earlier_spend"])}.')
         if record['error']:
             lines.append(f'Run outcome · {record["error"]}')
+        if 'elapsed_seconds' in record:
+            first=record['first_useful_seconds']
+            lines.append(f'Research duration · {record["elapsed_seconds"]:.2f}s. First useful result · '
+                         +(f'{first:.2f}s.' if first is not None else 'none.'))
+        platforms=report.get('conversation_platform_counts',{})
+        if platforms:
+            lines.append('Published Conversations · '+', '.join(f'{name} {count}' for name,count in platforms.items())+'.')
         lines.append('')
-        rejected=Counter(row['reason'] for row in report.get('rejected',[]))
+        lines.extend(render_funnel(report))
+        for lane,samples in record.get('samples',{}).items():
+            lines.extend(f'- {LANES[lane]} / {item["tier"]} · {table_text(item["evidence"])} '
+                         f'[Original {item["platform"]} post]({item["url"]})' for item in samples)
+        lines.append('')
+        rejected=Counter(reason for _,reason in {(row['id'],row['reason']) for row in report.get('rejected',[])})
         for lane,label in LANES.items():
             if name not in misses[lane]:
                 continue
@@ -310,30 +453,78 @@ def render(records, *, day, live, budget, prior_bound, finished):
             f'Hit · {", ".join(successes[lane]) or "none"}. Missed · {", ".join(misses[lane]) or "none"}.')
     if finished:
         lines.append('')
-        if blocked:
-            lines.append('The provider’s account allowance prevented a full ten-project comparison.')
-        elif misses['competitors'] or misses['conversations']:
+        if unmeasured:
+            lines.append('Some selected briefs did not reach a measured result.')
+        elif any(misses.values()):
             lines.append('The 15-item floor failed on at least one project in this sample.')
         else:
-            lines.append('Both target lanes reached 15 on all ten runs. The sample covers one run per brief.')
+            lines.append('All three lanes reached at least 15 on every measured brief. The sample covers one run per brief.')
     return '\n'.join(lines)+'\n'
+
+
+def load_briefs(path):
+    from app import Project
+    data=json.loads(path.read_text())
+    if not isinstance(data,list) or len(data)!=3:
+        raise ValueError('Supply a frozen list of three briefs.')
+    projects=[]
+    for row in data:
+        if not isinstance(row,dict) or set(row)!={'name','category','problem','description'}:
+            raise ValueError('Each brief must contain name, category, problem and description.')
+        project=Project(**row,platform='Web',status='launched')
+        if not project.problem:
+            raise ValueError('Each brief must state a concrete customer problem.')
+        projects.append((project.name,project.category,project.problem,project.description,[],[]))
+    if len({row[0].casefold() for row in projects})!=3 or len({row[1] for row in projects})!=3:
+        raise ValueError('Brief names and markets must be distinct.')
+    return projects
 
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--live',action='store_true',help='Allow bounded provider spend.')
-    parser.add_argument('--budget',type=Decimal,default=MAX_BUDGET,help='Total USD budget, up to 15.')
+    parser.add_argument('--budget',type=Decimal,default=MAX_BUDGET,help='Incremental USD budget, up to 15 including any prior bound.')
     parser.add_argument('--confirm-spend',action='store_true',help='Required for paid live runs.')
     parser.add_argument('--prior-bound',type=Decimal,default=Decimal('0'),help='Maximum earlier spend to count against the same $15 limit.')
     parser.add_argument('--pause-between-projects',type=int,default=10,help='Seconds between project starts.')
     parser.add_argument('--retry-window',type=int,default=90,help='Seconds to drain the current project’s evaluation queue.')
+    parser.add_argument('--briefs',type=Path,help='Use a frozen JSON file of three unfamiliar product briefs.')
+    parser.add_argument('--cold-start',action='store_true',help='Start without existing corpus, cached verdicts or publisher accounts.')
+    parser.add_argument('--case',action='append',metavar='BRIEF',
+                        help='Run only the named brief from --briefs or the built-in cases. Repeat to select multiple briefs.')
+    parser.add_argument('--project-prior',action='append',default=[],metavar='BRIEF=USD',
+                        help='Earlier spend against a selected brief’s allowance.')
     parser.add_argument('--output',type=Path)
+    parser.add_argument('--evidence-output',type=Path,help='Save per-original review evidence and the measured provider outcome as JSON.')
+    parser.add_argument('--state-dir',type=Path,help='Keep the audit ledger, collected sources and pending evaluation jobs in a new private directory.')
     args=parser.parse_args()
     if (not args.budget.is_finite() or not args.prior_bound.is_finite()
             or args.prior_bound<0 or args.budget<=0 or args.budget+args.prior_bound>MAX_BUDGET):
         parser.error('--budget must be positive and the combined budget and prior bound must be at most $15.')
     if not 0<=args.pause_between_projects<=3600 or not 0<=args.retry_window<=3600:
         parser.error('Pauses and retry windows must be between 0 and 3600 seconds.')
+    try:
+        briefs=load_briefs(args.briefs) if args.briefs else CASES
+    except (OSError,ValueError) as error:
+        parser.error(str(error))
+    names={brief[0] for brief in briefs}
+    if unknown:=set(args.case or ())-names:
+        parser.error('Unknown brief: '+', '.join(sorted(unknown)))
+    selected=[brief for brief in briefs if not args.case or brief[0] in args.case]
+    prior_per_project={}
+    if args.project_prior and not args.prior_bound:
+        parser.error('--project-prior requires --prior-bound.')
+    for value in args.project_prior:
+        name,sep,amount=value.rpartition('=')
+        try:
+            earlier=Decimal(amount)
+            if not sep or name not in {case[0] for case in selected} or not earlier.is_finite() or earlier<0 or name in prior_per_project:
+                raise ValueError
+        except (ValueError,ArithmeticError):
+            parser.error('--project-prior requires one selected brief name and a nonnegative amount.')
+        prior_per_project[name]=int((earlier*1_000_000).to_integral_value(rounding='ROUND_CEILING'))
+    if sum(prior_per_project.values())>int(args.prior_bound*1_000_000):
+        parser.error('Per-project earlier spend exceeds the combined prior bound.')
     if args.live and not args.confirm_spend:
         parser.error('--live requires --confirm-spend.')
     budget=int(args.budget*1_000_000) if args.live else 0
@@ -342,13 +533,23 @@ def main():
     if args.live and not all(os.environ.get(key) for key in ('APIFY_TOKEN','GEMINI_API_KEY')):
         parser.error('Live mode requires the existing Apify and Gemini credentials.')
     day=datetime.now(NAIROBI).date().isoformat()
-    output=args.output or ROOT/'docs'/f'volume-verification-{day}.md'
+    suffix=f'-{args.briefs.stem}' if args.briefs else ''
+    output=args.output or ROOT/'docs'/f'volume-verification-{day}{suffix}.md'
+    if args.evidence_output and args.evidence_output.resolve()==output.resolve():
+        parser.error('The Markdown report and JSON evidence must have separate output paths.')
     original=Path(os.environ.get('OUTLOUD_PROVIDER_CACHE',ROOT/'research/.data/provider-media.sqlite3'))
-    with TemporaryDirectory(prefix='outloud-volume-') as folder:
+    if args.state_dir:
+        try:
+            args.state_dir.mkdir(mode=0o700)
+        except OSError as error:
+            parser.error(f'Cannot create audit state directory: {error}')
+    storage=nullcontext(args.state_dir) if args.state_dir else TemporaryDirectory(prefix='outloud-volume-')
+    with storage as folder:
         scratch=Path(folder)
         provider_cache=scratch/'provider-cache.sqlite3'
-        capture_corpus(original,provider_cache)
-        per_project=min(PROJECT_MICROUSD,budget//len(CASES))
+        if not args.cold_start:
+            capture_corpus(original,provider_cache)
+        per_project=budget//len(selected) if args.cold_start else min(PROJECT_MICROUSD,budget//len(selected))
         os.environ.update(
             OUTLOUD_PROVIDER_CACHE=str(provider_cache), OUTLOUD_BUDGET_DB=str(scratch/'provider-budget.sqlite3'),
             OUTLOUD_MONTHLY_BUDGET_MICROUSD=str(budget), OUTLOUD_MARKET_BUDGET_MICROUSD=str(per_project),
@@ -367,7 +568,7 @@ def main():
         if args.live:
             from research_providers import evaluation_models, gemini_reservation
             one_batch=gemini_reservation(evaluation_models()[0],160_000,4096)
-            if 500_000+one_batch>per_project:
+            if any(500_000+one_batch>per_project-prior_per_project.get(case[0],0) for case in selected):
                 parser.error('The per-project allowance must fit a TikTok start and one evaluation batch.')
         import app
         app.DB=scratch/'workspace.sqlite3'
@@ -377,17 +578,48 @@ def main():
             setup(db)
         pause=args.pause_between_projects if args.live else 0
         records=[]
-        for index,case in enumerate(CASES):
+        shared_preflight=preflight() if args.live and args.cold_start else None
+        if shared_preflight:
+            spent=sum(sum(lane.values()) for lane in shared_preflight['spend'].values())
+            per_project=(budget-spent)//len(selected)
+            os.environ['OUTLOUD_MARKET_BUDGET_MICROUSD']=str(per_project)
+        def write_outputs():
+            output.write_text(render(records,day=day,live=args.live,budget=budget,prior_bound=prior_bound,
+                 finished=len(records)==len(selected),total_cases=len(selected),cold_start=args.cold_start,
+                 shared_preflight=shared_preflight,per_project=per_project))
+            if args.evidence_output:
+                args.evidence_output.write_text(json.dumps({'day':day,'live':args.live,'cold_start':args.cold_start,
+                    'budget_microusd':budget,'shared_preflight':shared_preflight,'projects':records},indent=2)+'\n')
+        if shared_preflight and apify_capacity_blocked({'retrieval':shared_preflight}):
+            records.extend(stopped_record(case[0]) for case in selected)
+            write_outputs()
+            print('Stopped before project collection. Apify reported its monthly account allowance.',flush=True)
+            return
+        for index,case in enumerate(selected):
             if index and pause:time.sleep(pause)
-            record=measure(case)
+            if args.cold_start:
+                os.environ['OUTLOUD_PROVIDER_CACHE']=str(scratch/f'provider-cache-{index}.sqlite3')
+            os.environ['OUTLOUD_AUDIT_PROJECT_MICROUSD']=str(per_project-prior_per_project.get(case[0],0))
+            record=measure(case,x_health=shared_preflight['x_canary'] if shared_preflight else None,
+                           full_evidence=bool(args.evidence_output))
+            if args.cold_start and not args.live:
+                record['report'].pop('tier_counts',None)
+                record['error']='Cold-start dry run. Live qualification was not measured.'
+            record['earlier_spend']=prior_per_project.get(case[0],0)
             records.append(record)
             blocked=apify_capacity_blocked(record['report'])
             if blocked:
-                records.extend(stopped_record(remaining[0]) for remaining in CASES[index+1:])
-            output.write_text(render(records,day=day,live=args.live,budget=budget,prior_bound=prior_bound,finished=len(records)==len(CASES)))
-            print(f'{index+1}/{len(CASES)} {record["name"]}',flush=True)
+                records.extend(stopped_record(remaining[0]) for remaining in selected[index+1:])
+            quota=record['report'].get('acquisition_blocker')=='gemini_daily_quota'
+            if quota and not blocked:
+                records.extend(stopped_record(remaining[0],'gemini_daily_quota') for remaining in selected[index+1:])
+            write_outputs()
+            print(f'{index+1}/{len(selected)} {record["name"]}',flush=True)
             if blocked:
                 print('Stopped paid verification after Apify reported its monthly account allowance.',flush=True)
+                break
+            if quota:
+                print('Stopped additional collection after all configured Gemini models reached their daily evaluation quotas.',flush=True)
                 break
 
 

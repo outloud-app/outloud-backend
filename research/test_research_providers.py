@@ -289,7 +289,24 @@ def test_incomplete_verdict_batch_reports_each_missing_source(monkeypatch):
  result=module.evaluate(p,sources)
  assert list(result)==['0']
  assert set(result.unavailable_ids)=={'1','2','3'}
- assert result.failure_reasons==[{'type':'IncompleteVerdicts','status':None,'sources':3}]
+ assert result.failure_reasons==[{'type':'IncompleteVerdicts','status':None,'sources':3,'lanes':{'unrouted':3}}]
+
+
+def test_daily_quota_blocks_acquisition_only_when_all_text_models_are_limited(monkeypatch):
+    import hashlib
+    key='daily-quota-fixture'
+    monkeypatch.setenv('GEMINI_API_KEY',key)
+    monkeypatch.setattr(module,'_GEMINI_WINDOWS',{})
+    identity=hashlib.sha256(key.encode()).digest()
+    primary,alternate=module.evaluation_models()
+    response=httpx.Response(429,json={'error':{'details':[{'violations':[
+        {'quotaId':'GenerateRequestsPerDayPerProjectPerModel-FreeTier','quotaValue':'500'}]}]}})
+    minute=httpx.Response(429,headers={'Retry-After':'20'})
+    for model,error in ((primary,response),(alternate,minute),('gemini-embedding-001',response)):
+        module.gemini_response(module._GEMINI_WINDOWS.setdefault((identity,model),{'retry_at':0}),model,error)
+    assert module.gemini_daily_resume_at() is None
+    module.gemini_response(module._GEMINI_WINDOWS[(identity,alternate)],alternate,response)
+    assert module.gemini_daily_resume_at()>module.time.time()
 
 
 def test_instagram_keywords_use_reels_and_bounded_individual_activity_phrase():
@@ -364,8 +381,44 @@ def test_gemini_fallback_honors_retry_after_and_records_actual_429(monkeypatch):
             assert module.gemini_generate('offline','prompt',{},100,1,'gemini')[1]=='gemini-3.8-flash'
     assert attempts==['gemini-3.5-flash-lite','gemini-3.8-flash','gemini-3.8-flash']
     assert metrics['gemini-3.5-flash-lite']['429s']==1
+    assert metrics['gemini-3.5-flash-lite']['http_statuses']=={429:1}
+    assert metrics['gemini-3.8-flash']['http_statuses']=={200:2}
     assert metrics['gemini-3.5-flash-lite']['observed_limits']=={'GenerateRequestsPerMinute':7}
     assert metrics['gemini-3.5-flash-lite']['retry_after_seconds']==120
+
+
+def test_gemini_planning_retries_once_when_both_models_are_overloaded(monkeypatch):
+    models=['gemini-3.5-flash-lite','gemini-3.8-flash']
+    monkeypatch.setattr(module,'evaluation_models',lambda:models)
+    attempts=[]
+
+    def response(post,model,*args):
+        attempts.append(model)
+        req=httpx.Request('POST','https://generativelanguage.googleapis.com')
+        if len(attempts)<=2:
+            return httpx.Response(503,request=req)
+        return httpx.Response(200,request=req,json={'candidates':[{'content':{'parts':[{'text':'{}'}]}}]})
+
+    monkeypatch.setattr(module,'metered_gemini',response)
+    assert module.gemini_generate('offline','plan',{},100,1,'gemini-query-plan',retry_overload=True)==({},models[0])
+    assert attempts==[*models,models[0]]
+
+
+def test_gemini_planning_tries_fallback_without_retrying_a_timed_out_request(monkeypatch):
+    models=['gemini-3.5-flash-lite','gemini-3.8-flash']
+    monkeypatch.setattr(module,'evaluation_models',lambda:models)
+    attempts=[]
+
+    def response(post,model,*args):
+        attempts.append(model)
+        req=httpx.Request('POST','https://generativelanguage.googleapis.com')
+        if model==models[0]:
+            raise httpx.ReadTimeout('Test timeout',request=req)
+        return httpx.Response(200,request=req,json={'candidates':[{'content':{'parts':[{'text':'{}'}]}}]})
+
+    monkeypatch.setattr(module,'metered_gemini',response)
+    assert module.gemini_generate('offline','plan',{},100,1,'gemini-query-plan',retry_overload=True)==({},models[1])
+    assert attempts==models
 
 
 def test_gemini_limiter_checks_rolling_input_tokens(monkeypatch):

@@ -35,6 +35,61 @@ def test_confirmed_problem_wins_over_inferred_context():
     assert result['product_job'] == 'Log calories from food photos'
 
 
+def test_legacy_description_prefix_and_full_grounded_job_drive_different_research(monkeypatch):
+    from datetime import datetime, timezone
+    import research_providers as providers
+    from research_quality import select_results
+    from research_retrieval import retrieval_queries
+    from test_research_capacity import candidate
+
+    intro=('An easier day for independent professionals. Designed for growing studios that value simplicity. '*5)
+    export_capability='Export client invoices to CSV for bookkeeping.'
+    reminder_capability='Send scheduled payment reminders for overdue invoices.'
+    now=datetime.now(timezone.utc).isoformat()
+    exporter=project().model_copy(update={'name':'Ledger Export','category':'business','description':intro+export_capability,
+                                          'problem':intro[:400].strip()})
+    reminders=project().model_copy(update={'name':'Payment Followup','category':'business','description':intro+reminder_capability,
+                                           'problem':intro[:400].strip()})
+    lead='Does anyone know an app that can export client invoices to CSV for bookkeeping?'
+    source={**candidate('conversations'), 'title':lead, 'summary':lead,
+            'url':'https://www.reddit.com/r/freelance/comments/abcde/export/',
+            'evidence':{'type':'original_platform_post'}, 'published_at':now}
+    source.pop('evaluation')
+    source.pop('metrics')
+
+    def generate(key,prompt,schema,token_limit,timeout,provider,**kwargs):
+        if provider=='gemini-query-plan':
+            assert '"explicit_customer_problem": ""' in prompt
+            quote=export_capability if export_capability in prompt else reminder_capability
+            assert quote in prompt and len(intro)>400
+            job=quote.rstrip('.')
+            unsupported={'claim':'Export client invoices to CSV with Zapier','quote':export_capability}
+            return ({'product_understanding':{'job':job,'job_quote':quote,'problem':job,'problem_quote':quote,
+                        'capabilities':[{'claim':job,'quote':quote},unsupported]},
+                     'adjacent_topics':[], 'subreddits':['freelance'],
+                     'for_you':[f'{job} frustration {i}' for i in range(6)],
+                     'competitors':[f'{job} apps {i}' for i in range(6)],
+                     'conversations':[f'{job} need help {i}' for i in range(18)]},'fixture')
+        expected=f'"features": ["{export_capability.rstrip(".")}"]' in prompt
+        return ({'items':[{'id':source['id'],'intent':'audience_problem' if expected else 'irrelevant',
+                           'relevance':.95 if expected else .1,'need_status':'unresolved','need_type':'software_recommendation',
+                           'evidence_quote':lead,'request_quote':lead}]},'fixture')
+
+    monkeypatch.setenv('GEMINI_API_KEY','fixture')
+    monkeypatch.setattr(providers,'gemini_generate',generate)
+    assert providers.search_brief(exporter)['conversations'] != providers.search_brief(reminders)['conversations']
+    assert export_capability.rstrip('.') in retrieval_queries(exporter)['conversations']
+    assert reminder_capability.rstrip('.') in retrieval_queries(reminders)['conversations']
+    assert research_context(exporter)['features']==[export_capability.rstrip('.')]
+    assert research_context(exporter)['problem_source']=='grounded'
+    explicit=exporter.model_copy(update={'problem_source':'explicit'})
+    assert research_context(explicit)['customer_problem']==explicit.problem
+    for brief, expected in [(exporter,True),(reminders,False)]:
+        verdict=providers.evaluate_batch(brief,[source])[source['id']]
+        results,_=select_results(brief,[{**source,'evaluation':verdict}],True,True)
+        assert bool(results)==expected
+
+
 def test_different_product_jobs_can_run_at_the_same_time():
     barrier = threading.Barrier(2)
     def run(key):

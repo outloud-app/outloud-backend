@@ -1,6 +1,8 @@
 from datetime import datetime,timedelta,timezone
 import sqlite3
 
+import pytest
+
 from app import preserve_research_diagnostics
 import competitor_accounts as accounts
 import research_providers as providers
@@ -146,10 +148,25 @@ def test_new_brief_uses_keywords_when_media_planning_fails():
     assert fallback_media_terms(brief, {})['tiktok'] == ['invoice reminder tips', 'cash flow app demo']
 
 
+def test_fallback_queries_keep_distinct_customer_activities():
+    from native_collection import activity_phrases
+
+    brief=product().model_copy(update={
+        'name':'Workshop equipment bookings',
+        'problem':'Studio managers spend too long tracking equipment bookings and workshop reservations.',
+        'description':'Shared workshop equipment bookings with a calendar for room reservations.',
+        'keywords':[],
+    })
+    phrases=activity_phrases(brief)
+    assert phrases[0]=='workshop equipment bookings'
+    assert 'spend too' not in phrases[:2]
+    assert 'equipment bookings' not in phrases[1:]
+
+
 def test_unpublished_native_candidate_can_supply_competitor_lookup_name():
     from competitor_fill import discovered_competitors
 
-    source = {'title': 'Software demo', 'summary': 'Track unpaid invoices and automate payment reminders.',
+    source = {'title': 'Billing example demo', 'summary': 'Track unpaid invoices and automate payment reminders.',
               'evidence': {'type': 'original_platform_post'},
               'evaluation': {'provider': 'gemini', 'relevance': .9, 'intent': 'competitor',
                              'competitor_name': 'Billing example',
@@ -157,6 +174,21 @@ def test_unpublished_native_candidate_can_supply_competitor_lookup_name():
     assert discovered_competitors(product(), [source]) == ['Billing example']
     assert discovered_competitors(product(), [{**source, 'evidence': {}}]) == []
     assert discovered_competitors(product(), [{**source, 'summary': 'Unrelated post.'}]) == []
+    assert discovered_competitors(product(), [{**source, 'title':'Software demo'}]) == []
+
+
+def test_competitor_expansion_skips_verified_domain_aliases_and_prefers_same_job():
+    from competitor_fill import discovered_competitors
+
+    claim='Automate unpaid invoice reminders.'
+    def candidate(name,relationship,relevance):
+        return {'title':f'{name} product demo','summary':claim,'evidence':{'type':'original_platform_post'},
+                'evaluation':{'provider':'gemini','intent':'competitor','competitor_name':name,
+                              'competitor_job_quote':claim,'competitor_relationship':relationship,'relevance':relevance}}
+
+    sources=[candidate('BillMail','same_job',.99),candidate('Receipt Box','partial_overlap',.93),
+             candidate('DueNotify','same_job',.87),candidate('duenotify.com','same_job',.90)]
+    assert discovered_competitors(product(),sources,known=['billmail.com'])==['duenotify.com','Receipt Box']
 
 
 def test_contextual_queries_add_a_recurring_product_term_to_generic_keywords():
@@ -202,3 +234,101 @@ def test_apify_capacity_report_keeps_unmeasured_briefs_out_of_floor_counts():
     assert '| Competitors | — | — | — | — |' in output
     assert 'Blocked before lane counts · Calorie tracker.' in output
     assert 'Missed · Calorie tracker' not in output
+
+
+def test_calorie_trace_reports_why_cached_x_audience_posts_are_excluded():
+    from pathlib import Path
+    from runpy import run_path
+
+    script=run_path(str(Path(__file__).parents[1]/'scripts/research/verify-volume.py'))
+    record={'accepted_conversations':{},
+            'report':{'retrieval':{'x_canary':{'status':'failed'}}},
+            'conversation_evidence':[{'id':'example','title':'Logging meals takes forever',
+                'url':'https://x.com/i/status/1234','platform':'X',
+                'verdict':{'intent':'audience_problem','reason':'The post reports a logging problem.'}}]}
+    output='\n'.join(script['calorie_evidence'](record))
+    assert 'X unavailable · 1' in output
+    assert 'Excluded from Reddit-only result' in output
+    assert 'The post reports a logging problem.' in output
+
+
+def test_cold_live_capacity_stop_writes_unmeasured_evidence_before_project_collection(monkeypatch,tmp_path):
+    import json
+    import os
+    import sys
+    from pathlib import Path
+    from runpy import run_path
+
+    root=Path(__file__).parents[1]
+    script=root/'scripts/research/verify-volume.py'
+    main=run_path(str(script))['main']
+    markdown=tmp_path/'results.md'
+    evidence=tmp_path/'evidence.json'
+    outcome={'x_canary':{'adapter':'raven','status':'failed','reason':'NativeCapacityUnavailable'},
+             'spend':{'conversations':{'released':0}}}
+    monkeypatch.setattr(os,'environ',os.environ.copy())
+    monkeypatch.setenv('APIFY_TOKEN','fixture')
+    monkeypatch.setenv('GEMINI_API_KEY','fixture')
+    monkeypatch.setitem(main.__globals__,'load_private_config',lambda:None)
+    monkeypatch.setitem(main.__globals__,'preflight',lambda:outcome)
+    monkeypatch.setitem(main.__globals__,'measure',lambda *a,**k:pytest.fail('Project collection reached after a shared capacity denial'))
+    monkeypatch.setattr(sys,'argv',[str(script),'--live','--cold-start','--confirm-spend','--budget','5',
+        '--briefs',str(root/'docs/volume-v2-phase-4-briefs.json'),'--output',str(markdown),'--evidence-output',str(evidence)])
+    main()
+    data=json.loads(evidence.read_text())
+    assert data['shared_preflight']==outcome
+    assert len(data['projects'])==3 and all('tier_counts' not in row['report'] for row in data['projects'])
+    assert 'stopped the audit before any project collection or evaluation' in markdown.read_text()
+
+
+@pytest.mark.parametrize('selected', [None, 'Podcast transcript clip finder'])
+def test_cold_verifier_can_retain_private_per_project_state(monkeypatch,tmp_path,selected):
+    import app
+    import os
+    import sys
+    from pathlib import Path
+    from runpy import run_path
+
+    root=Path(__file__).parents[1]
+    script=root/'scripts/research/verify-volume.py'
+    main=run_path(str(script))['main']
+    monkeypatch.setattr(os,'environ',os.environ.copy())
+    monkeypatch.setattr(app,'DB',app.DB)
+    monkeypatch.setitem(main.__globals__,'load_private_config',lambda:None)
+    state=tmp_path/'audit-state'
+    markdown=tmp_path/'results.md'
+    evidence=tmp_path/'evidence.json'
+    monkeypatch.setattr(sys,'argv',[str(script),'--cold-start','--briefs',str(root/'docs/volume-v2-phase-4-briefs.json'),
+        '--state-dir',str(state),'--output',str(markdown),'--evidence-output',str(evidence),
+        *(['--case',selected] if selected else [])])
+    main()
+    assert state.stat().st_mode & 0o077==0
+    assert (state/'provider-budget.sqlite3').exists()
+    assert markdown.read_text().count('Cold-start dry run.')==(1 if selected else 3)
+    if selected:
+        import json
+        assert [row['name'] for row in json.loads(evidence.read_text())['projects']]==[selected]
+
+
+@pytest.mark.parametrize(('arguments','error'), [
+    (['--live'], '--live requires --confirm-spend'),
+    (['--live','--confirm-spend','--budget','14','--prior-bound','1.1'],
+     'the combined budget and prior bound must be at most $15'),
+    (['--live','--confirm-spend','--budget','14','--prior-bound','1',
+      '--case','Notes app','--project-prior','Notes app=1.1'],
+     'Per-project earlier spend exceeds the combined prior bound'),
+])
+def test_live_volume_budget_is_validated_before_loading_credentials(monkeypatch,capsys,arguments,error):
+    from pathlib import Path
+    from runpy import run_path
+    import sys
+
+    script=Path(__file__).parents[1]/'scripts/research/verify-volume.py'
+    main=run_path(str(script))['main']
+    monkeypatch.setattr(sys,'argv',[str(script),*arguments])
+    monkeypatch.setitem(main.__globals__,'load_private_config',
+                        lambda: pytest.fail('Invalid spend options reached provider setup'))
+    with pytest.raises(SystemExit) as failure:
+        main()
+    assert failure.value.code==2
+    assert error in capsys.readouterr().err

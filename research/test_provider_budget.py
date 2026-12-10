@@ -38,6 +38,43 @@ def test_failed_actor_does_not_erase_charged_usage(monkeypatch):
         assert budget.month_used(db) == 30
 
 
+def test_audit_refresh_settles_terminal_receipts_for_the_active_brief_only(monkeypatch):
+    from native_conversations import credential_fingerprint
+
+    monkeypatch.setenv('APIFY_TOKEN','audit-test')
+    monkeypatch.setenv('OUTLOUD_AUDIT_PROJECT_MICROUSD','100')
+    path = budget.budget_path()
+    owner = credential_fingerprint()
+    with budget.spend_scope(audit_project='first'):
+        budget.bind_run(budget.reserve(path,'apify',50),'done',owner)
+        budget.bind_run(budget.reserve(path,'apify',25),'running',owner)
+        budget.bind_run(budget.reserve(path,'apify',25),'foreign','another-token')
+    with budget.spend_scope(audit_project='second'):
+        budget.bind_run(budget.reserve(path,'apify',50),'other',owner)
+
+    requested = []
+
+    def receipt(url, **kwargs):
+        run = url.rsplit('/',1)[-1]
+        requested.append(run)
+        assert kwargs['headers']['Authorization']=='Bearer audit-test'
+        return httpx.Response(200,request=httpx.Request('GET',url),json={'data':{
+            'id':run,'status':'TIMED-OUT' if run=='done' else 'RUNNING','usageTotalUsd':.000005}})
+
+    monkeypatch.setattr(httpx,'get',receipt)
+    with budget.spend_scope(audit_project='first'):
+        with pytest.raises(budget.RefreshBudgetExceeded):
+            budget.reserve(path,'apify',1)
+        budget.refresh_audit_apify_receipts()
+        budget.reserve(path,'apify',45)
+        with pytest.raises(budget.RefreshBudgetExceeded):
+            budget.reserve(path,'apify',1)
+    assert sorted(requested)==['done','running']
+    with sqlite3.connect(path) as db:
+        assert dict(db.execute('SELECT run_id,actual FROM apify_budget_runs'))=={
+            'done':5,'running':None,'foreign':None,'other':None}
+
+
 @pytest.mark.parametrize('status,remaining', [(400, 0), (503, 25)])
 def test_actor_rejection_releases_only_a_confirmed_unstarted_call(status, remaining):
     path = budget.budget_path()

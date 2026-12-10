@@ -5,7 +5,7 @@ from difflib import SequenceMatcher
 from datetime import datetime, timedelta, timezone
 from product_profile import clean, terms
 
-QUALITY_VERSION=25
+QUALITY_VERSION=29
 # Independent initial workspace targets. One busy lane cannot consume another's
 # capacity; these bound publication, not the reusable source corpus.
 LANE_LIMITS={'discover':40,'competitors':30,'conversations':60}
@@ -30,28 +30,37 @@ def is_recent_conversation(source, now=None):
         return False
 
 
-def route_source(source, *, verified_need=False):
+def route_source(source, *, verified_need=False, personal_workaround=False):
     text=(source.get('title','')+' '+source.get('summary','')).strip()
     builder=re.search(r"\b(?:i|we)\s+(?:(?:have|recently|just|finally)\s+)*(?:built|made|created|launched|developed)\b|\b(?:i['’]ve|we['’]ve)\s+(?:built|made|created|launched)\b|\bbuilt\s+(?:a|an|my|our)\b",text,re.I)
     product_pitch=re.search(r"\bour\s+(?:app|platform|software|scanner|service|tool)\b|\bno.code platform\b|\b(?:try|download|sign up for|introducing)\s+(?:our|my|the)\b",text,re.I)
     software_build=builder and re.search(r'\b(?:app|platform|software|scanner|service|tool|bot|extension|website|agent|system)\b',text[builder.start():builder.end()+100],re.I)
-    if software_build or product_pitch:return 'competitors'
+    if product_pitch or software_build and not personal_workaround:return 'competitors'
     if source['platform'] not in ('Reddit','X'):return 'discover'
     # Pain described in an industry essay is not necessarily the author's
     # present unmet need. Do not turn marketing/editorial framing into a lead.
-    asks_for_help=re.search(r"\b(?:looking for|is there|does anyone|can anyone|recommend(?:ations)?|any (?:service|tool|app))\b",text,re.I)
+    asks_for_help=re.search(r"\b(?:looking for|is there|are there|does anyone|can anyone|recommend(?:ations)?|any (?:service|tool|app))\b",text,re.I)
     editorial=re.search(r"\b(?:studies show|the data:|what institutional traders do|the shift happening|simple formula:)\b",text,re.I)
     used_solution=re.search(r"\b(?:alert pinged|my bot (?:caught|found|notified)|my scanner (?:caught|found)|now (?:it|the bot) alerts me)\b",text,re.I)
     if (editorial or used_solution) and not asks_for_help:return 'reject'
     # A success story followed by a broad question is not an unresolved buying need.
     resolved=re.search(r"\b(?:finally set up|problem (?:is )?solved|(?:honestly )?saved my (?:sleep|time|sanity)|works perfectly|no longer (?:need|have) to|replaced my .{0,35} with|no sleepless nights|getting back to actually living|(?:found|finding) (?:a solution|peace|something that works))\b",text,re.I)
-    unresolved=re.search(r"\b(?:still (?:missing|struggling|looking|need|can't|cannot)|looking for alternatives|(?:anything|something) better|doesn't work|does not work|not working|any better (?:tools|options|alternatives))\b",text,re.I)
+    unresolved=re.search(r"\b(?:still (?:missing|struggling|looking|need|can't|cannot)|looking for alternatives|(?:anything|something) better|doesn't work|does not work|not working|any (?:better )?alternatives|are there any alternative)\b",text,re.I)
     seeking_tool=re.search(r"\b(?:who has|has anyone) found something that (?:works|can|supports)\b[^?.!]{0,135}\?",text,re.I)
     if resolved and not (unresolved or seeking_tool):return 'reject'
     # Product research asking readers about their needs supplies no buyer quote.
     if re.search(r"\b(?:developer|builder|founder) here\b", text, re.I) and re.search(
         r"\bwhat (?:[\w-]+ ){0,3}(?:tools?|apps?|software) (?:do you wish|have you wanted)\b", text, re.I
     ):
+        return 'reject'
+    building_for_others=re.search(
+        r"\b(?:i(?:['’]m| am)|we(?:['’]re| are))\s+(?:currently\s+)?(?:working on|building|developing|designing)\b"
+        r"[^.!?]{0,100}\b(?:tool|app|software|platform|product)\b",text,re.I)
+    disclaims_experience=re.search(
+        r"\bi(?:['’]m| am) not\s+[^.!?\n]{2,75}\bmyself\b",text,re.I)
+    asks_about_others=re.search(
+        r"\b(?:hear from people|learn from people|understand how[^.!?]{0,100}\b(?:you|your)\b|what[^.!?]{0,60}do you wish)\b",text,re.I)
+    if building_for_others and disclaims_experience and asks_about_others:
         return 'reject'
     if verified_need:
         if re.search(r"\b(?:apply (?:here|now)|we are hiring|we.re hiring|job openings|use my referral|sponsored post)\b",text,re.I):
@@ -155,10 +164,10 @@ def is_native_source(source):
     return (source.get('evidence') or {}).get('type') == 'original_platform_post'
 
 
-def publication_is_verified(value):
+def publication_is_verified(value, *, days=365):
     try:
         date=datetime.fromisoformat(value.replace('Z','+00:00'))
-        return timedelta(0)<=datetime.now(timezone.utc)-date<=timedelta(days=365)
+        return timedelta(0)<=datetime.now(timezone.utc)-date<=timedelta(days=days)
     except (AttributeError,TypeError,ValueError):
         return False
 
@@ -205,22 +214,27 @@ def qualify_results(project,candidates,require_evaluation=False,native_only=Fals
             if lane=='conversations' and source['platform'] not in ('Reddit','X'):lane='discover'
         else:
             lane=route_source(source)
-        # A model cannot move a builder's product pitch into audience leads or
-        # For You. Product promotion belongs in the competitor lane, even when
-        # it describes the same pain as our user's product.
-        if route_source(source)=='competitors':
-            if verified and lane!='competitors':
-                rejections.append({'id':source['id'],'reason':'Builder wording alone does not establish a same-job competitor.'});continue
-            lane='competitors'
         # Conversations also contains relevant research questions, not only
         # prospective buyers. Preserve the distinction in the published signal.
         niche_question=evaluation.get('request_quote') if editorial and evaluation.get('need_type')=='niche_question' else None
         request = evaluation.get('request_quote')
+        if (lane=='conversations' and verified and isinstance(request,str)
+                and re.search(r'\b(?:which|what)\b[^?.!]{0,150}\bwould you pay to (?:never|avoid|stop|not)\b',request,re.I)
+                and not re.search(r'\b(?:i|we|my|our)\b',request,re.I)):
+            rejections.append({'id':source['id'],'reason':'The evidence asks other people about hypothetical demand.'});continue
         strong_need = (verified and evaluation.get('intent') == 'audience_problem'
                        and evaluation.get('need_status') == 'unresolved' and evaluation.get('relevance', 0) >= .85
                        and evaluation.get('need_type') in ('software_recommendation', 'workflow_friction', 'feature_request')
                        and isinstance(request, str) and len(request) >= 12
                        and request in source.get('title', '') + ' ' + source.get('summary', ''))
+        public_text=source.get('title','')+' '+source.get('summary','')
+        personal_workaround = bool(strong_need and re.search(r"\b(?:workaround|for myself|for my own|for our own|for personal use)\b",public_text,re.I)
+            and re.search(r"\b(?:still|fails?|keeps?|can(?:not|['’]t)|does(?: not|n['’]t))\b",request,re.I)
+            and not re.search(r"\b(?:launch(?:ed|ing)|sign up|waitlist|join us|early access|feedback welcome)\b",public_text,re.I))
+        if route_source(source,personal_workaround=personal_workaround)=='competitors':
+            if verified and lane!='competitors':
+                rejections.append({'id':source['id'],'reason':'Builder wording alone does not establish a same-job competitor.'});continue
+            lane='competitors'
         publisher_basis=None
         if lane=='competitors' and verified and ('policy_version' in evaluation or editorial):
             original=source.get('title','')+' '+source.get('summary','')
@@ -274,7 +288,8 @@ def qualify_results(project,candidates,require_evaluation=False,native_only=Fals
                 rejections.append({'id':source['id'],'reason':'Competitors requires evidenced first-party publication and a competing product; reviews are excluded.'});continue
         # Resolved stories cannot become leads because the model mistakes a
         # closing discussion question for an unmet need.
-        if lane=='conversations' and not (editorial or niche_question) and route_source(source, verified_need=strong_need)=='reject':
+        if lane=='conversations' and not (editorial or niche_question) and route_source(
+                source,verified_need=strong_need,personal_workaround=personal_workaround)=='reject':
             rejections.append({'id':source['id'],'reason':'No current unresolved audience need is evidenced.'});continue
         education=re.search(r'\b(?:masterclass|webinar|tutorial|lesson|course for beginners)\b',source.get('title',''),re.I)
         learning_problem=re.search(r'\b(?:learn|learning|teach|teaching|study|studying|education)\b',project.problem or project.description,re.I)
@@ -293,7 +308,7 @@ def qualify_results(project,candidates,require_evaluation=False,native_only=Fals
             if evaluation.get('need_type') == 'feature_request':
                 brief = ' '.join([project.problem or '', project.description, *getattr(project, 'features', []),
                                   *getattr(project, 'keywords', [])])
-                infrastructure = (r'\b(?:integrat(?:ion|ions|e|es)|api|webhooks?|exports?)\b',
+                infrastructure = (r'\bintegrat(?:ion|ions|e|es)\b', r'\bapis?\b', r'\bwebhooks?\b',r'\bexports?\b',
                                   r'\b(?:ui polish|desktop usability|custom shortcuts)\b')
                 if any(re.search(pattern, request_quote, re.I) and not re.search(pattern, brief, re.I)
                        for pattern in infrastructure):
@@ -310,7 +325,9 @@ def qualify_results(project,candidates,require_evaluation=False,native_only=Fals
             named_alternative=any(re.search(r'(?<!\w)'+re.escape(name)+r'(?!\w)',request_quote,re.I)
                                   for name in [*getattr(project,'competitors',[]),*accounts.values()] if isinstance(name,str) and len(name.strip())>=3)
             paid_version = strong_need and re.search(r'\bpaid (?:\w+ )?version\b', request_quote, re.I)
-            if not (software_request or named_alternative or paid_version):
+            capability_replacement=strong_need and re.search(r"\b(?:replace|replacement|alternatives?|switch from)\b",request_quote,re.I) and (
+                len(terms(request_quote)&terms(project.problem or project.description))>=2)
+            if not (software_request or named_alternative or paid_version or capability_replacement):
                 rejections.append({'id':source['id'],'reason':'The quoted recommendation request does not identify a tool or competing product.'});continue
         # A broader lifestyle interest is useful inspiration at most, not a
         # prospective customer asking for help with this product's job.
@@ -354,7 +371,8 @@ def qualify_results(project,candidates,require_evaluation=False,native_only=Fals
             # asked for a recommendation. The quoted text decides the signal.
             if verified_need:
                 explicit=bool(re.search(r"\b(?:looking for|need (?:a|an|something)|does anyone|is there|can anyone|who has found something|how (?:do|can|should) (?:you|i|we)|should (?:i|we)|recommend)\b",request_quote,re.I))
-            source['conversation_signal']={'type':'question' if niche_question else 'request' if explicit else 'problem','quote':quote or ''}
+            signal='question' if niche_question else 'request' if explicit or evaluation.get('need_type')=='software_recommendation' else 'problem'
+            source['conversation_signal']={'type':signal,'quote':quote or '', 'need_type':evaluation.get('need_type')}
             source['match_reason']=('A question about your niche: “'+quote+'”') if niche_question else ('They are asking for a solution: “'+quote+'”') if explicit else ('They describe this problem: “'+quote+'”' if quote else '')
         specific=len(source.get('matched_terms',[]))
         published=source.get('published_at')
@@ -364,8 +382,11 @@ def qualify_results(project,candidates,require_evaluation=False,native_only=Fals
             rejections.append({'id':source['id'],'reason':'Media requires a verified publication date within 365 days.'});continue
         if age is not None and (age>365 or age < -2):
             rejections.append({'id':source['id'],'reason':'Publication date is outside the supported discovery window.'});continue
-        if lane=='conversations' and (age is None or not timedelta(0) <= datetime.now(timezone.utc)-datetime.fromisoformat(published.replace('Z','+00:00')) <= timedelta(days=CONVERSATION_DAYS)):
+        if lane=='conversations' and not publication_is_verified(published, days=CONVERSATION_DAYS):
             rejections.append({'id':source['id'],'reason':'Audience conversations require a verified publication date within the last 30 days.'})
+            continue
+        if lane=='conversations' and SPAM.search(source.get('title','')+' '+source.get('summary','')):
+            rejections.append({'id':source['id'],'reason':'Conversation contains spam or promotional solicitation.'})
             continue
         # Conversation urgency is independent of popularity. Discovery retains
         # established creatives for a year; fresh discussions get priority.
@@ -383,17 +404,28 @@ SPAM=re.compile(r'\b(?:use my referral|use code for|follow for follow|free money
 
 
 def lower_tier_eligible(source):
+    lane = source.get('intent')
+    if lane == 'conversations':
+        return bool(is_native_source(source) and source.get('semantic_verified')
+                    and publication_is_verified(source.get('published_at'), days=CONVERSATION_DAYS)
+                    and not SPAM.search(source.get('title','')+' '+source.get('summary','')))
     return (publication_is_verified(source.get('published_at')) and has_competitor_engagement(source)
             and not SPAM.search(source.get('title','')+' '+source.get('summary','')))
 
 
-def named_competitor(project, source):
-    from competitor_accounts import brand, definitions, publishers, source_handle
-    supplied={brand(name) for name in definitions(project)}
+def competitor_tier(project, source):
     verdict=source.get('evaluation') or {}
-    reported=brand(verdict.get('competitor_name') or '')
-    recognized=publishers(project).get((source['platform'],source_handle(source))) if supplied else None
-    return bool(reported and reported in supplied or recognized and brand(recognized) in supplied)
+    relationship=verdict.get('competitor_relationship')
+    if relationship=='market_context' or not source['semantic_verified']:
+        return 'category'
+    if not source.get('publisher_basis') or verdict.get('relevance',0)<.85 or relationship=='partial_overlap':
+        return 'adjacent'
+    if relationship=='same_job':
+        return 'exact'
+    # Older checked verdicts have the same-job contract but no relationship field.
+    quote=verdict.get('competitor_job_quote','')
+    context=' '.join([project.problem or '',project.description,*getattr(project,'features',[])])
+    return 'exact' if len(terms(quote)&terms(context))>=2 else 'adjacent'
 
 
 def top_market_accounts(candidates):
@@ -416,9 +448,15 @@ def market_matches(project):
     from research_providers import cached_evaluations
     if not callable(getattr(project,'model_dump',None)):return []
     scope=market_project(project)
-    checked=cached_evaluations(scope,market_sources(market_key(project)))
+    sources=market_sources(market_key(project))
+    checked=cached_evaluations(scope,sources)
     accepted,_,_=qualify_results(scope,checked,True,True)
-    return [source for source in accepted if lower_tier_eligible(source)]
+    product_lanes=[source for source in accepted if source['intent'] in ('conversations','competitors')]
+    # Market relevance alone cannot prove that this product can address a need.
+    project_checked,_,_=qualify_results(project,cached_evaluations(project,product_lanes),True,True)
+    return [source for source in [*(item for item in accepted if item['intent']=='discover'),
+                                   *(item for item in project_checked if item['intent'] in ('conversations','competitors'))]
+            if lower_tier_eligible(source)]
 
 
 def rank_tier(pool, lane):
@@ -442,12 +480,13 @@ def select_results(project,candidates,require_evaluation=False,native_only=False
             continue
         evaluation=source.get('evaluation') or {}
         if source['intent']=='competitors' and callable(getattr(project,'model_dump',None)):
-            exact=named_competitor(project,source)
+            tier=competitor_tier(project,source)
         else:
             exact=bool(source['semantic_verified'] and evaluation.get('relevance',0)>=.85)
-        tier='exact' if exact else 'adjacent' if source['semantic_verified'] else 'category'
+            tier='exact' if exact else 'adjacent' if source['semantic_verified'] else 'category'
         if strict and tier!='exact' and not lower_tier_eligible(source):
-            rejections.append({'id':source['id'],'reason':'Broader matches require verified freshness and engagement and must pass spam checks.'})
+            reason='Broader conversations require verified original evidence, freshness and semantic review.' if source['intent']=='conversations' else 'Broader media matches require verified freshness and engagement and must pass spam checks.'
+            rejections.append({'id':source['id'],'reason':reason})
             continue
         project_candidates.append({**source,'match_tier':tier,'match_scope':'project'})
 
@@ -463,7 +502,7 @@ def select_results(project,candidates,require_evaluation=False,native_only=False
         taken=0
         limit=LANE_LIMITS[lane]
         for tier in MATCH_TIERS:
-            target=limit if tier=='exact' else RELEASE_MINIMUM[lane]
+            target=RELEASE_MINIMUM[lane] if tier=='category' else limit
             if taken>=target:continue
             pool=[]
             for source in rows:
@@ -474,8 +513,6 @@ def select_results(project,candidates,require_evaluation=False,native_only=False
                     name=(source.get('evaluation') or {}).get('competitor_name')
                     handle=source_handle(source) or source.get('author') or brand(name or '')
                     if tier!='exact' and name and (source['platform'],handle.casefold(),brand(name)) not in accounts:
-                        continue
-                    if tier=='category' and callable(getattr(project,'model_dump',None)) and named_competitor(project,source):
                         continue
                 pool.append(source)
             pool.sort(key=lambda s:-s['_score'])
@@ -504,6 +541,9 @@ def select_results(project,candidates,require_evaluation=False,native_only=False
     # usable visible selection in each lane, real media, and both lead sources.
     lane_counts={lane:sum(s['intent']==lane for s in chosen) for lane in ('discover','competitors','conversations')}
     report['lane_counts']=lane_counts
+    report['qualified_counts']={lane:len({s['url'] for s in rows if s['intent']==lane
+        and (lane!='competitors' or s.get('publisher_basis')!='third_party_demonstration')
+        and (lane!='conversations' or not conversation_platforms or s['platform'] in conversation_platforms)}) for lane in LANE_LIMITS}
     report['tier_counts']={lane:{tier:sum(source['intent']==lane and source['match_tier']==tier for source in chosen)
                                  for tier in MATCH_TIERS} for lane in LANE_LIMITS}
     now=datetime.now(timezone.utc)

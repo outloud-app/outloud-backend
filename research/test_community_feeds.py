@@ -83,5 +83,7 @@ def test_native_feed_rotation_yield_and_backoff(monkeypatch):
     assert seen == ['one', 'two']
     report = feeds.record_acceptances(product(), first, [dict(id='two', intent='conversations')])
     assert [row['accepted'] for row in report] == [0, 1]
-    assert feeds.collect_communities(product(), names, limit=2) == [('three', [], 'unavailable')]
-    assert seen == ['one', 'two', 'three']
+    later=feeds.collect_communities(product(), names, limit=2)
+    assert [name for name,_,_ in later]==['two','three']
+    assert later[1]==('three', [], 'unavailable')
+    assert seen == ['one', 'two', 'two', 'three']

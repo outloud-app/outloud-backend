@@ -1,0 +1,20 @@
+[
+  {
+    "name": "Subcontractor compliance documents",
+    "category": "business",
+    "problem": "Construction project administrators lose time chasing subcontractor insurance certificates and checking which certificates have expired.",
+    "description": "A web app for small general contractors that requests certificates of insurance from each subcontractor, tracks missing documents by job site, records expiry dates and sends renewal reminders."
+  },
+  {
+    "name": "Podcast transcript clip finder",
+    "category": "video",
+    "problem": "Podcast editors spend too long scrubbing long interviews to find usable clips and exact timestamps.",
+    "description": "A web tool for independent podcast producers that searches existing, timestamped transcripts, marks candidate excerpts, saves clip notes and exports start and end timestamps for a video editor."
+  },
+  {
+    "name": "Food pantry stock rotation",
+    "category": "food-drink",
+    "problem": "Volunteer food pantry teams struggle to rotate donated groceries before their dates expire and communicate what should be distributed first.",
+    "description": "A shared web inventory for small food pantries. Volunteers log incoming donations by lot and best-before date, see a first-expiring-first-out pick list and mark lots distributed for the next shift."
+  }
+]

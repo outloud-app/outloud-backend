@@ -12,12 +12,17 @@ def source_locations(project, search, metadata, *, want_publishers, want_communi
     from competitor_accounts import brand, profile
     from live_discovery import ResearchUnavailable, post_identity
     from product_profile import terms
+    from research_retrieval import cached_model
 
-    result = {'publishers': {}, 'publisher_sites': [], 'subreddits': [], 'queries': 0, 'issues': []}
-    seeds = activity_phrases(project)
+    result = {'publishers': {}, 'products': {}, 'publisher_sites': [], 'subreddits': [], 'queries': 0,
+              'executed_queries': [], 'issues': [], 'competitive_evidence': []}
+    model = (cached_model(project) or {}) if callable(getattr(project,'model_dump',None)) else {}
+    seeds = activity_phrases(project,model)
     if not seeds:
         return result
-    topic = seeds[0] + ' ' + ' '.join((project.audience or project.description).split()[:14])
+    understanding = model.get('product_understanding') or {}
+    audience_or_job = project.audience or understanding.get('audience') or understanding.get('job') or project.description
+    topic = seeds[0] + ' ' + ' '.join(audience_or_job.split()[:14])
     def urls(query, objective):
         if before_search:
             try:
@@ -28,6 +33,7 @@ def source_locations(project, search, metadata, *, want_publishers, want_communi
                 result['issues'].append('The daily public search allowance was reached.')
                 return []
         result['queries'] += 1
+        result['executed_queries'].append(query)
         try:
             body = search(query, objective)
         except (httpx.HTTPError, ResearchUnavailable, ValueError):
@@ -36,7 +42,16 @@ def source_locations(project, search, metadata, *, want_publishers, want_communi
         return list(dict.fromkeys(re.findall(r'^URL:\s*(https://[^\s]+)', body, re.M)))[:8]
 
     if want_communities:
-        for url in urls('site:reddit.com/r/ '+topic, 'Find original discussions by people doing this work.'):
+        alternatives=[entry['claim'] for entry in understanding.get('alternatives',[])]
+        community_queries=[topic]
+        if model.get('conversation_strategies'):
+            community_queries.extend([item['query'] for item in model['conversation_strategies']
+                                      if item['strategy']!='activity'][:1])
+        if alternatives:
+            community_queries.append(seeds[0]+' '+alternatives[0]+' alternatives')
+        found_urls=[url for focus in dict.fromkeys(community_queries)
+                    for url in urls('site:reddit.com/r/ '+focus,'Find original discussions by people doing this work.')]
+        for url in found_urls:
             identity = post_identity(url)
             if identity and identity[0] == 'Reddit':
                 community = re.search(r'/r/([A-Za-z0-9_]{2,40})/comments/', identity[1])
@@ -44,40 +59,63 @@ def source_locations(project, search, metadata, *, want_publishers, want_communi
                     result['subreddits'].append(community[1].lower())
     if want_publishers:
         seen = set()
-        job_words = terms(topic)
         candidates = urls(topic+' software official product website', 'Find the homepages of products serving this customer job.')
-        if candidates:
-            candidates += urls(seeds[0]+' management software features '+(project.audience or project.description)[:100],
-                               'Find competing software vendor homepages and their product feature pages.')
-        for url in candidates:
+        candidates += urls(seeds[0]+' '+(seeds[1] if len(seeds)>1 else audience_or_job[:100])+' software alternatives features',
+                           'Find competing software vendor homepages and their product feature pages.')
+        if model.get('product_understanding'):
+            candidates += urls(seeds[0]+' software site:apps.apple.com OR site:play.google.com',
+                               'Find official app store listings for apps that do this specific workflow.')
+        from collections import defaultdict
+        groups=[terms(seed) for seed in seeds]
+        for url in dict.fromkeys(candidates):
             try:
                 parsed = urlsplit(url)
                 host = (parsed.hostname or '').removeprefix('www.')
-                if (not host or host in seen or parsed.username or parsed.password or parsed.port not in (443,None)
-                        or parsed.path.strip('/') not in ('','features','pricing') or host == (urlsplit(project.url or '').hostname or '').removeprefix('www.')):
+                store=host in {'apps.apple.com','play.google.com'}
+                identity=url if store else host
+                if (not host or identity in seen or parsed.username or parsed.password or parsed.port not in (443,None)
+                        or (not store and parsed.path.strip('/') not in ('','features','pricing','product'))
+                        or (not store and host == (urlsplit(project.url or '').hostname or '').removeprefix('www.'))
+                        or (store and url==project.url)):
                     continue
-                seen.add(host)
-                url = 'https://' + host + '/'
+                seen.add(identity)
+                url = url if store or parsed.path.strip('/') else 'https://' + host + '/'
                 page = metadata(url)
                 if (urlsplit(page.get('url','')).hostname or '').removeprefix('www.') != host:
                     continue
-                evidence = ' '.join([page.get('title',''),page.get('description',''),*page.get('details',{}).get('headings',[])])
-                if len(terms(evidence) & job_words) < 2:
+                details=page.get('details') or {}
+                excerpts=[page.get('description',''),details.get('description',''),*details.get('headings',[]),page.get('title','')]
+                evidence=next((excerpt for excerpt in excerpts if any(len(group & terms(excerpt))>=2 for group in groups)),None)
+                if not evidence:
                     continue
                 result['publisher_sites'].append(url)
-                profiles = {}
+                display=page.get('title') or host
+                result['competitive_evidence'].append({'product':display[:120],'url':url,'capability_excerpt':evidence[:380]})
+                profiles=defaultdict(set)
+                structured={found for link in details.get('publisher_profiles',[]) if (found:=profile(link))}
                 for link in page.get('social_links',[]):
                     if found := profile(link):
-                        profiles.setdefault(found[0],set()).add(found[1])
+                        profiles[found[0]].add(found[1])
+                for platform,handle in structured:
+                    profiles[platform].add(handle)
                 # A page footer can also link its designer. An inferred publisher
                 # needs a brand-linked handle before official account collection.
                 label = brand(host.split('.')[0])
-                handles = {p:handle for p,values in profiles.items() if len(values)==1
-                           for handle in values if len(label)>=4 and label in brand(handle)}
+                handles={}
+                for platform,values in profiles.items():
+                    verified={handle for handle in values if (platform,handle) in structured}
+                    if not verified:
+                        verified={handle for handle in values if len(label)>=4 and label in brand(handle)}
+                    if len(verified)==1:
+                        handles[platform]=next(iter(verified))
+                name=display if store else host
+                product={'website':url,'profiles':handles,'domain':None if store else host,
+                         'competitor_evidence':evidence[:380], 'product_name':display[:120]}
+                result['products'][name]=product
                 if handles:
-                    result['publishers'][host] = {'website':url,'profiles':handles,'domain':host}
+                    result['publishers'][name]=product
             except (OSError, ValueError, httpx.HTTPError):
                 continue
-            if len(result['publishers'])>=3:
+            if len(result['products'])>=5:
                 break
     return result

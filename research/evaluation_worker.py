@@ -8,7 +8,7 @@ import os
 import time
 import uuid
 from research_retrieval import connect,model_key
-from research_providers import cached_evaluations,evaluation_key,evaluate
+from research_providers import cached_evaluations,evaluation_key,evaluation_product,evaluate
 from collect_public import stored_project
 
 LEASE_SECONDS=300
@@ -51,11 +51,12 @@ def enqueue(project,sources,limit=90,now=None,*,retry_at=0):
     product=model_key(project);inserted=0
     with connect() as db:
         setup(db)
+        product_context=evaluation_product(project,db)
         for source in checked:
             db.execute("UPDATE evaluation_jobs SET state='complete',completed=?,error_type=NULL WHERE key=? AND lease_until<=?",
-                       (now,evaluation_key(project,source,model),now))
+                       (now,evaluation_key(project,source,model,product=product_context),now))
         for source in candidates:
-            key=evaluation_key(project,source,model)
+            key=evaluation_key(project,source,model,product=product_context)
             # A revised post/brief/policy needs its own decision. Pending obsolete
             # text must not compete with that revision for a worker slot.
             db.execute("UPDATE evaluation_jobs SET state='superseded',lease=NULL,lease_until=0 WHERE product_key=? AND url=? AND key!=? AND state IN ('pending','retry')",
@@ -94,17 +95,23 @@ def status(now=None):
             'note':'Queued candidates are not accepted recommendations.'}
 
 
-def claim(limit,now,*,only_product=None):
+def claim(limit,now,*,only_product=None,preferred_lanes=()):
     bounded(limit,4,'Evaluate one to four candidates per tick.')
     model=os.environ.get('OUTLOUD_GEMINI_MODEL','gemini-3.5-flash-lite')
-    tasks=[];product=None;identifiers=set()
+    tasks=[];product=None;identifiers=set();contexts={}
     with connect() as db:
         setup(db);db.execute('BEGIN IMMEDIATE')
         rows=db.execute("SELECT key,product_key,project,source FROM evaluation_jobs WHERE ((state IN ('pending','retry') AND next_due<=?) OR (state='running' AND lease_until<=?)) AND (? IS NULL OR product_key=?) ORDER BY next_due,created,key LIMIT 500",(now,now,only_product,only_product)).fetchall()
+        if only_product and preferred_lanes:
+            from research_providers import evaluation_lane
+            ranking={lane:index for index,lane in enumerate(preferred_lanes)}
+            rows.sort(key=lambda row:ranking.get(evaluation_lane(json.loads(row[3])),len(ranking)))
         for key,product_key,raw,source_json in rows:
             if product is not None and product_key!=product:continue
             project=stored_project(raw);source=json.loads(source_json)
-            if evaluation_key(project,source,model)!=key:
+            if product_key not in contexts:
+                contexts[product_key]=evaluation_product(project,db)
+            if evaluation_key(project,source,model,product=contexts[product_key])!=key:
                 db.execute("UPDATE evaluation_jobs SET state='superseded',lease=NULL,lease_until=0 WHERE key=?",(key,))
                 continue
             if source['id'] in identifiers:continue
@@ -115,13 +122,13 @@ def claim(limit,now,*,only_product=None):
     return tasks
 
 
-def run_once(limit=4,evaluator=None,now=None,*,only_product=None):
+def run_once(limit=4,evaluator=None,now=None,*,only_product=None,preferred_lanes=()):
     """An explicit switch plus provider budget authorization precede paid work."""
     bounded(limit,4,'Evaluate one to four candidates per tick.')
     if os.environ.get('OUTLOUD_EVALUATION_WORKER_ALLOWED')!='1':
         return {'state':'disabled','evaluated':0,'completed':0,'failed':0,'provider_calls':0}
     fixed=now is not None;now=time.time() if now is None else now
-    tasks=claim(limit,now,only_product=only_product)
+    tasks=claim(limit,now,only_product=only_product,preferred_lanes=preferred_lanes)
     if not tasks:return {'state':'idle','evaluated':0,'completed':0,'failed':0,'provider_calls':0}
     results={};error=None;retry_at=0
     try:
@@ -139,6 +146,9 @@ def run_once(limit=4,evaluator=None,now=None,*,only_product=None):
     else:
         failures=getattr(results,'failure_reasons',[])
     retry_at=max(retry_at,max((entry.get('retry_at',0) for entry in failures),default=0))
+    transient={'ConnectError','ReadError','ConnectTimeout','ReadTimeout','PoolTimeout','WriteTimeout','IncompleteVerdicts'}
+    quick_retry=(error in transient or any(entry['type'] in transient or (entry.get('status') or 0)>=500 for entry in failures))
+    budget_blocked=any('BudgetExceeded' in kind for kind in [*(entry['type'] for entry in failures),error or ''])
     completed=0;failed=0;finished=now if fixed else time.time()
     completed_sources=[]
     with connect() as db:
@@ -147,7 +157,8 @@ def run_once(limit=4,evaluator=None,now=None,*,only_product=None):
             reason=None if success else error or 'DecisionUnavailable'
             row=db.execute('SELECT attempts FROM evaluation_jobs WHERE key=?',(task['key'],)).fetchone()
             attempts=row[0]
-            delay=max(1,retry_at-finished) if retry_at else min(86400,3600*2**min(attempts-1,5))
+            base=20 if quick_retry and not budget_blocked and attempts<4 else 3600
+            delay=max(1,retry_at-finished) if retry_at else min(86400,base*2**min(attempts-1,5))
             changed=db.execute('''UPDATE evaluation_jobs SET state=?,error_type=?,next_due=?,completed=?,lease=NULL,lease_until=0
               WHERE key=? AND lease=?''',('complete' if success else 'retry',reason,finished+delay,finished if success else None,task['key'],task['lease'])).rowcount
             if changed:
@@ -159,13 +170,13 @@ def run_once(limit=4,evaluator=None,now=None,*,only_product=None):
             'errors':{error or 'DecisionUnavailable':failed} if failed else {},
             **({'completed_sources': completed_sources} if only_product else {})}
 
-def retry_project(project,seconds):
+def retry_project(project,seconds,*,preferred_lanes=()):
     """One foreground verification drain, restricted to the current project."""
     product=model_key(project)
     deadline=time.time()+seconds
     recovered=[]
     while time.time()<deadline:
-        outcome=run_once(only_product=product)
+        outcome=run_once(only_product=product,preferred_lanes=preferred_lanes)
         recovered.extend(outcome.get('completed_sources',[]))
         if outcome['state']=='disabled':
             break

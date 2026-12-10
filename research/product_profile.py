@@ -1,7 +1,10 @@
-"""Bounded, deterministic product understanding. No model calls or invented facts."""
+"""Validate and share the evidence used to understand a product."""
 import re
 
 STOP = set('the and for with from your this that into have helps help people app software product website their they you are its can our who what more'.split())
+PROFILE_VERSION = 2
+EVIDENCE_GROUPS = ('secondary_problems', 'capabilities', 'additional_audiences',
+                   'workflows', 'alternatives', 'customer_vocabulary', 'problem_groups')
 
 def clean(value, limit=1200):
     return re.sub(r'\s+', ' ', re.sub(r'<[^>]*>', ' ', str(value or ''))).strip()[:limit]
@@ -27,31 +30,80 @@ def research_project(project, metadata=None):
     # Internal context can exceed the public form's 1200-character input limit.
     return project.model_copy(update={'description': description[:10000]})
 
-def research_context(project):
+def explicit_problem(project):
+    """Recognize the description prefix sent by older desktop clients."""
+    value = project.problem
+    origin = getattr(project, 'problem_source', None)
+    if origin == 'explicit':
+        return value
+    description = project.description.partition('\nPublisher details: ')[0]
+    if origin == 'description_fallback' or (value and len(value) >= 30 and
+            value == description[:400].strip()):
+        return ''
+    return value
+
+
+def research_context(project, model=None):
     """One grounded product job is shared by retrieval and source evaluation."""
     from research_retrieval import cached_model
-    model = cached_model(project) or {}
+    model = (cached_model(project) or {}) if model is None else model
     understanding = model.get('product_understanding') or {}
-    return {'product_name': project.name, 'customer_problem': project.problem or understanding.get('problem') or project.description,
+    supplied = explicit_problem(project)
+    capabilities = [claim['claim'] for claim in understanding.get('capabilities', [])]
+    return {'product_name': project.name, 'customer_problem': supplied or understanding.get('problem') or understanding.get('job') or project.description,
+            'problem_source': 'explicit' if supplied else 'grounded' if understanding.get('problem') or understanding.get('job') else 'description',
             'audience': project.audience or understanding.get('audience', ''),
             'product_job': understanding.get('job') or project.description,
-            'publisher_context': project.description, 'features': project.features,
+            'publisher_context': project.description, 'features': list(dict.fromkeys([*project.features, *capabilities])),
+            **{field: [entry['claim'] for entry in understanding.get(field, [])] for field in EVIDENCE_GROUPS if field != 'capabilities'},
             'known_competitors': getattr(project, 'competitors', []), 'research_keywords': getattr(project, 'keywords', []),
             'followed_sources': [source.model_dump() for source in getattr(project, 'followed_sources', [])]}
 
 def grounded_understanding(project, value):
-    """Keep model inferences only when tied to an exact publisher/user excerpt."""
+    """Keep source-supported facts and retain the labels of unverified inferences."""
     if not isinstance(value, dict):
         raise ValueError('Missing product understanding.')
-    source = ' '.join([project.name, project.description, project.problem, project.audience, *project.features])
+    source = [project.description, explicit_problem(project), project.audience, *project.features]
     result = {}
+    uncertain = {}
+
+    def support(claim, quote, *, capability=False):
+        if not isinstance(claim, str) or not 3 <= len(claim.strip()) <= 600:
+            return False
+        if not isinstance(quote, str) or not 12 <= len(quote) <= 360 or not any(quote in text for text in source):
+            return False
+        def roots(text):
+            return {re.sub(r'(?:ing|ed|s)$', '', word) if len(word) > 4 else word for word in terms(text)}
+        words = roots(claim)
+        if capability:
+            future_or_missing = re.search(r"\b(?:coming soon|planned|roadmap|does not|doesn't|cannot|can't|not yet|will add)\b",quote,re.I)
+            return bool(words) and words <= roots(quote) and not future_or_missing
+        return bool(words) and len(words & roots(quote)) >= min(2, len(words))
+
     for field in ('job', 'problem', 'audience'):
         claim, quote = value.get(field), value.get(field + '_quote')
-        if not isinstance(claim, str) or not 5 <= len(claim) <= 600:
-            raise ValueError('Incomplete product understanding: ' + field)
-        if not isinstance(quote, str) or len(quote) < 12 or quote not in source:
-            raise ValueError('Product understanding lacks source evidence: ' + field)
-        result[field], result[field + '_quote'] = claim.strip(), quote
+        if support(claim, quote):
+            result[field], result[field + '_quote'] = claim.strip(), quote
+        elif field == 'job':
+            raise ValueError('Product understanding lacks source evidence: job')
+        elif isinstance(claim, str) and claim.strip():
+            uncertain[field] = [claim.strip()[:180]]
+    for field in EVIDENCE_GROUPS:
+        entries = value.get(field)
+        if not isinstance(entries, list):
+            continue
+        result[field] = []
+        for entry in entries[:8]:
+            if not isinstance(entry, dict):
+                continue
+            claim, quote = entry.get('claim'), entry.get('quote')
+            if support(claim, quote, capability=field=='capabilities'):
+                item = {'claim': claim.strip(), 'quote': quote}
+                if item not in result[field]:
+                    result[field].append(item)
+            elif isinstance(claim, str) and claim.strip():
+                uncertain.setdefault(field, []).append(claim.strip()[:180])
+    result['uncertain'] = uncertain
     return result
 
 def profile_for(project):

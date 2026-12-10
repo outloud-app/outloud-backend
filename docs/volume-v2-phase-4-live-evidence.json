@@ -1,0 +1,65 @@
+{
+  "day": "2026-12-09",
+  "live": true,
+  "cold_start": true,
+  "budget_microusd": 5000000,
+  "shared_preflight": {
+    "x_canary": {
+      "adapter": "raven",
+      "status": "failed",
+      "reason": "NativeCapacityUnavailable"
+    },
+    "spend": {
+      "conversations": {
+        "released": 0
+      }
+    }
+  },
+  "projects": [
+    {
+      "name": "Subcontractor compliance documents",
+      "report": {
+        "acquisition_blocker": "apify_monthly_capacity"
+      },
+      "error": "Apify monthly account allowance reached.",
+      "spend": {},
+      "gemini": {},
+      "gemini_limits": [
+        12,
+        200000
+      ],
+      "conversation_evidence": [],
+      "accepted_conversations": {}
+    },
+    {
+      "name": "Podcast transcript clip finder",
+      "report": {
+        "acquisition_blocker": "apify_monthly_capacity"
+      },
+      "error": "Apify monthly account allowance reached.",
+      "spend": {},
+      "gemini": {},
+      "gemini_limits": [
+        12,
+        200000
+      ],
+      "conversation_evidence": [],
+      "accepted_conversations": {}
+    },
+    {
+      "name": "Food pantry stock rotation",
+      "report": {
+        "acquisition_blocker": "apify_monthly_capacity"
+      },
+      "error": "Apify monthly account allowance reached.",
+      "spend": {},
+      "gemini": {},
+      "gemini_limits": [
+        12,
+        200000
+      ],
+      "conversation_evidence": [],
+      "accepted_conversations": {}
+    }
+  ]
+}

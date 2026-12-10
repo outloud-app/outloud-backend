@@ -242,6 +242,25 @@ def test_throttled_job_stays_pending_until_provider_retry_time(monkeypatch):
     assert len(worker.claim(4,210))==1
 
 
+def test_partial_transient_batch_retries_only_missing_original_and_prefers_deficit(monkeypatch):
+    from research_retrieval import model_key
+    enabled(monkeypatch)
+    brief=product()
+    media={**source(1),'retrieved_for':'discover'}
+    lead={**source(2),'retrieved_for':'conversations'}
+    worker.enqueue(brief,[media,lead],now=1000)
+    def partial(project,items):
+        assert [row['id'] for row in items]==[lead['id'],media['id']]
+        result=providers.EvaluationResults({lead['id']:verdict(lead)})
+        result.failure_reasons=[{'type':'IncompleteVerdicts','sources':1}]
+        return result
+    outcome=worker.run_once(evaluator=partial,now=1000,only_product=model_key(brief),
+                            preferred_lanes=('conversations','competitors'))
+    assert outcome['completed']==outcome['failed']==1
+    assert worker.claim(4,1019)==[]
+    assert [task['source']['id'] for task in worker.claim(4,1020)]==[media['id']]
+
+
 def test_conversation_audit_records_actual_decisions_and_pending_originals(monkeypatch):
     enabled(monkeypatch)
     first,second=source(1),source(2)
@@ -250,3 +269,19 @@ def test_conversation_audit_records_actual_decisions_and_pending_originals(monke
         providers.evaluate(product(),[first,second])
     assert trace[first['url']]['verdict']['intent']=='irrelevant'
     assert trace[second['url']]['verdict'] is None
+
+
+def test_full_audit_keeps_distinct_caption_revisions_with_their_own_verdicts(monkeypatch):
+    enabled(monkeypatch)
+    old={**source(1),'url':'https://www.instagram.com/reel/abc/',
+         'platform':'Instagram','evidence':{'type':'original_platform_post'}}
+    revised={**old,'summary':'The provider returned a different caption on refresh.'}
+    with providers.review_evidence(True,all_lanes=True) as trace:
+        monkeypatch.setattr(providers,'_evaluate',lambda *args:{old['id']:verdict(old,'creative_reference')})
+        providers.evaluate(product(),[old],queue_missing=False)
+        monkeypatch.setattr(providers,'_evaluate',lambda *args:{})
+        providers.evaluate(product(),[revised],queue_missing=False)
+    first,second=trace.values()
+    assert first['content_sha256']!=second['content_sha256']
+    assert first['verdict']['intent']=='creative_reference'
+    assert second['verdict'] is None

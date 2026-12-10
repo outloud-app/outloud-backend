@@ -23,7 +23,9 @@ CASES=[
 def test_three_lanes_and_preview_are_product_independent(name,problem,audience,question,creative,promo):
  p=Project(name=name,description=problem,problem=problem,audience=audience,platform='Web',status='unlaunched',category='other')
  def item(identifier,text,platform,intent):
-  return {'id':identifier,'url':'https://example.com/'+identifier,'platform':platform,'kind':'Video' if platform=='TikTok' else 'Discussion','title':text,'summary':text,
+  return {'id':identifier,'url':f'https://www.reddit.com/r/fixture/comments/abc/{identifier}/' if platform=='Reddit' else 'https://example.com/'+identifier,
+          'platform':platform,'kind':'Video' if platform=='TikTok' else 'Discussion','title':text,'summary':text,
+          'evidence':{'type':'original_platform_post'} if platform=='Reddit' else {},
           'author':'Fixture author','competitor':False,'tone':'neutral','published_at':datetime.now(timezone.utc).isoformat(),
           'metrics':{'provider':'fixture','checked_at':datetime.now(timezone.utc).isoformat(),'views':1800},
           'evaluation':{'provider':'gemini','checked_at':datetime.now(timezone.utc).isoformat(),'relevance':.7,'intent':intent,'evidence_quote':text,'reason':'Fixture evidence for '+problem,'need_status':'unresolved' if intent=='audience_problem' else 'unclear','request_quote':text if intent=='audience_problem' else ''}}

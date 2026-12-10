@@ -15,11 +15,20 @@ PLATFORMS={
     'X':('pro100chok~x-twitter-all-in-one-scraper', 'x.com', 10_000),
 }
 PROFILE_TTL=3*86400
+PROFILE_ACTOR_TIMEOUT=90
 _HANDLE=re.compile(r'[A-Za-z0-9_.]{1,30}')
 
 
 def brand(value):
     return re.sub(r'[^a-z0-9]','',str(value).casefold())
+
+
+def product_identity(value):
+    """Match the name of a product to its independently verified site label."""
+    label=str(value).strip().casefold().removeprefix('www.')
+    if re.fullmatch(r'[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}',label):
+        label=label.split('.',1)[0]
+    return brand(label)
 
 
 def profile(value):
@@ -95,7 +104,10 @@ def actor_input(platform,target,posts):
             return {'profiles':[target],'resultsPerPage':20,'excludePinnedPosts':True,'shouldDownloadVideos':False,'shouldDownloadCovers':False}
         return {'searchQueries':[target],'searchSection':'/user','maxProfilesPerQuery':5,'shouldDownloadVideos':False}
     if platform=='Instagram':
-        if posts:return {'username':[target],'resultsLimit':20,'onlyPostsNewerThan':'12 months','skipPinnedPosts':True}
+        if posts:
+            from datetime import datetime, timedelta, timezone
+            cutoff=(datetime.now(timezone.utc)-timedelta(days=365)).date().isoformat()
+            return {'username':[target],'resultsLimit':20,'onlyPostsNewerThan':cutoff,'skipPinnedPosts':True}
         return {'search':target,'searchType':'profile','searchLimit':5,'resultsType':'details'}
     return {'scrapeType':'userPosts' if posts else 'search','targets':[target],
             'maxItems':20 if posts else 5,'searchType':'latest' if posts else 'people','excludeReposts':True,
@@ -113,18 +125,22 @@ def collect(platform,target,posts):
     path=os.environ.get('OUTLOUD_PROVIDER_CACHE',os.path.join(os.path.dirname(__file__),'.data/provider-media.sqlite3'))
     from native_conversations import credential_fingerprint
     fingerprint=credential_fingerprint()
-    key='competitor-account-v1:'+hashlib.sha256(json.dumps([actor,payload],sort_keys=True).encode()).hexdigest()
+    identity=dict(payload)
+    if platform=='Instagram' and posts:
+        identity.pop('onlyPostsNewerThan') # local publication checks also enforce the date
+    key='competitor-account-v2:'+hashlib.sha256(json.dumps([actor,identity],sort_keys=True).encode()).hexdigest()
     if fingerprint:key+=':'+fingerprint
     def start():
         require()
         reservation = authorize('apify-competitor-account-'+platform.lower(),cap)
         data=actor_start(httpx.post,'https://api.apify.com/v2/acts/'+actor+'/runs',reservation=reservation,json=payload,
             headers={'Authorization':'Bearer '+os.environ['APIFY_TOKEN']},
-            params={'maxTotalChargeUsd':cap/1e6,'maxItems':limit,'timeout':90},timeout=15)
+            params={'maxTotalChargeUsd':cap/1e6,'maxItems':limit,'timeout':PROFILE_ACTOR_TIMEOUT},timeout=15)
         return {'run_id':data['id'],'dataset_id':data['defaultDatasetId']}
     run,rows,observed=cached_collection(key,path,start,max_age=PROFILE_TTL,empty_max_age=3600)
     if rows is None:
-        deadline=time.monotonic()+35
+        # Both account lookup and post collection can approach the actor timeout.
+        deadline=time.monotonic()+PROFILE_ACTOR_TIMEOUT
         while True:
             try:rows=collect_media_run(run);break
             except MediaPending:
@@ -213,8 +229,8 @@ def reciprocal_handle(rows, name, platform):
 def collect_for_project(project,*,suggestions=(),located=None):
     from datetime import datetime,timezone
     from live_discovery import cache_key
-    from native_conversations import normalize
-    from research_providers import sources_from_media_rows,remember_public_sources,MediaPending
+    from native_conversations import ConversationUnavailable, check_collection, normalize
+    from research_providers import CollectionRows, collection_stats, sources_from_media_rows,remember_public_sources,MediaPending
     from native_access import NativeCapacityUnavailable
     from provider_budget import BudgetExceeded
     given=definitions(project)
@@ -233,12 +249,15 @@ def collect_for_project(project,*,suggestions=(),located=None):
             (name,platform) not in cached and platform not in definition['profiles'] for platform in PLATFORMS
         ) else {}
         for platform in PLATFORMS:
-            if name in located and platform not in located[name]['profiles']:continue
+            if name in located and platform not in located[name]['profiles'] and (name,platform) not in cached:
+                if located[name]['profiles'] or platform!='Instagram':
+                    continue
             if name not in located and name not in given and name not in inferred and (name,platform) not in cached:continue
             if platform=='X' and os.environ.get('OUTLOUD_X_COLLECTOR','atomus')!='raven':continue
             if platform=='TikTok' and os.environ.get('OUTLOUD_TIKTOK_EVALUATION_APPROVED')!='1':continue
+            attempt={'platform':platform,'lane':'competitors','phase':'publisher_lookup','competitor':name,'returned':0}
             try:
-                if (name,platform) in cached and name not in located:
+                if (name,platform) in cached and not located.get(name,{}).get('profiles',{}).get(platform):
                     handle,basis=cached[name,platform]
                 else:
                     handle=located.get(name,definition)['profiles'].get(platform)
@@ -247,30 +266,41 @@ def collect_for_project(project,*,suggestions=(),located=None):
                         handle=linked.get(platform)
                         basis='official_product_site'
                     if not handle:
-                        rows,_=collect(platform,name,False)
-                        matches={h for row in rows if isinstance(row,dict) and (h:=official_handle(row,name,definition['domain']))}
+                        lookup_name=definition.get('product_name') or name
+                        rows,_=collect(platform,lookup_name,False)
+                        matches={h for row in rows if isinstance(row,dict) and (h:=official_handle(row,lookup_name,definition['domain']))}
                         handle=next(iter(matches)) if len(matches)==1 else None
                         basis='native_profile_and_product_link' if handle else 'unverified'
                         if not matches:
-                            handle=reciprocal_handle(rows,name,platform)
+                            handle=reciprocal_handle(rows,lookup_name,platform)
                             if handle:basis='reciprocal_product_link'
                     with connect() as db:
                         db.execute('INSERT OR REPLACE INTO competitor_accounts VALUES(?,?,?,?,?,?)',
                                    (cache_key(project),name,platform,handle,basis,time.time()))
-                if not handle:continue
+                if not handle:
+                    report.setdefault('collections',[]).append({**attempt,'status':'publisher_unverified'})
+                    continue
                 report['accounts_verified'].append({'competitor':name,'platform':platform,'handle':handle,'verified_by':basis})
+                attempt.update(phase='publisher_posts',query=handle)
                 rows,observed=collect(platform,handle,True)
-                sources=normalize(rows,platform) if platform=='X' else sources_from_media_rows(rows,platform)
-                sources=[source for source in sources if source_handle(source)==handle]
+                normalized=normalize(rows,platform) if platform=='X' else sources_from_media_rows(rows,platform)
+                sources=CollectionRows(({**source,'retrieved_for':'competitors'} for source in normalized if source_handle(source)==handle),
+                                       raw=normalized.raw,normalized=normalized.normalized)
+                check_collection(rows,platform)
+                outcome=('no_native_rows' if not rows else 'no_normalized_posts' if not normalized
+                         else 'ownership_mismatch' if not sources else 'posts_collected')
+                report.setdefault('collections',[]).append({**attempt,**collection_stats(sources),'status':'completed','outcome':outcome})
                 for source in sources:
                     source['metrics']['checked_at']=datetime.fromtimestamp(observed,timezone.utc).isoformat()
                 output.extend(sources)
             except (BudgetExceeded,NativeCapacityUnavailable) as error:
+                report.setdefault('collections',[]).append({**attempt,'status':'unavailable','error_type':type(error).__name__})
                 report.setdefault('unavailable',[]).append({'competitor':name,'platform':platform,'reason':type(error).__name__})
                 report['posts_collected']=len(output)
                 remember_public_sources(output)
                 return output,report
-            except (httpx.HTTPError,RuntimeError,ValueError,MediaPending) as error:
+            except (httpx.HTTPError,RuntimeError,ValueError,MediaPending,ConversationUnavailable) as error:
+                report.setdefault('collections',[]).append({**attempt,'status':'unavailable','error_type':type(error).__name__})
                 report.setdefault('unavailable',[]).append({'competitor':name,'platform':platform,'reason':type(error).__name__})
     report['posts_collected']=len(output)
     remember_public_sources(output)

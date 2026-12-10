@@ -28,6 +28,18 @@ class XUpstreamWarning(ConversationUnavailable):
     pass
 
 
+class CollectionQuotaExceeded(ConversationUnavailable):
+    pass
+
+
+class MalformedCollection(ConversationUnavailable):
+    pass
+
+
+class XAccessDenied(ConversationUnavailable):
+    pass
+
+
 @dataclass(frozen=True)
 class ApifyXSearch:
     name: str
@@ -63,12 +75,21 @@ class OfficialXSearch:
             release(reservation)
             raise
         if response.status_code in (400,401,402,403,429):release(reservation)
+        if response.status_code in (401,403):
+            raise XAccessDenied('Official X search denied the configured credential.')
+        if response.status_code in (402,429):
+            raise CollectionQuotaExceeded('Official X search reached an account or request limit.')
         if not response.is_success:
             raise ConversationUnavailable(f'Official X search returned HTTP {response.status_code}.')
-        data=response.json()
+        try:
+            data=response.json()
+        except ValueError:
+            raise MalformedCollection('Official X search returned invalid JSON.') from None
+        if not isinstance(data,dict):
+            raise MalformedCollection('Official X search returned an invalid page.')
         posts=data.get('data',[])
         if not isinstance(posts,list) or len(posts)>maximum or (not posts and data.get('errors')):
-            raise ConversationUnavailable('Official X search did not return a usable result page.')
+            raise MalformedCollection('Official X search did not return a usable result page.')
         settle_reservation(reservation,len(posts)*unit,'x_api_usage')
         rows=[]
         for post in posts:
@@ -83,6 +104,7 @@ class OfficialXSearch:
                  'repostCount':metrics.get('retweet_count'),'viewCount':metrics.get('impression_count'),
                  'data_source':'official_x_api'})
         sources=normalize(rows,'X',limit)
+        sources.raw=len(posts)
         for source in sources:
             source['evidence']['provider']='x-api'
             source['metrics']['provider']='x-api'
@@ -131,7 +153,7 @@ def check_collection(rows,platform):
             raise XUpstreamWarning('The X collector reported an upstream search outage.')
     if not errors:return
     if any(row.get('error_kind')=='free_tier_limit' for row in errors):
-        raise ConversationUnavailable(platform+' collection is paused because the provider free-tier quota is exhausted.')
+        raise CollectionQuotaExceeded(platform+' collection is paused because the provider free-tier quota is exhausted.')
     if errors and not any(isinstance(row,dict) and (row.get('permalink') or row.get('url')) for row in rows):
         raise ConversationUnavailable(platform+' collection failed at the provider; this is not an empty search.')
 
@@ -292,6 +314,7 @@ def activity_scope(phrases):
 def query_yield(collections, checked, selected):
     """Report native conversation query performance without storing source tags."""
     ignored={source['id'] for source in checked if (source.get('evaluation') or {}).get('intent')=='irrelevant'}
+    evaluated={source['id'] for source in checked if source.get('evaluation')}
     accepted={source['id'] for source in selected if source.get('intent')=='conversations'}
     output=[]
     for collection in collections:
@@ -300,7 +323,8 @@ def query_yield(collections, checked, selected):
         if not details:continue
         identifiers=set(collection.get('source_ids',[]))
         output.append({**details,'platform':collection['platform'],
-                       'returned':collection['returned'],'irrelevant':len(identifiers&ignored),
+                       'returned':collection['returned'],'unique_originals':len(identifiers),
+                       'reviewed':len(identifiers&evaluated),'irrelevant':len(identifiers&ignored),
                        'accepted':len(identifiers&accepted),'status':collection['status']})
     return output
 
@@ -380,6 +404,7 @@ def x_post_media(row):
 
 def normalize(rows,platform='X',limit=20):
     from live_discovery import post_identity
+    from research_providers import CollectionRows
     sources=[]
     for row in rows[:limit]:
         if not isinstance(row,dict) or row.get('error') or row.get('isAd') is True or row.get('isRetweet') is True:continue
@@ -422,7 +447,7 @@ def normalize(rows,platform='X',limit=20):
             'published_at':published,'metrics':metrics,'section':'conversations','competitor':False,
             'tone':'cream','matched_terms':[],
             'evidence':{'type':'original_platform_post','provider':'apify','data_source':row.get('data_source','native'),'engagement_verified':len(metrics)>2}, **({'media':media} if media else {})})
-    return sources
+    return CollectionRows(sources,raw=len(rows))
 
 
 def adapter_health(db, adapter, fingerprint):
@@ -451,13 +476,28 @@ def discover(query,limit=20,wait_seconds=0,platform='X',*,x_adapter=None):
     return collect_discussions(payload,limit,wait_seconds,platform,collector(platform))
 
 
-def canary():
+def canary(*, apify_available=True):
     from provider_budget import BudgetExceeded, spend_scope
-    adapters=[x_search_adapter()]
-    if adapters[0].name!='official' and (os.getenv('X_BEARER_TOKEN') or os.getenv('OUTLOUD_X_BEARER_TOKEN')):
-        adapters.append(x_search_adapter('official'))
+    from native_access import NativeCapacityUnavailable
+    configured=x_search_adapter()
+    fallbacks=[name.strip() for name in os.getenv('OUTLOUD_X_FALLBACK_COLLECTORS','').split(',') if name.strip()]
+    official=bool(os.getenv('X_BEARER_TOKEN') or os.getenv('OUTLOUD_X_BEARER_TOKEN'))
+    adapters=[configured] if apify_available or configured.name=='official' else []
+    for name in dict.fromkeys([*fallbacks,*(['official'] if official else [])]):
+        if name==configured.name or (name=='official' and not official) or (name!='official' and not apify_available):
+            continue
+        if name!='official':
+            try:
+                collector('X',x_adapter=name)
+            except ValueError:
+                continue
+        adapters.append(x_search_adapter(name))
+    if not adapters:
+        return {'adapter':configured.name,'status':'not_run','reason':'ApifyUnavailable'}
     failures=[]
     for adapter in adapters:
+        if not apify_available and adapter.name!='official':
+            continue
         try:
             # Probe records never enter the product corpus.
             with spend_scope(lane='conversations'):
@@ -471,8 +511,13 @@ def canary():
                 result={'adapter':adapter.name,'status':'healthy','returned':len(rows)}
                 if failures:result['earlier_probes']=failures
                 return result
-            result={'adapter':adapter.name,'status':'empty','returned':0}
+            if getattr(rows,'raw',0):
+                result={'adapter':adapter.name,'status':'failed','reason':'NoUsableOriginals','raw':rows.raw}
+            else:
+                result={'adapter':adapter.name,'status':'empty','returned':0}
         failures.append(result)
+        if result.get('reason')==NativeCapacityUnavailable.__name__:
+            apify_available=False
     result=failures[-1]
     return {**result,'earlier_probes':failures[:-1]} if len(failures)>1 else result
 
@@ -555,6 +600,7 @@ def collect_discussions(payload,limit,wait_seconds,platform,provider,*,root=None
             with sqlite3.connect(path,timeout=15) as db:
                 record_x_health(db,prefix,fingerprint,'failed',started)
         raise
+    raw_count=len(rows)
     context=None
     if root:
         parent=next((row for row in rows if str(row.get('id'))==root),None)
@@ -566,6 +612,7 @@ def collect_discussions(payload,limit,wait_seconds,platform,provider,*,root=None
               and root in (str(row.get('conversationId')),str(row.get('inReplyToId')))
               and str(row.get('id'))!=root]
     sources=normalize(rows,platform,limit)
+    sources.raw=raw_count
     for source in sources:
         source['metrics']['checked_at']=datetime.fromtimestamp(observed,timezone.utc).isoformat()
         if context:source['thread_context']=context

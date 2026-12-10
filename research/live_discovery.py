@@ -7,15 +7,19 @@ from provider_budget import project_budget, spend_scope, submit
 import hashlib
 import json
 import logging
+from collections import Counter
 from contextlib import ExitStack
 import re
+import time
 from urllib.parse import quote, urlsplit, urlunsplit
 import httpx
-from product_profile import clean, profile_for, terms
+from product_profile import clean, explicit_problem, profile_for, terms
 from research_quality import select_results, MAX_RESULTS, LANE_LIMITS
 
 ENDPOINT='https://mcp.exa.ai/mcp'
-VERSION=33
+VERSION=35
+RUN_DIAGNOSTICS=('retrieval','evaluation_failures','missing_verdicts','product_context','provider_configuration',
+                 'acquisition_blocker','stopping_condition','evaluation_retry_at')
 
 class ResearchUnavailable(Exception):
     def __init__(self, message, failures=(), report=None):
@@ -171,7 +175,7 @@ def problem_match(project,text):
                  'scanning':'scan','scans':'scan','scanner':'scan','scanners':'scan',
                  'patterns':'setup','pattern':'setup','setups':'setup','missed':'miss','missing':'miss'}
         return {aliases.get(word,re.sub(r'(?:ing|ed|s)$','',word) if len(word)>5 else word) for word in terms(value)}
-    problem=stems(project.problem or project.description)
+    problem=stems(explicit_problem(project) or project.description)
     words=stems(text)
     overlap=problem & words
     generic={'app','software','product','tool','tools','potential','opportunities','users','automatically'}
@@ -218,12 +222,13 @@ def reddit_metadata_metrics(text):
 
 
 def parse_results(text,project):
-    from research_providers import configuration
+    from research_providers import CollectionRows, configuration
     provider=configuration()
     semantic=provider['enabled'] and provider['evaluation']
     context=terms(' '.join([project.description,project.audience,project.problem,*project.features]))
     sources=[]
-    for block in re.split(r'(?m)^Title:\s*',text)[1:]:
+    blocks=re.split(r'(?m)^Title:\s*',text)[1:]
+    for block in blocks:
         title=clean(re.split(r'(?m)^URL:',block)[0],400)
         title=re.sub(r'\s*(?:\| Instagram|\| TikTok|: r/[^ ]+)$','',title).strip()
         url=re.search(r'(?m)^URL:\s*(https://\S+)',block)
@@ -257,7 +262,7 @@ def parse_results(text,project):
         if platform=='Reddit' and len(raw)>1:
             metrics=reddit_metadata_metrics(raw[1])
             if metrics:sources[-1]['metrics']=metrics
-    return sources
+    return CollectionRows(sources,raw=len(blocks))
 
 
 def revalidate_candidates(project,candidates):
@@ -336,32 +341,125 @@ def balanced_candidates(project,candidates,limit=24):
 
 
 @project_budget
-def research_live(project,search=call_search,prior_candidates=(),on_progress=None,before_search=None):
+def research_live(project,search=call_search,prior_candidates=(),on_progress=None,before_search=None,*,x_health=None):
     from research_providers import evaluation_coverage
     with ExitStack() as scope, evaluation_coverage() as reviewed:
         try:
-            result = _research_live(project,search,prior_candidates,on_progress,before_search,scope)
+            result = _research_live(project,search,prior_candidates,on_progress,before_search,scope,x_health)
             report = result['quality_report']
         except ResearchUnavailable as error:
-            record_missing_verdicts(error.quality_report,reviewed)
+            if error.evaluation_failures:
+                error.quality_report.setdefault('evaluation_failures',error.evaluation_failures)
+            record_missing_verdicts(error.quality_report,reviewed,project)
+            record_run_context(project,error.quality_report,'unavailable')
             raise
-        record_missing_verdicts(report,reviewed)
+        record_missing_verdicts(report,reviewed,project)
+        record_run_context(project,report,result['mode'])
         return result
 
 
-def record_missing_verdicts(report, reviewed):
+def record_missing_verdicts(report, reviewed, project):
+    originals={url:state for (url,_,_),state in reviewed.items()}
+    queued=set()
+    if originals and callable(getattr(project,'model_dump',None)):
+        from research_retrieval import connect, model_key
+        with connect() as db:
+            if db.execute("SELECT 1 FROM sqlite_master WHERE name='evaluation_jobs'").fetchone():
+                queued={url for url, in db.execute(
+                    "SELECT url FROM evaluation_jobs WHERE product_key=? AND state IN ('pending','retry','running')",
+                    (model_key(project),))}
     def rate(values):
         attempted=len(values)
-        missing=sum(not checked for checked,_ in values)
-        return {'attempted':attempted,'pending':missing,'rate':missing/attempted if attempted else None}
-    report['missing_verdicts']={**rate(list(reviewed.values())), 'lanes':{
-        lane:rate([(checked,routed) for checked,routed in reviewed.values() if routed==lane])
+        missing=sum(not checked for _,(checked,_) in values)
+        return {'attempted':attempted,'completed':attempted-missing,'missing':missing,'pending':missing,
+                'queued':sum(not checked and url in queued for url,(checked,_) in values),
+                'rate':missing/attempted if attempted else None}
+    report['missing_verdicts']={**rate(list(originals.items())), 'lanes':{
+        lane:rate([(url,state) for url,state in originals.items() if state[1]==lane])
         for lane in LANE_LIMITS}}
     totals=report['missing_verdicts']
     logging.getLogger(__name__).info('Research run: missing verdicts %d/%d',totals['pending'],totals['attempted'])
 
 
-def _research_live(project,search,prior_candidates,on_progress,before_search,scope):
+def record_run_context(project,report,outcome):
+    import os
+    from research_providers import configuration
+    from research_quality import RELEASE_MINIMUM
+
+    if callable(getattr(project,'model_dump',None)):
+        from product_profile import research_context
+        from research_retrieval import cached_model
+        model=cached_model(project) or {}
+        context=research_context(project,model)
+        report['product_context']={key:context[key] for key in
+            ('customer_problem','problem_source','product_job','audience','features','secondary_problems','problem_groups')}
+        report['product_context']['uncertain']=(model.get('product_understanding') or {}).get('uncertain',{})
+    report['provider_configuration']={**configuration(),
+        'official_x_configured':bool(os.getenv('X_BEARER_TOKEN') or os.getenv('OUTLOUD_X_BEARER_TOKEN')),
+        'media_start':os.getenv('OUTLOUD_MEDIA_START_ALLOWED')=='1',
+        'conversation_start':os.getenv('OUTLOUD_CONVERSATION_START_ALLOWED')=='1',
+        'global_reddit':os.getenv('OUTLOUD_GLOBAL_REDDIT_SEARCH')=='1',
+        'cache_only':os.getenv('OUTLOUD_RESEARCH_CACHE_ONLY')=='1'}
+    retrieval=report.get('retrieval',{})
+    attempts=retrieval.get('native_collections',[])
+    if report.get('acquisition_blocker'):
+        stop=report['acquisition_blocker']
+    elif (retrieval.get('x_canary') or {}).get('reason')=='NativeCapacityUnavailable' or any(
+            row.get('error_type')=='NativeCapacityUnavailable' for row in attempts):
+        stop='apify_monthly_capacity'
+    elif report['provider_configuration']['cache_only']:
+        stop='cache_only'
+    elif outcome=='collected_store':
+        stop='reused_collected_records'
+    elif any('BudgetExceeded' in str(item.get('error_type','')) for item in attempts) or any(
+            'BudgetExceeded' in failure['type'] for failure in report.get('evaluation_failures',[])):
+        stop='budget_limited'
+    elif any(item['status']=='empty_plan' for item in attempts) and not any(
+            item['lane']=='conversations' and item['status']=='completed' for item in attempts):
+        stop='conversation_plan_empty'
+    else:
+        stop='bounded_attempts_finished' if retrieval else outcome
+    report['stopping_condition']=stop
+    counts=report.get('lane_counts')
+    if counts is not None:
+        report['below_minimum']={lane:floor-counts.get(lane,0) for lane,floor in RELEASE_MINIMUM.items() if counts.get(lane,0)<floor}
+
+
+def lane_funnel(collections, shortlisted, candidates, selected, quality):
+    from research_providers import evaluation_lane
+    source_lanes={source['id']:evaluation_lane(source) for source in candidates}
+    decisions={source['id']:(source.get('evaluation') or {}).get('intent') for source in candidates}
+    for source in selected:
+        source_lanes[source['id']]=source['intent']
+    rejections=sorted({(row['id'],row['reason']) for row in quality.get('rejected',[])})
+    published={source['id'] for source in selected}
+    funnel={}
+    for lane in LANE_LIMITS:
+        completed=[item for item in collections if item['lane']==lane and item['status']=='completed']
+        raw=[item['raw'] for item in completed if item.get('raw') is not None]
+        source_ids={identifier for item in completed for identifier in item.get('source_ids',[])}
+        reasons={'semantic':Counter(),'deterministic':Counter()}
+        for identifier,reason in rejections:
+            if identifier in published or source_lanes.get(identifier)!=lane:
+                continue
+            gate='semantic' if decisions.get(identifier)=='irrelevant' and reason.startswith('Semantic evaluation') else 'deterministic'
+            reasons[gate][reason]+=1
+        funnel[lane]={'raw_rows':sum(raw) if raw else None,'responses_without_raw_count':len(completed)-len(raw),
+            'normalized_rows':sum(item.get('normalized',item['returned']) for item in completed),
+            'unique_originals':len(source_ids),'shortlisted':len(shortlisted[lane]),
+            'qualified':quality['qualified_counts'][lane],'published':quality['lane_counts'][lane],
+            'rejections':{gate:dict(counts) for gate,counts in reasons.items()}}
+    return funnel
+
+
+def deficient_lanes(counts):
+    from research_quality import RELEASE_MINIMUM
+    order=('conversations','competitors','discover')
+    return tuple(sorted((lane for lane in order if counts.get(lane,0)<RELEASE_MINIMUM[lane]),
+        key=lambda lane:counts.get(lane,0)/RELEASE_MINIMUM[lane]))
+
+
+def _research_live(project,search,prior_candidates,on_progress,before_search,scope,x_health):
     import os
     # Opening an already researched product must not depend on another paid
     # planning, embedding or collection call. This explicit local mode reads
@@ -386,10 +484,33 @@ def _research_live(project,search,prior_candidates,on_progress,before_search,sco
     from research_quality import is_native_source
     plan,objective=search_plan(project)
     planning_mode='problem_phrases'
-    from research_providers import configuration,search_brief,EvaluationUnavailable,evaluation_failure
+    from research_providers import (CollectionRows, collection_stats, configuration, evaluation_failure,
+        evaluation_lane, evaluation_lanes, EvaluationUnavailable, gemini_daily_resume_at, search_brief)
     from provider_budget import BudgetExceeded
     provider=configuration()
     sources=[];failures=[];native_issues=[];reusable=[];collection_counts=[]
+    daily_blocker='gemini_daily_quota'
+    daily_message='Research review has reached its daily provider limit.'
+
+    def resume_at():
+        return gemini_daily_resume_at() if provider['enabled'] and provider['evaluation'] else None
+
+    def pause_for_daily_limit():
+        retry_at=resume_at()
+        if retry_at is None:
+            return None
+        metadata={'acquisition_blocker':daily_blocker,'evaluation_retry_at':retry_at}
+        if not reusable:
+            raise ResearchUnavailable(daily_message,report=metadata)
+        reuse_report.update(metadata,launch_ready=False)
+        reuse_report['blockers'].append(daily_message)
+        return collected_results([daily_message])
+
+    def collected_results(issues):
+        return {'discover':[s for s in reusable if s['section']=='discover'],'conversations':[s for s in reusable if s['section']=='conversations'],'quality_report':reuse_report,'research_issues':issues,
+                'limit':MAX_RESULTS,'lane_limits':dict(LANE_LIMITS),'mode':'collected_store','planning_mode':planning_mode,'search_version':VERSION,'category':project.category,'profile':profile_for(project),'checked':datetime.now(timezone.utc).isoformat(),
+                'coverage':{platform:sum(s['platform']==platform for s in reusable) for platform in ('Instagram','TikTok','X','Reddit')},'unavailable_platforms':[],
+                'notice':'Matched from collected public posts. Dates and engagement reflect their last retrieval.'}
     from research_providers import remember_public_sources,remembered_candidates
     # Store-first retrieval: public facts are reusable, product verdicts remain isolated.
     stored=merge_candidates(remembered_candidates(project)+list(prior_candidates))
@@ -401,25 +522,22 @@ def _research_live(project,search,prior_candidates,on_progress,before_search,sco
         if on_progress and reusable:on_progress({'stage':'collecting','discover':[s for s in reusable if s['section']=='discover'],'conversations':[s for s in reusable if s['section']=='conversations']})
         # A complete checked mix can be served without another network search.
         if reuse_report['launch_ready'] and os.getenv('OUTLOUD_RESEARCH_FORCE_LIVE')!='1':
-            return {'discover':[s for s in reusable if s['section']=='discover'],'conversations':[s for s in reusable if s['section']=='conversations'],'quality_report':reuse_report,'research_issues':[],
-                'limit':MAX_RESULTS,'lane_limits':dict(LANE_LIMITS),'mode':'collected_store','planning_mode':planning_mode,'search_version':VERSION,'category':project.category,'profile':profile_for(project),'checked':datetime.now(timezone.utc).isoformat(),
-                'coverage':{platform:sum(s['platform']==platform for s in reusable) for platform in ('Instagram','TikTok','X','Reddit')},'unavailable_platforms':[],
-                'notice':'Matched from collected public posts. Dates and engagement reflect their last retrieval.'}
+            return collected_results([])
+        if paused:=pause_for_daily_limit():
+            return paused
+    apify_blocker=None
+    official_x=bool(os.getenv('X_BEARER_TOKEN') or os.getenv('OUTLOUD_X_BEARER_TOKEN'))
     if provider['enabled'] and any(os.environ.get(g)=='1' for g in ('OUTLOUD_MEDIA_SEARCH_ALLOWED','OUTLOUD_CONVERSATION_START_ALLOWED')):
         from native_access import require,NativeAccessUnavailable,NativeCapacityUnavailable
         try:require()
         except NativeCapacityUnavailable as error:
-            if not reusable:raise ResearchUnavailable(str(error),report={'acquisition_blocker':'apify_monthly_capacity'}) from None
-            from workspace_refresh import refresh
-            snapshot={'discover':[s for s in reusable if s['section']=='discover'],
-                      'conversations':[s for s in reusable if s['section']=='conversations'],
-                      'mode':'collected_store','search_version':VERSION,'category':project.category,
-                      'profile':profile_for(project),'checked':datetime.now(timezone.utc).isoformat(),
-                      'research_issues':[str(error)]}
-            result=refresh(project,snapshot,candidates=stored,native_only=acquisition=='native')
-            result['quality_report']['acquisition_blocker']='apify_monthly_capacity'
-            return result
-        except NativeAccessUnavailable as error:raise ResearchUnavailable(str(error)) from None
+            apify_blocker='apify_monthly_capacity'
+            native_issues.append(str(error))
+        except NativeAccessUnavailable as error:
+            if not official_x:
+                raise ResearchUnavailable(str(error),report={'acquisition_blocker':'apify_access_unavailable'}) from None
+            apify_blocker='apify_access_unavailable'
+            native_issues.append(str(error))
     brief={}
     planning_failures=[]
     if provider['enabled'] and provider['evaluation']:
@@ -429,8 +547,8 @@ def _research_live(project,search,prior_candidates,on_progress,before_search,sco
                 plan=semantic_search_plan(project,brief,community_feeds=search is call_search)
             planning_mode='semantic_phrases'
         except BudgetExceeded as error:
-            failure = evaluation_failure(error, 0)
-            if acquisition!='native' or os.environ.get('OUTLOUD_SOURCE_DISCOVERY')!='1':
+            failure = {**evaluation_failure(error, 0),'lane':'shared'}
+            if acquisition!='native':
                 raise ResearchUnavailable(failure['message'], [failure]) from None
             planning_failures.append(failure)
             planning_mode='native_product_brief'
@@ -441,7 +559,10 @@ def _research_live(project,search,prior_candidates,on_progress,before_search,sco
                 raise ResearchUnavailable('Product analysis is temporarily unavailable. Your project is saved; retry research without entering it again.') from None
             # Native adapters plan their own queries using the product brief.
             # A missing indexed search plan must not block those adapters.
+            planning_failures.append({**failure,'lane':'shared'})
             planning_mode='native_product_brief'
+        if paused:=pause_for_daily_limit():
+            return paused
     if callable(getattr(project,'model_dump',None)):
         from provider_budget import market_budget, project_market
         scope.enter_context(market_budget(project_market(project)))
@@ -465,15 +586,35 @@ def _research_live(project,search,prior_candidates,on_progress,before_search,sco
             return refresh(project,{'discover':[],'conversations':[],
                 'research_issues':[failure['message']],'mode':'collected_store'},
                 candidates=stored,native_only=acquisition=='native')
+    retry_seconds=float(os.getenv('OUTLOUD_RESEARCH_FOREGROUND_RETRY_SECONDS','0'))
+    retry_used=0
+    initial_deficits=deficient_lanes(Counter(source['intent'] for source in reusable))
+    if retry_seconds>0 and initial_deficits and provider['enabled'] and provider['evaluation'] and callable(getattr(project,'model_dump',None)):
+        from evaluation_worker import retry_project
+        before_retry=time.monotonic()
+        recovered=retry_project(project,min(12,retry_seconds),preferred_lanes=initial_deficits)
+        retry_used+=time.monotonic()-before_retry
+        if recovered:
+            reusable,_=select_results(project,reusable+recovered,True,acquisition=='native')
     locations={}
+    from research_quality import RELEASE_MINIMUM
+    counts=Counter(s['intent'] for s in reusable)
+    deficits=deficient_lanes(counts)
+    followed_communities=[]
+    for followed in getattr(project,'followed_sources',[]):
+        if followed.platform=='Reddit':
+            match=re.search(r'(?:^|/)r/([A-Za-z0-9_]{2,40})(?:/|$)',followed.url or followed.name)
+            if match:
+                followed_communities.append(match[1])
+    suggested_communities=brief.get('subreddits',[])
     if acquisition=='native' and os.environ.get('OUTLOUD_SOURCE_DISCOVERY')=='1' and provider['enabled']:
         from source_discovery import source_locations
         from app import page_metadata
         locations=source_locations(project,call_search,page_metadata,
-            want_publishers=not project.competitors and sum(s.get('competitor') is True for s in reusable)<15,
-            want_communities=not brief.get('subreddits'),before_search=before_search)
-        brief={**brief,'subreddits':brief.get('subreddits') or locations['subreddits']}
+            want_publishers=not apify_blocker and counts['competitors']<RELEASE_MINIMUM['competitors'],
+            want_communities=counts['conversations']<RELEASE_MINIMUM['conversations'],before_search=before_search)
         native_issues.extend(locations['issues'])
+    brief={**brief,'subreddits':list(dict.fromkeys([*followed_communities,*locations.get('subreddits',[]),*suggested_communities]))}
     can_plan_native=planning_mode in ('semantic_phrases','native_product_brief')
     plan=plan[:24]
     if on_progress:on_progress({'stage':'collecting','discover':[s for s in reusable if s['section']=='discover'],'conversations':[s for s in reusable if s['section']=='conversations']})
@@ -490,6 +631,7 @@ def _research_live(project,search,prior_candidates,on_progress,before_search,sco
     audit_live=os.getenv('OUTLOUD_RESEARCH_FORCE_LIVE')=='1'
     x_canary=None
     x_adapter=None
+    conversation_plans={}
     conversation_candidates=[]
     early_checked=[]
     early_failures=list(planning_failures)
@@ -501,10 +643,10 @@ def _research_live(project,search,prior_candidates,on_progress,before_search,sco
             on_progress({'stage':'evaluating','discover':[s for s in chosen if s['section']=='discover'],
                          'conversations':[s for s in chosen if s['section']=='conversations']})
 
-    def failed_batch(error, count):
+    def failed_batch(error, batch):
         if isinstance(error, EvaluationUnavailable):
             return error.failure_reasons
-        return [evaluation_failure(error, count)]
+        return [{**evaluation_failure(error,len(batch)),'lanes':evaluation_lanes(batch)}]
 
     def evaluate_early(rows):
         # Start with a small verified batch while slower native collectors and
@@ -519,7 +661,7 @@ def _research_live(project,search,prior_candidates,on_progress,before_search,sco
         try:
             verdicts=evaluate(project,batch)
         except (BudgetExceeded,RuntimeError,ValueError) as error:
-            early_failures.extend(failed_batch(error, len(batch)))
+            early_failures.extend(failed_batch(error,batch))
             return
         early_failures.extend(getattr(verdicts,'failure_reasons',[]))
         early_checked.extend({**row,'evaluation':verdicts[row['id']]} for row in batch if row['id'] in verdicts)
@@ -528,10 +670,10 @@ def _research_live(project,search,prior_candidates,on_progress,before_search,sco
     def native_media(task):
         with spend_scope(lane=task['lane']):
             rows=discover_native_media(task['phrases'],20,90,task['platform'],task['platform']=='Instagram')
-        return [{**row,'retrieved_for':task['lane']} for row in rows]
+        return rows
 
     def finish_native(future, platform, lane, query):
-        detail={'query':query} if query is not None else {}
+        detail={'query':query[0],'phrases':query} if isinstance(query,list) else {'query':query}
         try:
             rows=future.result()
         except Exception as exc:
@@ -541,12 +683,14 @@ def _research_live(project,search,prior_candidates,on_progress,before_search,sco
             native_issues.append(str(exc) if isinstance(exc,ConversationUnavailable)
                                  else f"{lane.capitalize()} collection on {platform} did not complete.")
             return
+        if lane=='conversations':
+            from conversation_fill import query_strategy
+            detail['strategy']=query_strategy(detail['query'],brief)
+        collection_counts.append({'platform':platform,'lane':lane,'status':'completed',**detail,**collection_stats(rows)})
+        rows=[{**row,'retrieved_for':lane} for row in rows]
         sources.extend(rows)
         if lane=='conversations':
             conversation_candidates.extend(rows)
-        if query is not None:
-            detail['source_ids']=[source['id'] for source in rows]
-        collection_counts.append({'platform':platform,'lane':lane,'returned':len(rows),'status':'completed',**detail})
         evaluate_early(rows)
 
     with ThreadPoolExecutor(max_workers=4) as pool:
@@ -554,7 +698,7 @@ def _research_live(project,search,prior_candidates,on_progress,before_search,sco
         # Native video search has a distinct authorization gate. Without it,
         # keep using already-collected public sources; never start paid runs.
         media_tasks=[]
-        if can_plan_native and os.environ.get('OUTLOUD_MEDIA_SEARCH_ALLOWED')=='1':
+        if can_plan_native and not apify_blocker and {'discover','competitors'}.intersection(deficits) and os.environ.get('OUTLOUD_MEDIA_SEARCH_ALLOWED')=='1':
             from research_providers import discover_native_media,native_search_terms
             try:
                 try:
@@ -565,44 +709,58 @@ def _research_live(project,search,prior_candidates,on_progress,before_search,sco
                     from native_collection import fallback_media_terms
                     native_terms=fallback_media_terms(project,brief)
                 media_tasks=media_plan({**native_terms,'brief':brief},project)
+                media_tasks=[task for task in media_tasks if task['lane'] in deficits]
             except Exception:
                 native={};native_issues.append('Native search planning is temporarily unavailable.')
-        else:
+        elif {'discover','competitors'}.intersection(deficits):
             native={}
             if acquisition=='native':native_issues.append('Native Instagram/TikTok acquisition is disabled; web search was not substituted.')
         discussions=[]
-        if can_plan_native and os.environ.get('OUTLOUD_CONVERSATION_START_ALLOWED')=='1':
-            from native_conversations import discover as native_discussions,queries_for,ConversationUnavailable,initial_query_limit,candidate_limit
+        if can_plan_native and 'conversations' in deficits and os.environ.get('OUTLOUD_CONVERSATION_START_ALLOWED')=='1':
+            from conversation_fill import plan_searches
+            from native_conversations import discover as native_discussions,ConversationUnavailable,initial_query_limit,candidate_limit
             if (provider['media'] and os.environ.get('APIFY_TOKEN')) or os.getenv('X_BEARER_TOKEN') or os.getenv('OUTLOUD_X_BEARER_TOKEN'):
                 from native_conversations import canary
-                x_canary=canary()
+                if apify_blocker:
+                    x_canary=canary(apify_available=False)
+                else:
+                    x_canary=x_health if x_health is not None else canary()
+                if x_canary.get('reason')=='NativeCapacityUnavailable' or any(
+                    result.get('reason')=='NativeCapacityUnavailable' for result in x_canary.get('earlier_probes',[])):
+                    apify_blocker='apify_monthly_capacity'
                 if x_canary['status']=='healthy':
                     x_adapter=x_canary['adapter']
                 else:
                     native_issues.append('X unavailable. Conversations acquisition used Reddit only.')
             for platform in ('X','Reddit'):
+                if apify_blocker and (platform=='Reddit' or x_adapter!='official'):
+                    continue
                 if platform=='X' and x_canary and x_canary['status']!='healthy':
                     continue
                 try:
                     # Separate searches avoid one broad latest-results list
                     # exhausting the candidate pool. Each is budget-gated.
-                    kwargs={'x_adapter':x_adapter} if platform=='X' and x_adapter else {}
-                    queries = queries_for(project,platform,**kwargs)
+                    queries, focused, diagnostics = plan_searches(project,brief,platform,observed=stored,x_adapter=x_adapter)
+                    conversation_plans[platform]=queries
+                    collection_counts.extend({**item,'phase':'initial_planning'} for item in diagnostics)
                     if platform == 'Reddit' and os.environ.get('OUTLOUD_GLOBAL_REDDIT_SEARCH') != '1':
-                        from conversation_fill import scoped_queries
-                        queries = scoped_queries(queries, brief, platform, observed=stored, project=project)
-                    if platform == 'X':
-                        from conversation_fill import scoped_queries
-                        focused = scoped_queries(queries, brief, platform)
-                        if focused:
-                            queries = [queries[0], *focused]
+                        queries = focused
+                    elif platform == 'Reddit' and focused:
+                        queries = [focused[0], *queries[:1], *focused[1:], *queries[1:]]
+                    if platform == 'X' and focused:
+                        queries = list(dict.fromkeys([*queries[:1], *focused]))
                     from collect_public import rank_queries
                     from provider_budget import project_market
                     queries=rank_queries(project_market(project),'conversations',platform,queries)
+                    if not queries:
+                        native_issues.append(platform+' conversation planning produced no usable search.')
                     discussions.append((platform,queries[:initial_query_limit()]))
-                except ConversationUnavailable as exc:native_issues.append(str(exc))
-                except Exception:native_issues.append(platform+' conversation planning is temporarily unavailable.')
-        elif acquisition=='native':native_issues.append('Native Reddit/X acquisition is disabled; web search was not substituted.')
+                except Exception as exc:
+                    collection_counts.append({'platform':platform,'lane':'conversations','phase':'initial_planning',
+                        'returned':0,'status':'planning_unavailable','error_type':type(exc).__name__})
+                    native_issues.append(str(exc) if isinstance(exc,ConversationUnavailable)
+                                         else platform+' conversation planning is temporarily unavailable.')
+        elif acquisition=='native' and 'conversations' in deficits: native_issues.append('Native Reddit/X acquisition is disabled; web search was not substituted.')
         def queue_discussion(platform,query):
             with spend_scope(lane='conversations'):
                 if platform=='X' and x_adapter:
@@ -612,6 +770,8 @@ def _research_live(project,search,prior_candidates,on_progress,before_search,sco
                 else:
                     fetch,limit=native_discussions,candidate_limit(platform)
                 native[submit(pool,fetch,query,limit,90,platform)]=(platform,'conversations',query)
+        if paused:=pause_for_daily_limit():
+            return paused
         for platform,queries in discussions:
             for query in queries:queue_discussion(platform,query)
         started_platforms=set()
@@ -619,37 +779,58 @@ def _research_live(project,search,prior_candidates,on_progress,before_search,sco
             if task['lane']!='competitors':continue
             if audit_live and task['platform'] in started_platforms:continue
             started_platforms.add(task['platform'])
-            native[submit(pool,native_media,task)]=(task['platform'],task['lane'],task['phrases'][0])
-        futures={submit(pool,retrieve,platform,query):platform for platform,query in plan} if acquisition=='indexed' else {}
+            native[submit(pool,native_media,task)]=(task['platform'],task['lane'],task['phrases'])
+        futures={submit(pool,retrieve,platform,query):(platform,query) for platform,query in plan} if acquisition=='indexed' else {}
         for future in as_completed(futures):
-            platform=futures[future]
-            try:sources.extend(item for item in future.result() if item['platform']==platform)
-            except Exception:failures.append(platform)
+            platform,query=futures[future]
+            lane='conversations' if platform in ('Reddit','X') else 'discover'
+            details={'platform':platform,'lane':lane,'query':query,'phase':'indexed'}
+            try:
+                fetched=future.result()
+                rows=CollectionRows((item for item in fetched if item['platform']==platform),
+                                    raw=getattr(fetched,'raw',None),normalized=len(fetched))
+                collection_counts.append({**details,**collection_stats(rows),'status':'completed'})
+                sources.extend(rows)
+            except Exception as error:
+                failures.append(platform)
+                collection_counts.append({**details,'returned':0,'status':'unavailable','error_type':type(error).__name__})
         for future in as_completed(native):
             finish_native(future,*native[future])
     feeds = []
-    if acquisition == 'native' and brief.get('subreddits'):
+    def retrieve_feeds(limit):
         from community_feeds import collect_communities
-        feeds = collect_communities(project, brief['subreddits'])
-        for name, rows, status in feeds:
-            sources.extend(rows)
-            conversation_candidates.extend(rows)
+        observations=collect_communities(project,brief['subreddits'],limit=limit,exclude={name for name,_,_ in feeds})
+        feeds.extend(observations)
+        tagged_rows=[]
+        for name, rows, status in observations:
+            tagged=[{**row,'retrieved_for':'conversations'} for row in rows]
+            tagged_rows.extend(tagged)
+            conversation_candidates.extend(tagged)
             collection_counts.append(dict(platform='Reddit', lane='conversations', query='community-feed:'+name,
-                                          returned=len(rows), status=status, source_ids=[row['id'] for row in rows]))
+                                          status=status,strategy='community_feed',**collection_stats(rows)))
+        return tagged_rows
+    if acquisition == 'native' and 'conversations' in deficits and brief.get('subreddits'):
+        sources.extend(retrieve_feeds(3))
     official_sources=[]
     competitor_report={}
-    if acquisition=='native' and callable(getattr(project,'model_dump',None)):
+    if acquisition=='native' and not apify_blocker and not resume_at() and 'competitors' in deficits and callable(getattr(project,'model_dump',None)):
         from competitor_accounts import collect_for_project
         with spend_scope(lane='competitors'):
-            official_sources,competitor_report=collect_for_project(project, located=locations['publishers']) if locations.get('publishers') else collect_for_project(project)
+            located=locations.get('products') or locations.get('publishers')
+            official_sources,competitor_report=collect_for_project(project, located=located) if located else collect_for_project(project)
+        collection_counts.extend(competitor_report.pop('collections',[]))
         official_sources=merge_candidates(official_sources)
         sources.extend(official_sources)
+    if audit_live:
+        from provider_budget import refresh_audit_apify_receipts
+        refresh_audit_apify_receipts()
     def collect_inspiration():
+        if resume_at():return
         with ThreadPoolExecutor(max_workers=2) as pool:
             inspiration={submit(pool,native_media,task):task for task in media_tasks if task['lane']=='discover'}
             for future in as_completed(inspiration):
                 task=inspiration[future]
-                finish_native(future,task['platform'],task['lane'],task['phrases'][0])
+                finish_native(future,task['platform'],task['lane'],task['phrases'])
     if not audit_live:
         collect_inspiration()
     evaluation_error=None
@@ -687,6 +868,7 @@ def _research_live(project,search,prior_candidates,on_progress,before_search,sco
         sources = ranked
     else:
         sources,retrieval_report = balanced_candidates(project,sources), {'mode':'lexical'}
+    shortlisted_by_lane={lane:{source['id'] for source in sources if evaluation_lane(source)==lane} for lane in LANE_LIMITS}
     media_issues=[]
     if not (config['enabled'] and config['evaluation']):
         sources,media_issues=enrich_media(sources)
@@ -701,7 +883,7 @@ def _research_live(project,search,prior_candidates,on_progress,before_search,sco
             try:
                 evaluations = evaluate(project,batch,on_progress=emit_partial) if on_progress else evaluate(project,batch)
             except Exception as error:
-                evaluation_failures.extend(failed_batch(error, len(batch)))
+                evaluation_failures.extend(failed_batch(error,batch))
                 continue
             evaluation_failures.extend(getattr(evaluations,'failure_reasons',[]))
             if getattr(evaluations,'unavailable_ids',[]):
@@ -725,7 +907,7 @@ def _research_live(project,search,prior_candidates,on_progress,before_search,sco
             if getattr(refreshed,'unavailable_ids',[]):
                 evaluation_error='Some updated captions could not be evaluated; those posts were excluded.'
         except Exception as error:
-            evaluation_failures.extend(failed_batch(error, len(changed)))
+            evaluation_failures.extend(failed_batch(error,changed))
             refreshed={}
             evaluation_error='Updated captions could not be evaluated; those posts were excluded.'
         for source in changed:
@@ -741,10 +923,11 @@ def _research_live(project,search,prior_candidates,on_progress,before_search,sco
         for platform in ('X','Reddit'):
             remaining=[source for source in merge_candidates(conversation_candidates)
                        if source['platform']==platform and source['id'] not in shortlisted|previously_checked]
+            shortlisted_by_lane['conversations'].update(source['id'] for source in remaining)
             for index in range(0,len(remaining),40):
                 try:decisions=evaluate(project,remaining[index:index+40])
                 except (BudgetExceeded,RuntimeError,ValueError) as error:
-                    evaluation_failures.extend(failed_batch(error, len(remaining[index:index+40])))
+                    evaluation_failures.extend(failed_batch(error,remaining[index:index+40]))
                     continue
                 evaluation_failures.extend(getattr(decisions,'failure_reasons',[]))
                 conversation_checked.extend({**source,'evaluation':decisions[source['id']]}
@@ -758,19 +941,57 @@ def _research_live(project,search,prior_candidates,on_progress,before_search,sco
     selection_options={'conversation_platforms':('Reddit',)} if reddit_only else {}
     selected,quality=select_results(project,reusable+early_checked+sources+conversation_checked,
         require_evaluation=config['enabled'] and config['evaluation'],native_only=acquisition=='native',**selection_options)
-    if acquisition=='native':
+    retry_lanes=deficient_lanes(quality['lane_counts'])
+    if retry_seconds>0 and retry_lanes and config['enabled'] and config['evaluation'] and callable(getattr(project,'model_dump',None)):
+        from evaluation_worker import retry_project
+        before_retry=time.monotonic()
+        recovered=retry_project(project,min(15,max(0,retry_seconds-retry_used)),preferred_lanes=retry_lanes)
+        retry_used+=time.monotonic()-before_retry
+        if recovered:
+            rejected=quality['rejected']
+            selected,quality=select_results(project,selected+recovered,True,acquisition=='native',**selection_options)
+            recovered_ids={source['id'] for source in recovered}
+            quality['rejected']=[entry for entry in rejected if entry['id'] not in recovered_ids]+quality['rejected']
+    if acquisition=='native' and brief.get('subreddits') and config['enabled'] and config['evaluation'] and quality['lane_counts']['conversations']<RELEASE_MINIMUM['conversations']:
+        extra=merge_candidates(retrieve_feeds(3))
+        if extra:
+            with spend_scope(lane='conversations'):
+                for index in range(0,len(extra),32):
+                    batch=extra[index:index+32]
+                    try:
+                        verdicts=evaluate(project,batch)
+                    except Exception as error:
+                        evaluation_failures.extend(failed_batch(error,batch))
+                        continue
+                    evaluation_failures.extend(getattr(verdicts,'failure_reasons',[]))
+                    checked=[{**row,'evaluation':verdicts[row['id']]} for row in batch if row['id'] in verdicts]
+                    conversation_checked.extend(checked)
+                    previous=quality['rejected']
+                    selected,quality=select_results(project,selected+checked,True,True,**selection_options)
+                    quality['rejected']=previous+quality['rejected']
+                    if quality['lane_counts']['conversations']>=RELEASE_MINIMUM['conversations']:
+                        break
+    if acquisition=='native' and not apify_blocker and not resume_at():
+        if audit_live:
+            refresh_audit_apify_receipts()
         from conversation_fill import fill
-        with spend_scope(lane='conversations'):
-            selected,quality,filled,fill_issues=fill(project,selected,quality,on_progress,brief=brief,observed=conversation_candidates,evaluation_failures=evaluation_failures,
+        if 'conversations' in deficient_lanes(quality['lane_counts']):
+            with spend_scope(lane='conversations'):
+                selected,quality,filled,fill_issues=fill(project,selected,quality,on_progress,brief=brief,observed=conversation_candidates,evaluation_failures=evaluation_failures,
                                                   attempted={(platform,q) for platform,queries in discussions for q in queries},
-                                                  skip_x=bool(x_canary and x_canary['status']!='healthy'),x_adapter=x_adapter)
-        collection_counts.extend(filled)
-        native_issues.extend(fill_issues)
+                                                  skip_x=bool(x_canary and x_canary['status']!='healthy'),x_adapter=x_adapter,
+                                                  plans=conversation_plans)
+            collection_counts.extend(filled)
+            native_issues.extend(fill_issues)
         from competitor_fill import fill as fill_competitors
         with spend_scope(lane='competitors'):
-            selected,quality,publisher_collections=fill_competitors(project,selected,quality,checked_sources=sources+conversation_checked,brief=brief,evaluation_failures=evaluation_failures)
+            publisher_blocked=competitor_report.get('accounts_verified') and not competitor_report.get('posts_collected') and competitor_report.get('unavailable')
+            if not publisher_blocked:
+                selected,quality,publisher_collections=fill_competitors(project,selected,quality,checked_sources=sources+conversation_checked,brief=brief,evaluation_failures=evaluation_failures)
+            else:
+                publisher_collections=[]
         collection_counts.extend(publisher_collections)
-        if audit_live:
+        if audit_live and 'discover' in deficient_lanes(quality['lane_counts']):
             before=len(sources)
             collect_inspiration()
             additional=merge_candidates(sources[before:])
@@ -780,7 +1001,7 @@ def _research_live(project,search,prior_candidates,on_progress,before_search,sco
                     with spend_scope(lane='discover'):
                         verdicts=evaluate(project,additional) if config['evaluation'] else {}
                 except Exception as error:
-                    evaluation_failures.extend(failed_batch(error,len(additional)))
+                    evaluation_failures.extend(failed_batch(error,additional))
                     verdicts={}
                 evaluation_failures.extend(getattr(verdicts,'failure_reasons',[]))
                 new_checked=[{**row,'evaluation':verdicts[row['id']]} for row in additional if row['id'] in verdicts]
@@ -790,15 +1011,16 @@ def _research_live(project,search,prior_candidates,on_progress,before_search,sco
         from native_collection import fill_for_you
         used={(task['platform'],query.casefold()) for task in media_tasks for query in task['phrases']}
         with spend_scope(lane='discover'):
-            selected,quality,extra_media=fill_for_you(project,brief,selected,quality,used,on_progress=on_progress)
+            selected,quality,extra_media=fill_for_you(project,brief,selected,quality,used,on_progress=on_progress,
+                                                     evaluation_failures=evaluation_failures)
         collection_counts.extend(extra_media)
-    retry_seconds=float(os.getenv('OUTLOUD_RESEARCH_FOREGROUND_RETRY_SECONDS','0'))
-    if retry_seconds>0 and config['enabled'] and config['evaluation'] and callable(getattr(project,'model_dump',None)):
+    retry_lanes=deficient_lanes(quality['lane_counts'])
+    if retry_seconds>0 and retry_lanes and config['enabled'] and config['evaluation'] and callable(getattr(project,'model_dump',None)):
         from evaluation_worker import retry_project
-        recovered=retry_project(project,retry_seconds)
+        recovered=retry_project(project,max(0,retry_seconds-retry_used),preferred_lanes=retry_lanes)
         if recovered:
             prior_rejections=quality['rejected']
-            selected,quality=select_results(project,selected+recovered,require_evaluation=True,native_only=acquisition=='native')
+            selected,quality=select_results(project,selected+recovered,require_evaluation=True,native_only=acquisition=='native',**selection_options)
             recovered_ids={row['id'] for row in recovered}
             quality['rejected']=[row for row in prior_rejections if row['id'] not in recovered_ids]+quality['rejected']
     if reddit_only:
@@ -806,6 +1028,19 @@ def _research_live(project,search,prior_candidates,on_progress,before_search,sco
         selected,quality=select_results(project,reusable+early_checked+sources+conversation_checked+selected,
             require_evaluation=True,native_only=True,conversation_platforms=('Reddit',))
         quality['rejected']=previous+quality['rejected']
+    if reusable and config['enabled'] and config['evaluation']:
+        carried={row['url']:row for row in reusable}
+        # Planning may refine the product context after the initial cache read.
+        # Keep a carried verdict only until a review for the refined context exists.
+        replacements={row['url']:row for row in cached_evaluations(project,carried.values())
+                      if row['evaluation']!=carried[row['url']]['evaluation']}
+        if replacements:
+            previous=quality['rejected']
+            candidates=[*reusable,*early_checked,*sources,*conversation_checked,*selected]
+            current=[row for row in candidates if row['url'] not in replacements]+list(replacements.values())
+            selected,quality=select_results(project,current,
+                require_evaluation=True,native_only=acquisition=='native',**selection_options)
+            quality['rejected']=previous+quality['rejected']
     from native_conversations import query_yield
     checked_queries=cached_evaluations(project,conversation_candidates) if config['enabled'] and config['evaluation'] else []
     if callable(getattr(project,'model_dump',None)):
@@ -816,10 +1051,22 @@ def _research_live(project,search,prior_candidates,on_progress,before_search,sco
     quality['retrieval']={**retrieval_report,'acquisition':acquisition,'indexed_queries':len(plan) if acquisition=='indexed' else 0,
                           'source_discovery':locations,'x_canary':x_canary,'native_collections':[{k:v for k,v in item.items() if k!='source_ids'} for item in collection_counts],
                           'conversation_query_yield':query_yield(collection_counts,checked_queries,selected)}
+    quality['retrieval'].update(
+        suggested_communities=suggested_communities, candidate_communities=brief.get('subreddits',[]),
+        searched_communities=list(dict.fromkeys(match[1].lower() for item in collection_counts
+            if item.get('phase')!='indexed' and (match:=re.match(r'^(?:subreddit:|community-feed:)([A-Za-z0-9_]+)',item.get('query') or '')))),
+        corpus={'previous_snapshot_rows':len(prior_candidates),'corpus_candidates':len(stored),
+                'reused_checked_results':len(reusable),'retrieved_originals':len({identifier for row in collection_counts
+                    for identifier in row.get('source_ids',[])}),
+                'editorial_snapshot_rows':sum((row.get('evaluation') or {}).get('provider')=='local_editorial_review'
+                                              for row in prior_candidates)},
+        lane_funnel=lane_funnel(collection_counts,shortlisted_by_lane,
+            reusable+early_checked+sources+conversation_checked+checked_queries,selected,quality))
     if feeds:
         from community_feeds import record_acceptances
         quality['retrieval']['subreddit_yield'] = record_acceptances(project, feeds, selected)
     if competitor_report:
+        competitor_report['posts_evaluated']=len({s['id'] for s in sources+early_checked if s['id'] in official_ids and s.get('evaluation')})
         competitor_report['posts_accepted']=sum(source['intent']=='competitors' and source['id'] in official_ids for source in selected)
         quality['retrieval']['competitor_accounts']=competitor_report
     if os.getenv('OUTLOUD_RESEARCH_AUDIT_EVIDENCE')=='1':
@@ -827,6 +1074,11 @@ def _research_live(project,search,prior_candidates,on_progress,before_search,sco
             item['query']:item.get('source_ids',[]) for item in collection_counts
             if item.get('lane')=='conversations' and item.get('query') and item.get('source_ids')}
     quality['evaluation_failures']=evaluation_failures
+    if apify_blocker:
+        quality['acquisition_blocker']=apify_blocker
+    elif retry_at:=resume_at():
+        quality.update(acquisition_blocker=daily_blocker,evaluation_retry_at=retry_at)
+        native_issues.append(daily_message)
     media_issues=list(dict.fromkeys(media_issues+native_issues))
     quality['blockers'].extend(media_issues)
     if media_issues:quality['launch_ready']=False

@@ -1,0 +1,4615 @@
+{
+  "day": "2026-12-09",
+  "live": true,
+  "cold_start": true,
+  "budget_microusd": 5000000,
+  "shared_preflight": {
+    "x_canary": {
+      "adapter": "raven",
+      "status": "failed",
+      "reason": "XUpstreamWarning"
+    },
+    "spend": {
+      "conversations": {
+        "apify_receipt": 0
+      }
+    }
+  },
+  "projects": [
+    {
+      "name": "Subcontractor compliance documents",
+      "report": {
+        "version": 27,
+        "candidates": 20,
+        "accepted": 0,
+        "rejected": [],
+        "pending": [
+          {
+            "id": "live-815d895622f6a22ed7ed",
+            "reason": "Semantic evaluation is pending."
+          },
+          {
+            "id": "live-11c4d06ba329f49a029a",
+            "reason": "Semantic evaluation is pending."
+          },
+          {
+            "id": "live-3924b11f8e0dd6d91ed8",
+            "reason": "Semantic evaluation is pending."
+          },
+          {
+            "id": "live-63adcf2ceac316238ac7",
+            "reason": "Semantic evaluation is pending."
+          },
+          {
+            "id": "live-fc0088245ee5829baf79",
+            "reason": "Semantic evaluation is pending."
+          },
+          {
+            "id": "live-75df335ebabd5d38f798",
+            "reason": "Semantic evaluation is pending."
+          },
+          {
+            "id": "live-0b15932d408157d41497",
+            "reason": "Semantic evaluation is pending."
+          },
+          {
+            "id": "live-128c4f7a107cc91c6b67",
+            "reason": "Semantic evaluation is pending."
+          },
+          {
+            "id": "live-8175dee35755b1f4c0d5",
+            "reason": "Semantic evaluation is pending."
+          },
+          {
+            "id": "live-7c5d837e78cfc934ef75",
+            "reason": "Semantic evaluation is pending."
+          },
+          {
+            "id": "live-d05ca1fa280d07f6f832",
+            "reason": "Semantic evaluation is pending."
+          },
+          {
+            "id": "live-53a145d8771bf3ffa5f4",
+            "reason": "Semantic evaluation is pending."
+          },
+          {
+            "id": "live-5825f1cee9cce3d64d58",
+            "reason": "Semantic evaluation is pending."
+          },
+          {
+            "id": "live-6896396a9c788aa7859e",
+            "reason": "Semantic evaluation is pending."
+          },
+          {
+            "id": "live-35b08d9d6b29baee4daf",
+            "reason": "Semantic evaluation is pending."
+          },
+          {
+            "id": "live-5d98bef24aa07c8c7e0f",
+            "reason": "Semantic evaluation is pending."
+          },
+          {
+            "id": "live-9419647964b0239f048a",
+            "reason": "Semantic evaluation is pending."
+          },
+          {
+            "id": "live-499465492bcfbc7e86b0",
+            "reason": "Semantic evaluation is pending."
+          },
+          {
+            "id": "live-d031233ffa1077572831",
+            "reason": "Semantic evaluation is pending."
+          },
+          {
+            "id": "live-0a3374dcc249f0ed7904",
+            "reason": "Semantic evaluation is pending."
+          }
+        ],
+        "verified_discovery": 0,
+        "measured_discovery": 0,
+        "launch_ready": false,
+        "blockers": [
+          "No problem-matched social posts with qualifying measured engagement yet.",
+          "Discover: 0 checked results; launch requires 15.",
+          "Competitors: 0 checked results; launch requires 15.",
+          "Conversations: 0 checked results; launch requires 15.",
+          "For You needs checked Instagram and TikTok media previews.",
+          "No current unresolved audience request passed the checks yet.",
+          "Selected results have not all passed semantic evaluation.",
+          "Product query planning: The evaluation service is unavailable. Try again shortly.",
+          "X unavailable. Conversations acquisition used Reddit only.",
+          "Competitors collection on TikTok did not complete.",
+          "Competitors collection on Instagram did not complete.",
+          "Reddit conversation evaluation could not finish; existing checked results were kept.",
+          "Discover collection on TikTok did not complete.",
+          "Discover collection on Instagram did not complete.",
+          "The evaluation service is unavailable. Try again shortly.",
+          "The evaluation service is rate limited. Try again later."
+        ],
+        "lane_counts": {
+          "discover": 0,
+          "competitors": 0,
+          "conversations": 0
+        },
+        "qualified_counts": {
+          "discover": 0,
+          "competitors": 0,
+          "conversations": 0
+        },
+        "tier_counts": {
+          "discover": {
+            "exact": 0,
+            "adjacent": 0,
+            "category": 0
+          },
+          "competitors": {
+            "exact": 0,
+            "adjacent": 0,
+            "category": 0
+          },
+          "conversations": {
+            "exact": 0,
+            "adjacent": 0,
+            "category": 0
+          }
+        },
+        "release_minimum": {
+          "discover": 15,
+          "competitors": 15,
+          "conversations": 15
+        },
+        "recent_conversation_count": 0,
+        "conversation_platform_counts": {
+          "Reddit": 0,
+          "X": 0
+        },
+        "semantically_evaluated": 0,
+        "retrieval": {
+          "mode": "embeddings",
+          "query_strategy": "audience_topics / competing_products / unmet_needs",
+          "collected_candidates": 20,
+          "eligible_candidates": 20,
+          "shortlisted": 20,
+          "acquisition": "native",
+          "indexed_queries": 0,
+          "source_discovery": {
+            "publishers": {
+              "coiloop.com": {
+                "website": "https://coiloop.com/",
+                "profiles": {
+                  "Instagram": "coiloopapp"
+                },
+                "domain": "coiloop.com",
+                "competitor_evidence": "CoiLoop: COI tracking for general contractors",
+                "product_name": "CoiLoop: COI tracking for general contractors"
+              },
+              "subsignoff.com": {
+                "website": "https://subsignoff.com/",
+                "profiles": {
+                  "X": "subsignoff"
+                },
+                "domain": "subsignoff.com",
+                "competitor_evidence": "COI tracking software for general contractors. Collect subcontractor COIs, W-9s and licenses, check them against each job, and stay ahead of renewals.",
+                "product_name": "COI Tracking Software for General Contractors | SubSignoff"
+              }
+            },
+            "products": {
+              "coiloop.com": {
+                "website": "https://coiloop.com/",
+                "profiles": {
+                  "Instagram": "coiloopapp"
+                },
+                "domain": "coiloop.com",
+                "competitor_evidence": "CoiLoop: COI tracking for general contractors",
+                "product_name": "CoiLoop: COI tracking for general contractors"
+              },
+              "subsignoff.com": {
+                "website": "https://subsignoff.com/",
+                "profiles": {
+                  "X": "subsignoff"
+                },
+                "domain": "subsignoff.com",
+                "competitor_evidence": "COI tracking software for general contractors. Collect subcontractor COIs, W-9s and licenses, check them against each job, and stay ahead of renewals.",
+                "product_name": "COI Tracking Software for General Contractors | SubSignoff"
+              },
+              "trycerty.com": {
+                "website": "https://trycerty.com/",
+                "profiles": {},
+                "domain": "trycerty.com",
+                "competitor_evidence": "Track every subcontractor\u2019s certificate of insurance. AI reads each ACORD 25, checks limits and additional insured against your contract, and emails subs before coverage lapses.",
+                "product_name": "Certy \u2014 COI tracking software for general contractors"
+              },
+              "lapseless.com": {
+                "website": "https://lapseless.com/",
+                "profiles": {},
+                "domain": "lapseless.com",
+                "competitor_evidence": "COI tracking built for general contractors. Collect certificates from every sub, track every expiration, and send renewal reminders automatically. Setup in 20 minutes.",
+                "product_name": "Lapseless \u2014 Every sub. Every cert. Always covered."
+              },
+              "proofcoi.com": {
+                "website": "https://proofcoi.com/",
+                "profiles": {},
+                "domain": "proofcoi.com",
+                "competitor_evidence": "COI tracking for commercial general contractors. Proof collects every sub's certificate of insurance, reads it, and warns you before anything lapses.",
+                "product_name": "Proof \u2014 COI Tracking for GCs and Property Managers"
+              }
+            },
+            "publisher_sites": [
+              "https://coiloop.com/",
+              "https://subsignoff.com/",
+              "https://trycerty.com/",
+              "https://lapseless.com/",
+              "https://proofcoi.com/"
+            ],
+            "subreddits": [
+              "constructionmanagers",
+              "constructioncoi",
+              "constructiontech",
+              "generalcontractor",
+              "construction"
+            ],
+            "queries": 3,
+            "executed_queries": [
+              "site:reddit.com/r/ construction project A web app for small general contractors that requests certificates of insurance from each",
+              "construction project A web app for small general contractors that requests certificates of insurance from each software official product website",
+              "construction project administrators lose software alternatives features"
+            ],
+            "issues": [],
+            "competitive_evidence": [
+              {
+                "product": "CoiLoop: COI tracking for general contractors",
+                "url": "https://coiloop.com/",
+                "capability_excerpt": "CoiLoop: COI tracking for general contractors"
+              },
+              {
+                "product": "COI Tracking Software for General Contractors | SubSignoff",
+                "url": "https://subsignoff.com/",
+                "capability_excerpt": "COI tracking software for general contractors. Collect subcontractor COIs, W-9s and licenses, check them against each job, and stay ahead of renewals."
+              },
+              {
+                "product": "Certy \u2014 COI tracking software for general contractors",
+                "url": "https://trycerty.com/",
+                "capability_excerpt": "Track every subcontractor\u2019s certificate of insurance. AI reads each ACORD 25, checks limits and additional insured against your contract, and emails subs before coverage lapses."
+              },
+              {
+                "product": "Lapseless \u2014 Every sub. Every cert. Always covered.",
+                "url": "https://lapseless.com/",
+                "capability_excerpt": "COI tracking built for general contractors. Collect certificates from every sub, track every expiration, and send renewal reminders automatically. Setup in 20 minutes."
+              },
+              {
+                "product": "Proof \u2014 COI Tracking for GCs and Property Managers",
+                "url": "https://proofcoi.com/",
+                "capability_excerpt": "COI tracking for commercial general contractors. Proof collects every sub's certificate of insurance, reads it, and warns you before anything lapses."
+              }
+            ]
+          },
+          "x_canary": {
+            "adapter": "raven",
+            "status": "failed",
+            "reason": "XUpstreamWarning"
+          },
+          "native_collections": [
+            {
+              "platform": "Reddit",
+              "lane": "conversations",
+              "status": "completed",
+              "query": "subreddit:constructiontech self:true time chasing",
+              "strategy": "activity",
+              "returned": 0,
+              "raw": 0,
+              "normalized": 0
+            },
+            {
+              "platform": "TikTok",
+              "lane": "competitors",
+              "returned": 0,
+              "status": "unavailable",
+              "http_status": null,
+              "error_type": "RuntimeError",
+              "query": "administrators lose app demo",
+              "phrases": [
+                "administrators lose app demo"
+              ]
+            },
+            {
+              "platform": "Reddit",
+              "lane": "conversations",
+              "status": "completed",
+              "query": "subreddit:constructionmanagers self:true construction project",
+              "strategy": "activity",
+              "returned": 20,
+              "raw": 20,
+              "normalized": 20
+            },
+            {
+              "platform": "Reddit",
+              "lane": "conversations",
+              "status": "completed",
+              "query": "subreddit:constructioncoi self:true administrators lose",
+              "strategy": "activity",
+              "returned": 0,
+              "raw": 0,
+              "normalized": 0
+            },
+            {
+              "platform": "Instagram",
+              "lane": "competitors",
+              "returned": 0,
+              "status": "unavailable",
+              "http_status": null,
+              "error_type": "MediaPending",
+              "query": "administrators lose app demo",
+              "phrases": [
+                "administrators lose app demo"
+              ]
+            },
+            {
+              "platform": "Reddit",
+              "lane": "conversations",
+              "query": "community-feed:constructionmanagers",
+              "status": "inaccessible",
+              "strategy": "community_feed",
+              "returned": 0,
+              "raw": null,
+              "normalized": 0
+            },
+            {
+              "platform": "Reddit",
+              "lane": "conversations",
+              "query": "community-feed:constructioncoi",
+              "status": "unavailable",
+              "strategy": "community_feed",
+              "returned": 0,
+              "raw": null,
+              "normalized": 0
+            },
+            {
+              "platform": "Instagram",
+              "lane": "competitors",
+              "phase": "publisher_posts",
+              "competitor": "coiloop.com",
+              "returned": 0,
+              "query": "coiloopapp",
+              "status": "unavailable",
+              "error_type": "MediaPending"
+            },
+            {
+              "platform": "X",
+              "lane": "competitors",
+              "phase": "publisher_posts",
+              "competitor": "subsignoff.com",
+              "returned": 0,
+              "query": "subsignoff",
+              "status": "unavailable",
+              "error_type": "MediaPending"
+            },
+            {
+              "platform": "Instagram",
+              "lane": "competitors",
+              "phase": "publisher_lookup",
+              "competitor": "trycerty.com",
+              "returned": 0,
+              "status": "unavailable",
+              "error_type": "ReadTimeout"
+            },
+            {
+              "platform": "Instagram",
+              "lane": "competitors",
+              "phase": "publisher_lookup",
+              "competitor": "lapseless.com",
+              "returned": 0,
+              "status": "unavailable",
+              "error_type": "MediaPending"
+            },
+            {
+              "platform": "Instagram",
+              "lane": "competitors",
+              "phase": "publisher_lookup",
+              "competitor": "proofcoi.com",
+              "returned": 0,
+              "status": "unavailable",
+              "error_type": "MediaPending"
+            },
+            {
+              "platform": "Reddit",
+              "lane": "conversations",
+              "query": "community-feed:constructiontech",
+              "status": "unavailable",
+              "strategy": "community_feed",
+              "returned": 0,
+              "raw": null,
+              "normalized": 0
+            },
+            {
+              "platform": "Reddit",
+              "lane": "conversations",
+              "phase": "fill",
+              "status": "completed",
+              "strategy": "activity",
+              "query": "subreddit:constructioncoi self:true construction project",
+              "returned": 0,
+              "raw": 0,
+              "normalized": 0
+            },
+            {
+              "platform": "Reddit",
+              "lane": "conversations",
+              "phase": "fill",
+              "status": "completed",
+              "strategy": "activity",
+              "query": "subreddit:constructiontech self:true administrators lose",
+              "returned": 0,
+              "raw": 0,
+              "normalized": 0
+            },
+            {
+              "platform": "Reddit",
+              "lane": "conversations",
+              "phase": "fill",
+              "status": "completed",
+              "strategy": "activity",
+              "query": "subreddit:generalcontractor self:true time chasing",
+              "returned": 0,
+              "raw": 0,
+              "normalized": 0
+            },
+            {
+              "platform": "Reddit",
+              "lane": "conversations",
+              "phase": "fill",
+              "status": "completed",
+              "strategy": "activity",
+              "query": "subreddit:construction self:true construction project",
+              "returned": 20,
+              "raw": 20,
+              "normalized": 20
+            },
+            {
+              "platform": "Reddit",
+              "lane": "conversations",
+              "phase": "fill",
+              "status": "completed",
+              "strategy": "activity",
+              "query": "subreddit:constructionmanagers self:true administrators lose",
+              "returned": 1,
+              "raw": 1,
+              "normalized": 1
+            },
+            {
+              "platform": "TikTok",
+              "lane": "discover",
+              "returned": 0,
+              "status": "unavailable",
+              "http_status": null,
+              "error_type": "RuntimeError",
+              "query": "construction project tips",
+              "phrases": [
+                "construction project tips"
+              ]
+            },
+            {
+              "platform": "Instagram",
+              "lane": "discover",
+              "returned": 0,
+              "status": "unavailable",
+              "http_status": null,
+              "error_type": "ReadTimeout",
+              "query": "construction project tips",
+              "phrases": [
+                "construction project tips"
+              ]
+            },
+            {
+              "platform": "Instagram",
+              "lane": "discover",
+              "phase": "topic_fill",
+              "query": "construction project",
+              "status": "unavailable",
+              "returned": 0,
+              "error_type": "MediaPending"
+            },
+            {
+              "platform": "Instagram",
+              "lane": "discover",
+              "phase": "topic_fill",
+              "query": "administrators lose",
+              "status": "unavailable",
+              "returned": 0,
+              "error_type": "MediaPending"
+            }
+          ],
+          "conversation_query_yield": [
+            {
+              "query": "subreddit:constructiontech self:true time chasing",
+              "platform": "Reddit",
+              "returned": 0,
+              "unique_originals": 0,
+              "reviewed": 0,
+              "irrelevant": 0,
+              "accepted": 0,
+              "status": "completed"
+            },
+            {
+              "query": "subreddit:constructionmanagers self:true construction project",
+              "platform": "Reddit",
+              "returned": 20,
+              "unique_originals": 20,
+              "reviewed": 0,
+              "irrelevant": 0,
+              "accepted": 0,
+              "status": "completed"
+            },
+            {
+              "query": "subreddit:constructioncoi self:true administrators lose",
+              "platform": "Reddit",
+              "returned": 0,
+              "unique_originals": 0,
+              "reviewed": 0,
+              "irrelevant": 0,
+              "accepted": 0,
+              "status": "completed"
+            },
+            {
+              "query": "community-feed:constructionmanagers",
+              "platform": "Reddit",
+              "returned": 0,
+              "unique_originals": 0,
+              "reviewed": 0,
+              "irrelevant": 0,
+              "accepted": 0,
+              "status": "inaccessible"
+            },
+            {
+              "query": "community-feed:constructioncoi",
+              "platform": "Reddit",
+              "returned": 0,
+              "unique_originals": 0,
+              "reviewed": 0,
+              "irrelevant": 0,
+              "accepted": 0,
+              "status": "unavailable"
+            },
+            {
+              "query": "community-feed:constructiontech",
+              "platform": "Reddit",
+              "returned": 0,
+              "unique_originals": 0,
+              "reviewed": 0,
+              "irrelevant": 0,
+              "accepted": 0,
+              "status": "unavailable"
+            },
+            {
+              "query": "subreddit:constructioncoi self:true construction project",
+              "platform": "Reddit",
+              "returned": 0,
+              "unique_originals": 0,
+              "reviewed": 0,
+              "irrelevant": 0,
+              "accepted": 0,
+              "status": "completed"
+            },
+            {
+              "query": "subreddit:constructiontech self:true administrators lose",
+              "platform": "Reddit",
+              "returned": 0,
+              "unique_originals": 0,
+              "reviewed": 0,
+              "irrelevant": 0,
+              "accepted": 0,
+              "status": "completed"
+            },
+            {
+              "query": "subreddit:generalcontractor self:true time chasing",
+              "platform": "Reddit",
+              "returned": 0,
+              "unique_originals": 0,
+              "reviewed": 0,
+              "irrelevant": 0,
+              "accepted": 0,
+              "status": "completed"
+            },
+            {
+              "query": "subreddit:construction self:true construction project",
+              "platform": "Reddit",
+              "returned": 20,
+              "unique_originals": 20,
+              "reviewed": 0,
+              "irrelevant": 0,
+              "accepted": 0,
+              "status": "completed"
+            },
+            {
+              "query": "subreddit:constructionmanagers self:true administrators lose",
+              "platform": "Reddit",
+              "returned": 1,
+              "unique_originals": 1,
+              "reviewed": 0,
+              "irrelevant": 0,
+              "accepted": 0,
+              "status": "completed"
+            }
+          ],
+          "suggested_communities": [],
+          "candidate_communities": [
+            "constructionmanagers",
+            "constructioncoi",
+            "constructiontech",
+            "generalcontractor",
+            "construction"
+          ],
+          "searched_communities": [
+            "constructiontech",
+            "constructionmanagers",
+            "constructioncoi",
+            "generalcontractor",
+            "construction"
+          ],
+          "corpus": {
+            "previous_snapshot_rows": 0,
+            "corpus_candidates": 0,
+            "reused_checked_results": 0,
+            "retrieved_originals": 41,
+            "editorial_snapshot_rows": 0
+          },
+          "lane_funnel": {
+            "discover": {
+              "raw_rows": null,
+              "responses_without_raw_count": 0,
+              "normalized_rows": 0,
+              "unique_originals": 0,
+              "shortlisted": 0,
+              "qualified": 0,
+              "published": 0,
+              "rejections": {
+                "semantic": {},
+                "deterministic": {}
+              }
+            },
+            "competitors": {
+              "raw_rows": null,
+              "responses_without_raw_count": 0,
+              "normalized_rows": 0,
+              "unique_originals": 0,
+              "shortlisted": 0,
+              "qualified": 0,
+              "published": 0,
+              "rejections": {
+                "semantic": {},
+                "deterministic": {}
+              }
+            },
+            "conversations": {
+              "raw_rows": 41,
+              "responses_without_raw_count": 0,
+              "normalized_rows": 41,
+              "unique_originals": 41,
+              "shortlisted": 20,
+              "qualified": 0,
+              "published": 0,
+              "rejections": {
+                "semantic": {},
+                "deterministic": {}
+              }
+            }
+          },
+          "subreddit_yield": [
+            {
+              "community": "constructionmanagers",
+              "status": "inaccessible",
+              "fetched": 0,
+              "accepted": 0
+            },
+            {
+              "community": "constructioncoi",
+              "status": "unavailable",
+              "fetched": 0,
+              "accepted": 0
+            },
+            {
+              "community": "constructiontech",
+              "status": "unavailable",
+              "fetched": 0,
+              "accepted": 0
+            }
+          ],
+          "competitor_accounts": {
+            "competitors_given": [],
+            "competitors_discovered": [
+              "coiloop.com",
+              "subsignoff.com",
+              "trycerty.com",
+              "lapseless.com",
+              "proofcoi.com"
+            ],
+            "accounts_verified": [
+              {
+                "competitor": "coiloop.com",
+                "platform": "Instagram",
+                "handle": "coiloopapp",
+                "verified_by": "official_product_site"
+              },
+              {
+                "competitor": "subsignoff.com",
+                "platform": "X",
+                "handle": "subsignoff",
+                "verified_by": "official_product_site"
+              }
+            ],
+            "posts_collected": 0,
+            "posts_accepted": 0,
+            "unavailable": [
+              {
+                "competitor": "coiloop.com",
+                "platform": "Instagram",
+                "reason": "MediaPending"
+              },
+              {
+                "competitor": "subsignoff.com",
+                "platform": "X",
+                "reason": "MediaPending"
+              },
+              {
+                "competitor": "trycerty.com",
+                "platform": "Instagram",
+                "reason": "ReadTimeout"
+              },
+              {
+                "competitor": "lapseless.com",
+                "platform": "Instagram",
+                "reason": "MediaPending"
+              },
+              {
+                "competitor": "proofcoi.com",
+                "platform": "Instagram",
+                "reason": "MediaPending"
+              }
+            ],
+            "posts_evaluated": 0
+          },
+          "conversation_source_queries": {
+            "subreddit:constructionmanagers self:true construction project": [
+              "live-815d895622f6a22ed7ed",
+              "live-11c4d06ba329f49a029a",
+              "live-3924b11f8e0dd6d91ed8",
+              "live-63adcf2ceac316238ac7",
+              "live-fc0088245ee5829baf79",
+              "live-75df335ebabd5d38f798",
+              "live-0b15932d408157d41497",
+              "live-128c4f7a107cc91c6b67",
+              "live-8175dee35755b1f4c0d5",
+              "live-7c5d837e78cfc934ef75",
+              "live-9419647964b0239f048a",
+              "live-0a3374dcc249f0ed7904",
+              "live-35b08d9d6b29baee4daf",
+              "live-5d98bef24aa07c8c7e0f",
+              "live-d031233ffa1077572831",
+              "live-499465492bcfbc7e86b0",
+              "live-53a145d8771bf3ffa5f4",
+              "live-6896396a9c788aa7859e",
+              "live-5825f1cee9cce3d64d58",
+              "live-d05ca1fa280d07f6f832"
+            ],
+            "subreddit:construction self:true construction project": [
+              "live-28ccf67f3337f7c2ef02",
+              "live-5a81f8e1bdb3a079d07e",
+              "live-e4350b01731106b00500",
+              "live-cc3a73d81585e24eacba",
+              "live-00e749621cf628f60dcf",
+              "live-a61f7fe6bc21a8986740",
+              "live-2fcafad44e5fc41da028",
+              "live-9eee801f9a3493eece94",
+              "live-16ed85a2b087b38574e7",
+              "live-3b714eb767513e117941",
+              "live-eda27427af52c7851e80",
+              "live-b101714b7b77adfa6522",
+              "live-4308bc18d0e1c2d0ba8f",
+              "live-efbbd99cf1dd301c5cb6",
+              "live-f194ccfc92fa0055bbca",
+              "live-2c1a2d98f8e7a82e68e3",
+              "live-9a88f4375b7e852e8083",
+              "live-19e7581d4343256c84d6",
+              "live-2fe9ddfa3c548353b836",
+              "live-ab9a65bd0939bdf51242"
+            ],
+            "subreddit:constructionmanagers self:true administrators lose": [
+              "live-16da306575121be1e357"
+            ]
+          }
+        },
+        "evaluation_failures": [
+          {
+            "type": "HTTPStatusError",
+            "status": 503,
+            "message": "The evaluation service is unavailable. Try again shortly.",
+            "sources": 0,
+            "lane": "shared"
+          },
+          {
+            "type": "GeminiLimited",
+            "status": 429,
+            "message": "The evaluation service is rate limited. Try again later.",
+            "sources": 4,
+            "retry_at": 1796889600.0,
+            "lanes": {
+              "conversations": 4
+            }
+          },
+          {
+            "type": "GeminiLimited",
+            "status": 429,
+            "message": "The evaluation service is rate limited. Try again later.",
+            "sources": 4,
+            "retry_at": 1796889600.0,
+            "lanes": {
+              "conversations": 4
+            }
+          },
+          {
+            "type": "GeminiLimited",
+            "status": 429,
+            "message": "The evaluation service is rate limited. Try again later.",
+            "sources": 4,
+            "retry_at": 1796889600.0,
+            "lanes": {
+              "conversations": 4
+            }
+          },
+          {
+            "type": "GeminiLimited",
+            "status": 429,
+            "message": "The evaluation service is rate limited. Try again later.",
+            "sources": 4,
+            "retry_at": 1796889600.0,
+            "lanes": {
+              "conversations": 4
+            }
+          },
+          {
+            "type": "GeminiLimited",
+            "status": 429,
+            "message": "The evaluation service is rate limited. Try again later.",
+            "sources": 4,
+            "retry_at": 1796889600.0,
+            "lanes": {
+              "conversations": 4
+            }
+          },
+          {
+            "type": "GeminiLimited",
+            "status": 429,
+            "message": "The evaluation service is rate limited. Try again later.",
+            "sources": 4,
+            "retry_at": 1796889600.0,
+            "lanes": {
+              "conversations": 4
+            }
+          },
+          {
+            "type": "GeminiLimited",
+            "status": 429,
+            "message": "The evaluation service is rate limited. Try again later.",
+            "sources": 4,
+            "retry_at": 1796889600.0,
+            "lanes": {
+              "conversations": 4
+            }
+          },
+          {
+            "type": "GeminiLimited",
+            "status": 429,
+            "message": "The evaluation service is rate limited. Try again later.",
+            "sources": 4,
+            "retry_at": 1796889600.0,
+            "lanes": {
+              "conversations": 4
+            }
+          },
+          {
+            "type": "GeminiLimited",
+            "status": 429,
+            "message": "The evaluation service is rate limited. Try again later.",
+            "sources": 4,
+            "retry_at": 1796889600.0,
+            "lanes": {
+              "conversations": 4
+            }
+          },
+          {
+            "type": "GeminiLimited",
+            "status": 429,
+            "message": "The evaluation service is rate limited. Try again later.",
+            "sources": 4,
+            "retry_at": 1796889600.0,
+            "lanes": {
+              "conversations": 4
+            }
+          },
+          {
+            "type": "GeminiLimited",
+            "status": 429,
+            "message": "The evaluation service is rate limited. Try again later.",
+            "sources": 1,
+            "retry_at": 1796889600.0,
+            "lanes": {
+              "conversations": 1
+            }
+          }
+        ],
+        "research_issues": [
+          "Product query planning: The evaluation service is unavailable. Try again shortly.",
+          "X unavailable. Conversations acquisition used Reddit only.",
+          "Competitors collection on TikTok did not complete.",
+          "Competitors collection on Instagram did not complete.",
+          "Reddit conversation evaluation could not finish; existing checked results were kept.",
+          "Discover collection on TikTok did not complete.",
+          "Discover collection on Instagram did not complete.",
+          "The evaluation service is unavailable. Try again shortly.",
+          "The evaluation service is rate limited. Try again later."
+        ],
+        "missing_verdicts": {
+          "attempted": 41,
+          "completed": 0,
+          "missing": 41,
+          "pending": 41,
+          "queued": 41,
+          "rate": 1.0,
+          "lanes": {
+            "discover": {
+              "attempted": 0,
+              "completed": 0,
+              "missing": 0,
+              "pending": 0,
+              "queued": 0,
+              "rate": null
+            },
+            "competitors": {
+              "attempted": 0,
+              "completed": 0,
+              "missing": 0,
+              "pending": 0,
+              "queued": 0,
+              "rate": null
+            },
+            "conversations": {
+              "attempted": 41,
+              "completed": 0,
+              "missing": 41,
+              "pending": 41,
+              "queued": 41,
+              "rate": 1.0
+            }
+          }
+        },
+        "product_context": {
+          "customer_problem": "Construction project administrators lose time chasing subcontractor insurance certificates and checking which certificates have expired.",
+          "problem_source": "explicit",
+          "product_job": "A web app for small general contractors that requests certificates of insurance from each subcontractor, tracks missing documents by job site, records expiry dates and sends renewal reminders.",
+          "audience": "",
+          "features": [],
+          "secondary_problems": [],
+          "problem_groups": [],
+          "uncertain": {}
+        },
+        "provider_configuration": {
+          "enabled": true,
+          "media": true,
+          "evaluation": true,
+          "official_x_configured": false,
+          "media_start": true,
+          "conversation_start": true,
+          "global_reddit": false,
+          "cache_only": false
+        },
+        "stopping_condition": "bounded_attempts_finished",
+        "below_minimum": {
+          "discover": 15,
+          "competitors": 15,
+          "conversations": 15
+        }
+      },
+      "error": "The evaluation service is unavailable. Try again shortly. Your project is saved.",
+      "spend": {
+        "competitors": {
+          "unsettled": 100000,
+          "apify_receipt": 58502
+        },
+        "conversations": {
+          "apify_receipt": 142000
+        },
+        "discover": {
+          "unsettled": 200000,
+          "apify_receipt": 36400
+        },
+        "shared": {
+          "unsettled": 6438,
+          "released": 0
+        }
+      },
+      "budget_denials": {},
+      "gemini": {
+        "gemini-3.5-flash-lite": {
+          "requests": 2,
+          "429s": 1,
+          "observed_limits": {
+            "GenerateRequestsPerDayPerProjectPerModel-FreeTier": 500
+          },
+          "retry_after_seconds": 63416
+        },
+        "gemini-3.8-flash": {
+          "requests": 2,
+          "429s": 1,
+          "observed_limits": {
+            "GenerateRequestsPerDayPerProjectPerModel-FreeTier": 20
+          },
+          "retry_after_seconds": 63415
+        },
+        "gemini-embedding-001": {
+          "requests": 2,
+          "429s": 0,
+          "observed_limits": {},
+          "retry_after_seconds": 0
+        }
+      },
+      "gemini_limits": [
+        12,
+        200000
+      ],
+      "conversation_evidence": [
+        {
+          "id": "live-fc0088245ee5829baf79",
+          "url": "https://reddit.com/r/ConstructionManagers/comments/1yfbovr/uk_project_manager_approached_about_relocating_to/",
+          "title": "UK Project Manager approached about relocating to Edmonton, Canada \u2013 is this a good opportunity?",
+          "platform": "Reddit",
+          "published_at": "2026-12-07T19:09:03+00:00",
+          "content_sha256": "e27bb48cd904495dc13b4cf842dcee0d6cd61305fcce9fe34c7ed64563ec1af5",
+          "lane": "conversations",
+          "verdict": null
+        },
+        {
+          "id": "live-128c4f7a107cc91c6b67",
+          "url": "https://reddit.com/r/ConstructionManagers/comments/1yej1ok/is_this_normal_for_a_site_supermanager_working/",
+          "title": "Is this normal for a site super/manager working for a tier 1 contractor?",
+          "platform": "Reddit",
+          "published_at": "2026-12-06T19:54:34+00:00",
+          "content_sha256": "864ab629971dad821ec8c61fad265c640a1360dbe4d6d602f26893794d7b014a",
+          "lane": "conversations",
+          "verdict": null
+        },
+        {
+          "id": "live-3924b11f8e0dd6d91ed8",
+          "url": "https://reddit.com/r/ConstructionManagers/comments/1yg2l7b/how_do_you_track_subcontractor_insurance/",
+          "title": "How do you track subcontractor insurance certificates and compliance docs, especially when they expire?",
+          "platform": "Reddit",
+          "published_at": "2026-12-08T17:11:45+00:00",
+          "content_sha256": "dcc9e9e54d6cef3bed2577a83e0c565c161594038b3a8c6ff492934908e021f5",
+          "lane": "conversations",
+          "verdict": null
+        },
+        {
+          "id": "live-11c4d06ba329f49a029a",
+          "url": "https://reddit.com/r/ConstructionManagers/comments/1ygle59/primavera_p6/",
+          "title": "Primavera P6",
+          "platform": "Reddit",
+          "published_at": "2026-12-09T08:42:42+00:00",
+          "content_sha256": "b3477b1f13d0dc30e4cb617aac196d5a2b1e9d59fce9379740cee442a408afb7",
+          "lane": "conversations",
+          "verdict": null
+        },
+        {
+          "id": "live-d05ca1fa280d07f6f832",
+          "url": "https://reddit.com/r/ConstructionManagers/comments/1yb3a5i/experienced_project_coordinator_with_no_clear/",
+          "title": "Experienced Project Coordinator with no clear path to PM \u2013 Stay or move to a larger GC?",
+          "platform": "Reddit",
+          "published_at": "2026-12-02T16:34:04+00:00",
+          "content_sha256": "e2bc89984fb01e099b3285d96d6af0fe51a08b5bcaefe819875874f45cc728fb",
+          "lane": "conversations",
+          "verdict": null
+        },
+        {
+          "id": "live-0a3374dcc249f0ed7904",
+          "url": "https://reddit.com/r/ConstructionManagers/comments/1ycn54b/anyone_in_brussels_construction_scene_is_reddit/",
+          "title": "Anyone in Brussels\u2019 construction scene? Is Reddit the new prof.network? \ud83d\ude05",
+          "platform": "Reddit",
+          "published_at": "2026-12-04T12:38:55+00:00",
+          "content_sha256": "4da3178416e23200c5684c3759946d00038a8d8c8da8adf3d4cdead492b64b1e",
+          "lane": "conversations",
+          "verdict": null
+        },
+        {
+          "id": "live-75df335ebabd5d38f798",
+          "url": "https://reddit.com/r/ConstructionManagers/comments/1yepm12/a_rough_guide_for_cadets_in_construction/",
+          "title": "A Rough Guide for Cadets in Construction",
+          "platform": "Reddit",
+          "published_at": "2026-12-07T00:47:22+00:00",
+          "content_sha256": "bcbce1df34ceaa9bc1ebd6f72f92b37c6227fb666626fb2d4f95c26eb0f95222",
+          "lane": "conversations",
+          "verdict": null
+        },
+        {
+          "id": "live-d031233ffa1077572831",
+          "url": "https://reddit.com/r/ConstructionManagers/comments/1yc448s/construction_payroll_to_project_engineer/",
+          "title": "Construction Payroll to Project Engineer?",
+          "platform": "Reddit",
+          "published_at": "2026-12-03T20:11:40+00:00",
+          "content_sha256": "36f298cd31ea44d4ee4a0e2f176d76df4881041c8398a265ed51c7f338947799",
+          "lane": "conversations",
+          "verdict": null
+        },
+        {
+          "id": "live-815d895622f6a22ed7ed",
+          "url": "https://reddit.com/r/ConstructionManagers/comments/1ygoi6s/where_does_your_team_still_rely_on_excel_and/",
+          "title": "Where does your team still rely on Excel and WhatsApp instead of construction management software?",
+          "platform": "Reddit",
+          "published_at": "2026-12-09T12:07:00+00:00",
+          "content_sha256": "2fada502481663ae9f7f833cbe7514d4aad0cb8843c0242f764f65d9e547bec6",
+          "lane": "conversations",
+          "verdict": null
+        },
+        {
+          "id": "live-63adcf2ceac316238ac7",
+          "url": "https://reddit.com/r/ConstructionManagers/comments/1yfjc13/pursuing_cm_career/",
+          "title": "Pursuing CM Career",
+          "platform": "Reddit",
+          "published_at": "2026-12-08T00:31:06+00:00",
+          "content_sha256": "2d4580eb2dea5ea36bdc9385e231753f4e8b45ef9c59428b17e9464416843fee",
+          "lane": "conversations",
+          "verdict": null
+        },
+        {
+          "id": "live-0b15932d408157d41497",
+          "url": "https://reddit.com/r/ConstructionManagers/comments/1yep47s/applying_for_project_engineer_at_messer/",
+          "title": "Applying for Project Engineer at Messer.",
+          "platform": "Reddit",
+          "published_at": "2026-12-07T00:23:25+00:00",
+          "content_sha256": "1b63449398dcb29de03c1c0461cee2f2bad9cdfc4ca0dc2048396e260008f82c",
+          "lane": "conversations",
+          "verdict": null
+        },
+        {
+          "id": "live-8175dee35755b1f4c0d5",
+          "url": "https://reddit.com/r/ConstructionManagers/comments/1yed4sg/mechanical_project_engineer/",
+          "title": "Mechanical Project Engineer",
+          "platform": "Reddit",
+          "published_at": "2026-12-06T15:48:57+00:00",
+          "content_sha256": "ff9f280f568142578f7b413c9d6ae18e819dc40da26bac54213db2b3ee703fd1",
+          "lane": "conversations",
+          "verdict": null
+        },
+        {
+          "id": "live-7c5d837e78cfc934ef75",
+          "url": "https://reddit.com/r/ConstructionManagers/comments/1ydegfy/construction_law_qualification_worth_the/",
+          "title": "Construction Law Qualification worth the investment?",
+          "platform": "Reddit",
+          "published_at": "2026-12-05T10:11:56+00:00",
+          "content_sha256": "d6d77211e369f2527a9e0ab12af01f4dd04a47a2a90861b0ff46468c703a6a42",
+          "lane": "conversations",
+          "verdict": null
+        },
+        {
+          "id": "live-53a145d8771bf3ffa5f4",
+          "url": "https://reddit.com/r/ConstructionManagers/comments/1ybm1og/looking_for_best_practices_on_highvolume_job/",
+          "title": "looking for best practices on high-volume job tracking",
+          "platform": "Reddit",
+          "published_at": "2026-12-03T05:39:40+00:00",
+          "content_sha256": "37c55d46e18cc6a8f4e790b1b630c6dc28c1784474f503e2a4ce6e7866b25666",
+          "lane": "conversations",
+          "verdict": null
+        },
+        {
+          "id": "live-5825f1cee9cce3d64d58",
+          "url": "https://reddit.com/r/ConstructionManagers/comments/1yb9vqw/helping_a_friend_find_a_construction_foreman_lead/",
+          "title": "Helping a friend find a construction foreman / lead position",
+          "platform": "Reddit",
+          "published_at": "2026-12-02T20:35:33+00:00",
+          "content_sha256": "25026e41e4733d29eb02e12ab8f64ec2a56c669e29dea3b948252661db58656a",
+          "lane": "conversations",
+          "verdict": null
+        },
+        {
+          "id": "live-6896396a9c788aa7859e",
+          "url": "https://reddit.com/r/ConstructionManagers/comments/1ybdgk6/starting_my_first_construction_cadetship_what/",
+          "title": "Starting my first construction cadetship \u2013 what should I expect in my first week?",
+          "platform": "Reddit",
+          "published_at": "2026-12-02T22:57:15+00:00",
+          "content_sha256": "3437d7efea1491d9b3280866972c7e1cf92397a218733f4dee310dfe774d84bb",
+          "lane": "conversations",
+          "verdict": null
+        },
+        {
+          "id": "live-35b08d9d6b29baee4daf",
+          "url": "https://reddit.com/r/ConstructionManagers/comments/1yceexk/advice_for_a_young_field_engineer_on_site/",
+          "title": "Advice for a young field engineer on site?",
+          "platform": "Reddit",
+          "published_at": "2026-12-04T03:58:08+00:00",
+          "content_sha256": "47d1df6dce94721730412ac8aa3cf6a3d568d36e3ee693d9ec6dae13906196b1",
+          "lane": "conversations",
+          "verdict": null
+        },
+        {
+          "id": "live-5d98bef24aa07c8c7e0f",
+          "url": "https://reddit.com/r/ConstructionManagers/comments/1ycaw75/20_years_in_construction_military_veteran_no/",
+          "title": "20 Years in Construction, Military Veteran, No College Degree \u2014 What Positions Should I Be Looking For?",
+          "platform": "Reddit",
+          "published_at": "2026-12-04T01:04:25+00:00",
+          "content_sha256": "c23befb77b30df7622ef527ceaf0bd823102b6f852f87c855ab37a68a566d592",
+          "lane": "conversations",
+          "verdict": null
+        },
+        {
+          "id": "live-9419647964b0239f048a",
+          "url": "https://reddit.com/r/ConstructionManagers/comments/1ycq842/title_is_it_reasonable_to_expect_a_raise_or_bonus/",
+          "title": "Title: Is it reasonable to expect a raise or bonus after two years without either, looking for an objective outside perspective?",
+          "platform": "Reddit",
+          "published_at": "2026-12-04T14:58:22+00:00",
+          "content_sha256": "52b118fa046b5c02815e37c4385e46ebb326202c9baf15b25c50f22ccb59f4c0",
+          "lane": "conversations",
+          "verdict": null
+        },
+        {
+          "id": "live-499465492bcfbc7e86b0",
+          "url": "https://reddit.com/r/ConstructionManagers/comments/1ybtmnn/sub_estimator_to_gc_project_engineer/",
+          "title": "Sub Estimator to GC Project Engineer",
+          "platform": "Reddit",
+          "published_at": "2026-12-03T13:06:35+00:00",
+          "content_sha256": "6820c6bd3e37713e476ab434eaf59648a4794b7d59ecf978d5f99c8504923d97",
+          "lane": "conversations",
+          "verdict": null
+        },
+        {
+          "id": "live-28ccf67f3337f7c2ef02",
+          "url": "https://reddit.com/r/Construction/comments/1yeq3p1/a_rough_guide_for_cadets_in_construction/",
+          "title": "A Rough Guide for Cadets in Construction",
+          "platform": "Reddit",
+          "published_at": "2026-12-07T01:11:27+00:00",
+          "content_sha256": "083eb5f1e742962a0dfb61b1b68d1656beea14e8b45c32e299dd829fe1c81b29",
+          "lane": "conversations",
+          "verdict": null
+        },
+        {
+          "id": "live-5a81f8e1bdb3a079d07e",
+          "url": "https://reddit.com/r/Construction/comments/1yby7ib/resume_advice/",
+          "title": "Resume Advice",
+          "platform": "Reddit",
+          "published_at": "2026-12-03T16:22:06+00:00",
+          "content_sha256": "3030b13f24a60d945ec0f64bc4a5a6d9a2a07f9e63870bad133d6461868ab834",
+          "lane": "conversations",
+          "verdict": null
+        },
+        {
+          "id": "live-e4350b01731106b00500",
+          "url": "https://reddit.com/r/Construction/comments/1ybioro/biggest_career_worrymistake/",
+          "title": "Biggest career worry/mistake",
+          "platform": "Reddit",
+          "published_at": "2026-12-03T02:50:57+00:00",
+          "content_sha256": "fd811fcd183709787e7bc0a488b310ed3e561cda991ab111cc12f342aa0fcd35",
+          "lane": "conversations",
+          "verdict": null
+        },
+        {
+          "id": "live-cc3a73d81585e24eacba",
+          "url": "https://reddit.com/r/Construction/comments/1ybdhzl/title_starting_my_first_construction_cadetship/",
+          "title": "Title: Starting my first construction cadetship \u2013 what should I expect in my first week?",
+          "platform": "Reddit",
+          "published_at": "2026-12-02T22:58:52+00:00",
+          "content_sha256": "9b144dfa5ae1f24325134904f802a467f16b64cbf3bcc998e317c7e1c33feebf",
+          "lane": "conversations",
+          "verdict": null
+        },
+        {
+          "id": "live-00e749621cf628f60dcf",
+          "url": "https://reddit.com/r/Construction/comments/1yb7p5m/why_dont_larger_gcs_run_entire_projects_in_house/",
+          "title": "Why don\u2019t larger GCs run entire projects in house?",
+          "platform": "Reddit",
+          "published_at": "2026-12-02T19:13:32+00:00",
+          "content_sha256": "4d2b4b30beb6889b2fe6f2a5dd84b057ee8e1634069691c29e1b8a3b0ba0c280",
+          "lane": "conversations",
+          "verdict": null
+        },
+        {
+          "id": "live-a61f7fe6bc21a8986740",
+          "url": "https://reddit.com/r/Construction/comments/1y9ruqe/large_construction_versus_interiors/",
+          "title": "Large construction versus interiors",
+          "platform": "Reddit",
+          "published_at": "2026-12-01T02:53:39+00:00",
+          "content_sha256": "d9831005a3df206af34d081b51aaa258fe0aa3f769259dd6fe13b7d030b932c9",
+          "lane": "conversations",
+          "verdict": null
+        },
+        {
+          "id": "live-2fcafad44e5fc41da028",
+          "url": "https://reddit.com/r/Construction/comments/1y8rrew/thinking_of_traveling_assistant_superintendent/",
+          "title": "Thinking of traveling (assistant superintendent)",
+          "platform": "Reddit",
+          "published_at": "2026-11-29T22:45:30+00:00",
+          "content_sha256": "55120a28504802662ee6249efa1a880db218371d53465aa2f73df8dd0747b160",
+          "lane": "conversations",
+          "verdict": null
+        },
+        {
+          "id": "live-9eee801f9a3493eece94",
+          "url": "https://reddit.com/r/Construction/comments/1y6m90b/associate_vs_bachelors_in_construction_management/",
+          "title": "Associate vs. bachelor's in construction management \u2013 is the extra 2 years worth it?",
+          "platform": "Reddit",
+          "published_at": "2026-11-27T06:27:24+00:00",
+          "content_sha256": "f9cabf6b31990c4d6361f3ca253ac665aa3e313347d1e5c18eb2c0aa96fcc9f6",
+          "lane": "conversations",
+          "verdict": null
+        },
+        {
+          "id": "live-16ed85a2b087b38574e7",
+          "url": "https://reddit.com/r/Construction/comments/1y6lwta/project_engineer_seeking_help/",
+          "title": "Project engineer seeking help",
+          "platform": "Reddit",
+          "published_at": "2026-11-27T06:08:32+00:00",
+          "content_sha256": "057260f35658d0a950db299dfedc9b9edc3e8d07c3f70b2b428c68b6baa048db",
+          "lane": "conversations",
+          "verdict": null
+        },
+        {
+          "id": "live-3b714eb767513e117941",
+          "url": "https://reddit.com/r/Construction/comments/1y6loc4/safety_is_bullshit/",
+          "title": "Safety is bullshit (?)",
+          "platform": "Reddit",
+          "published_at": "2026-11-27T05:55:08+00:00",
+          "content_sha256": "c0988c3cd8b08ccf17423a5631f07770f74fe35bf4bc7b1d1c99e0ef5f01dd0e",
+          "lane": "conversations",
+          "verdict": null
+        },
+        {
+          "id": "live-eda27427af52c7851e80",
+          "url": "https://reddit.com/r/Construction/comments/1y5n97i/clark_construction_vs_turner_construction/",
+          "title": "Clark Construction vs. Turner Construction",
+          "platform": "Reddit",
+          "published_at": "2026-11-26T00:27:40+00:00",
+          "content_sha256": "4e0854e5d72dd6381d931269ae0f124e062d42bb0b22a1f6d3bea054697b5d90",
+          "lane": "conversations",
+          "verdict": null
+        },
+        {
+          "id": "live-b101714b7b77adfa6522",
+          "url": "https://reddit.com/r/Construction/comments/1y2y8pn/tips_for_first_time_construction_worker/",
+          "title": "TIPS for first time construction worker?",
+          "platform": "Reddit",
+          "published_at": "2026-11-22T19:53:09+00:00",
+          "content_sha256": "b73307521ca61fbdafb585fb3cd5e3559203580f52ec392cb745642698c15ed5",
+          "lane": "conversations",
+          "verdict": null
+        },
+        {
+          "id": "live-4308bc18d0e1c2d0ba8f",
+          "url": "https://reddit.com/r/Construction/comments/1y2kl9n/moving_from_bid_management_into_preconstruction/",
+          "title": "Moving from Bid Management into Pre-Construction \u2013 is it a smart career move?",
+          "platform": "Reddit",
+          "published_at": "2026-11-22T08:38:57+00:00",
+          "content_sha256": "8be7d2643fac1aa4f72a56a433509e75723f0ac38b18435a2e7e0e4b313a0ed9",
+          "lane": "conversations",
+          "verdict": null
+        },
+        {
+          "id": "live-efbbd99cf1dd301c5cb6",
+          "url": "https://reddit.com/r/Construction/comments/1y2dd4u/jcj_metal_fabrication_and_construction_services/",
+          "title": "JCJ METAL FABRICATION AND CONSTRUCTION SERVICES",
+          "platform": "Reddit",
+          "published_at": "2026-11-22T01:47:18+00:00",
+          "content_sha256": "cc1ae2cba52565267a8914e387b269024cd2f053cb042ac9b37d775156ff8778",
+          "lane": "conversations",
+          "verdict": null
+        },
+        {
+          "id": "live-f194ccfc92fa0055bbca",
+          "url": "https://reddit.com/r/Construction/comments/1y26vdi/concrete_demolition_with_an_ocean_view_carlsbad/",
+          "title": "Concrete demolition with an ocean view \u2014 Carlsbad, California",
+          "platform": "Reddit",
+          "published_at": "2026-11-21T20:36:28+00:00",
+          "content_sha256": "2a924f460535edb519d3a8f9e1d08602df9a5eab26c4c3db4479dde750257e7b",
+          "lane": "conversations",
+          "verdict": null
+        },
+        {
+          "id": "live-2c1a2d98f8e7a82e68e3",
+          "url": "https://reddit.com/r/Construction/comments/1y1xrvq/big_day_today_rebuilding_my_motherinlaws_12x16/",
+          "title": "Big day today. Rebuilding my mother-in-law\u2019s 12x16 deck as a surprise for her 70th birthday\u2014looking for eyes on my plan & stringer landing ideas as I\u2019m still fresh in the trade and",
+          "platform": "Reddit",
+          "published_at": "2026-11-21T14:02:13+00:00",
+          "content_sha256": "fa93fd2a24438b406ba40d39760d7226726a509ac423d7ea80205276939ee5be",
+          "lane": "conversations",
+          "verdict": null
+        },
+        {
+          "id": "live-9a88f4375b7e852e8083",
+          "url": "https://reddit.com/r/Construction/comments/1y00fn3/should_i_report_my_coworker_for_posting_the_site/",
+          "title": "Should I report my coworker for posting the site on her instagram to be a social media influencer?",
+          "platform": "Reddit",
+          "published_at": "2026-11-19T04:30:07+00:00",
+          "content_sha256": "e917c5788105793a8cf8be5d3a0068a6d1a182edaa34ef1977679b555a4d1859",
+          "lane": "conversations",
+          "verdict": null
+        },
+        {
+          "id": "live-19e7581d4343256c84d6",
+          "url": "https://reddit.com/r/Construction/comments/1xzxpga/what_the_fuck_do_i_do_as_a_woman_pm/",
+          "title": "What the fuck do I do as a woman PM",
+          "platform": "Reddit",
+          "published_at": "2026-11-19T02:11:46+00:00",
+          "content_sha256": "194e8bd9b53a2422bd36ff370865d7e4cf5ed98b34b6523b81ecac8570283028",
+          "lane": "conversations",
+          "verdict": null
+        },
+        {
+          "id": "live-2fe9ddfa3c548353b836",
+          "url": "https://reddit.com/r/Construction/comments/1xzr449/looking_to_connect_with_construction_companies/",
+          "title": "Looking to connect with construction companies, owners, investors etc",
+          "platform": "Reddit",
+          "published_at": "2026-11-18T21:16:47+00:00",
+          "content_sha256": "7571e950ad85959b7bb9aa82f16e8863d48556035f375f26ea83dabf1b68a975",
+          "lane": "conversations",
+          "verdict": null
+        },
+        {
+          "id": "live-ab9a65bd0939bdf51242",
+          "url": "https://reddit.com/r/Construction/comments/1xzen2a/turner_construction_level_2_offer/",
+          "title": "Turner Construction Level 2 Offer",
+          "platform": "Reddit",
+          "published_at": "2026-11-18T13:00:34+00:00",
+          "content_sha256": "f27dc4a2ffc5e4e6e3904e177739de69f2dc9bd814a1496a60e35aa958dbf835",
+          "lane": "conversations",
+          "verdict": null
+        },
+        {
+          "id": "live-16da306575121be1e357",
+          "url": "https://reddit.com/r/ConstructionManagers/comments/1xz230k/how_do_you_handle_multiple_project_managers/",
+          "title": "How do you handle multiple project managers giving you last-minute assignments and expecting everything done ASAP and always use emails to trace everything that you say?",
+          "platform": "Reddit",
+          "published_at": "2026-11-18T01:14:31+00:00",
+          "content_sha256": "bd33bb711a20df428224c1d7b000de75fb7b4b3813b499c5ecf0e6eacbe7f660",
+          "lane": "conversations",
+          "verdict": null
+        }
+      ],
+      "review_evidence": [
+        {
+          "id": "live-fc0088245ee5829baf79",
+          "url": "https://reddit.com/r/ConstructionManagers/comments/1yfbovr/uk_project_manager_approached_about_relocating_to/",
+          "title": "UK Project Manager approached about relocating to Edmonton, Canada \u2013 is this a good opportunity?",
+          "platform": "Reddit",
+          "published_at": "2026-12-07T19:09:03+00:00",
+          "content_sha256": "e27bb48cd904495dc13b4cf842dcee0d6cd61305fcce9fe34c7ed64563ec1af5",
+          "lane": "conversations",
+          "verdict": null
+        },
+        {
+          "id": "live-128c4f7a107cc91c6b67",
+          "url": "https://reddit.com/r/ConstructionManagers/comments/1yej1ok/is_this_normal_for_a_site_supermanager_working/",
+          "title": "Is this normal for a site super/manager working for a tier 1 contractor?",
+          "platform": "Reddit",
+          "published_at": "2026-12-06T19:54:34+00:00",
+          "content_sha256": "864ab629971dad821ec8c61fad265c640a1360dbe4d6d602f26893794d7b014a",
+          "lane": "conversations",
+          "verdict": null
+        },
+        {
+          "id": "live-3924b11f8e0dd6d91ed8",
+          "url": "https://reddit.com/r/ConstructionManagers/comments/1yg2l7b/how_do_you_track_subcontractor_insurance/",
+          "title": "How do you track subcontractor insurance certificates and compliance docs, especially when they expire?",
+          "platform": "Reddit",
+          "published_at": "2026-12-08T17:11:45+00:00",
+          "content_sha256": "dcc9e9e54d6cef3bed2577a83e0c565c161594038b3a8c6ff492934908e021f5",
+          "lane": "conversations",
+          "verdict": null
+        },
+        {
+          "id": "live-11c4d06ba329f49a029a",
+          "url": "https://reddit.com/r/ConstructionManagers/comments/1ygle59/primavera_p6/",
+          "title": "Primavera P6",
+          "platform": "Reddit",
+          "published_at": "2026-12-09T08:42:42+00:00",
+          "content_sha256": "b3477b1f13d0dc30e4cb617aac196d5a2b1e9d59fce9379740cee442a408afb7",
+          "lane": "conversations",
+          "verdict": null
+        },
+        {
+          "id": "live-d05ca1fa280d07f6f832",
+          "url": "https://reddit.com/r/ConstructionManagers/comments/1yb3a5i/experienced_project_coordinator_with_no_clear/",
+          "title": "Experienced Project Coordinator with no clear path to PM \u2013 Stay or move to a larger GC?",
+          "platform": "Reddit",
+          "published_at": "2026-12-02T16:34:04+00:00",
+          "content_sha256": "e2bc89984fb01e099b3285d96d6af0fe51a08b5bcaefe819875874f45cc728fb",
+          "lane": "conversations",
+          "verdict": null
+        },
+        {
+          "id": "live-0a3374dcc249f0ed7904",
+          "url": "https://reddit.com/r/ConstructionManagers/comments/1ycn54b/anyone_in_brussels_construction_scene_is_reddit/",
+          "title": "Anyone in Brussels\u2019 construction scene? Is Reddit the new prof.network? \ud83d\ude05",
+          "platform": "Reddit",
+          "published_at": "2026-12-04T12:38:55+00:00",
+          "content_sha256": "4da3178416e23200c5684c3759946d00038a8d8c8da8adf3d4cdead492b64b1e",
+          "lane": "conversations",
+          "verdict": null
+        },
+        {
+          "id": "live-75df335ebabd5d38f798",
+          "url": "https://reddit.com/r/ConstructionManagers/comments/1yepm12/a_rough_guide_for_cadets_in_construction/",
+          "title": "A Rough Guide for Cadets in Construction",
+          "platform": "Reddit",
+          "published_at": "2026-12-07T00:47:22+00:00",
+          "content_sha256": "bcbce1df34ceaa9bc1ebd6f72f92b37c6227fb666626fb2d4f95c26eb0f95222",
+          "lane": "conversations",
+          "verdict": null
+        },
+        {
+          "id": "live-d031233ffa1077572831",
+          "url": "https://reddit.com/r/ConstructionManagers/comments/1yc448s/construction_payroll_to_project_engineer/",
+          "title": "Construction Payroll to Project Engineer?",
+          "platform": "Reddit",
+          "published_at": "2026-12-03T20:11:40+00:00",
+          "content_sha256": "36f298cd31ea44d4ee4a0e2f176d76df4881041c8398a265ed51c7f338947799",
+          "lane": "conversations",
+          "verdict": null
+        },
+        {
+          "id": "live-815d895622f6a22ed7ed",
+          "url": "https://reddit.com/r/ConstructionManagers/comments/1ygoi6s/where_does_your_team_still_rely_on_excel_and/",
+          "title": "Where does your team still rely on Excel and WhatsApp instead of construction management software?",
+          "platform": "Reddit",
+          "published_at": "2026-12-09T12:07:00+00:00",
+          "content_sha256": "2fada502481663ae9f7f833cbe7514d4aad0cb8843c0242f764f65d9e547bec6",
+          "lane": "conversations",
+          "verdict": null
+        },
+        {
+          "id": "live-63adcf2ceac316238ac7",
+          "url": "https://reddit.com/r/ConstructionManagers/comments/1yfjc13/pursuing_cm_career/",
+          "title": "Pursuing CM Career",
+          "platform": "Reddit",
+          "published_at": "2026-12-08T00:31:06+00:00",
+          "content_sha256": "2d4580eb2dea5ea36bdc9385e231753f4e8b45ef9c59428b17e9464416843fee",
+          "lane": "conversations",
+          "verdict": null
+        },
+        {
+          "id": "live-0b15932d408157d41497",
+          "url": "https://reddit.com/r/ConstructionManagers/comments/1yep47s/applying_for_project_engineer_at_messer/",
+          "title": "Applying for Project Engineer at Messer.",
+          "platform": "Reddit",
+          "published_at": "2026-12-07T00:23:25+00:00",
+          "content_sha256": "1b63449398dcb29de03c1c0461cee2f2bad9cdfc4ca0dc2048396e260008f82c",
+          "lane": "conversations",
+          "verdict": null
+        },
+        {
+          "id": "live-8175dee35755b1f4c0d5",
+          "url": "https://reddit.com/r/ConstructionManagers/comments/1yed4sg/mechanical_project_engineer/",
+          "title": "Mechanical Project Engineer",
+          "platform": "Reddit",
+          "published_at": "2026-12-06T15:48:57+00:00",
+          "content_sha256": "ff9f280f568142578f7b413c9d6ae18e819dc40da26bac54213db2b3ee703fd1",
+          "lane": "conversations",
+          "verdict": null
+        },
+        {
+          "id": "live-7c5d837e78cfc934ef75",
+          "url": "https://reddit.com/r/ConstructionManagers/comments/1ydegfy/construction_law_qualification_worth_the/",
+          "title": "Construction Law Qualification worth the investment?",
+          "platform": "Reddit",
+          "published_at": "2026-12-05T10:11:56+00:00",
+          "content_sha256": "d6d77211e369f2527a9e0ab12af01f4dd04a47a2a90861b0ff46468c703a6a42",
+          "lane": "conversations",
+          "verdict": null
+        },
+        {
+          "id": "live-53a145d8771bf3ffa5f4",
+          "url": "https://reddit.com/r/ConstructionManagers/comments/1ybm1og/looking_for_best_practices_on_highvolume_job/",
+          "title": "looking for best practices on high-volume job tracking",
+          "platform": "Reddit",
+          "published_at": "2026-12-03T05:39:40+00:00",
+          "content_sha256": "37c55d46e18cc6a8f4e790b1b630c6dc28c1784474f503e2a4ce6e7866b25666",
+          "lane": "conversations",
+          "verdict": null
+        },
+        {
+          "id": "live-5825f1cee9cce3d64d58",
+          "url": "https://reddit.com/r/ConstructionManagers/comments/1yb9vqw/helping_a_friend_find_a_construction_foreman_lead/",
+          "title": "Helping a friend find a construction foreman / lead position",
+          "platform": "Reddit",
+          "published_at": "2026-12-02T20:35:33+00:00",
+          "content_sha256": "25026e41e4733d29eb02e12ab8f64ec2a56c669e29dea3b948252661db58656a",
+          "lane": "conversations",
+          "verdict": null
+        },
+        {
+          "id": "live-6896396a9c788aa7859e",
+          "url": "https://reddit.com/r/ConstructionManagers/comments/1ybdgk6/starting_my_first_construction_cadetship_what/",
+          "title": "Starting my first construction cadetship \u2013 what should I expect in my first week?",
+          "platform": "Reddit",
+          "published_at": "2026-12-02T22:57:15+00:00",
+          "content_sha256": "3437d7efea1491d9b3280866972c7e1cf92397a218733f4dee310dfe774d84bb",
+          "lane": "conversations",
+          "verdict": null
+        },
+        {
+          "id": "live-35b08d9d6b29baee4daf",
+          "url": "https://reddit.com/r/ConstructionManagers/comments/1yceexk/advice_for_a_young_field_engineer_on_site/",
+          "title": "Advice for a young field engineer on site?",
+          "platform": "Reddit",
+          "published_at": "2026-12-04T03:58:08+00:00",
+          "content_sha256": "47d1df6dce94721730412ac8aa3cf6a3d568d36e3ee693d9ec6dae13906196b1",
+          "lane": "conversations",
+          "verdict": null
+        },
+        {
+          "id": "live-5d98bef24aa07c8c7e0f",
+          "url": "https://reddit.com/r/ConstructionManagers/comments/1ycaw75/20_years_in_construction_military_veteran_no/",
+          "title": "20 Years in Construction, Military Veteran, No College Degree \u2014 What Positions Should I Be Looking For?",
+          "platform": "Reddit",
+          "published_at": "2026-12-04T01:04:25+00:00",
+          "content_sha256": "c23befb77b30df7622ef527ceaf0bd823102b6f852f87c855ab37a68a566d592",
+          "lane": "conversations",
+          "verdict": null
+        },
+        {
+          "id": "live-9419647964b0239f048a",
+          "url": "https://reddit.com/r/ConstructionManagers/comments/1ycq842/title_is_it_reasonable_to_expect_a_raise_or_bonus/",
+          "title": "Title: Is it reasonable to expect a raise or bonus after two years without either, looking for an objective outside perspective?",
+          "platform": "Reddit",
+          "published_at": "2026-12-04T14:58:22+00:00",
+          "content_sha256": "52b118fa046b5c02815e37c4385e46ebb326202c9baf15b25c50f22ccb59f4c0",
+          "lane": "conversations",
+          "verdict": null
+        },
+        {
+          "id": "live-499465492bcfbc7e86b0",
+          "url": "https://reddit.com/r/ConstructionManagers/comments/1ybtmnn/sub_estimator_to_gc_project_engineer/",
+          "title": "Sub Estimator to GC Project Engineer",
+          "platform": "Reddit",
+          "published_at": "2026-12-03T13:06:35+00:00",
+          "content_sha256": "6820c6bd3e37713e476ab434eaf59648a4794b7d59ecf978d5f99c8504923d97",
+          "lane": "conversations",
+          "verdict": null
+        },
+        {
+          "id": "live-28ccf67f3337f7c2ef02",
+          "url": "https://reddit.com/r/Construction/comments/1yeq3p1/a_rough_guide_for_cadets_in_construction/",
+          "title": "A Rough Guide for Cadets in Construction",
+          "platform": "Reddit",
+          "published_at": "2026-12-07T01:11:27+00:00",
+          "content_sha256": "083eb5f1e742962a0dfb61b1b68d1656beea14e8b45c32e299dd829fe1c81b29",
+          "lane": "conversations",
+          "verdict": null
+        },
+        {
+          "id": "live-5a81f8e1bdb3a079d07e",
+          "url": "https://reddit.com/r/Construction/comments/1yby7ib/resume_advice/",
+          "title": "Resume Advice",
+          "platform": "Reddit",
+          "published_at": "2026-12-03T16:22:06+00:00",
+          "content_sha256": "3030b13f24a60d945ec0f64bc4a5a6d9a2a07f9e63870bad133d6461868ab834",
+          "lane": "conversations",
+          "verdict": null
+        },
+        {
+          "id": "live-e4350b01731106b00500",
+          "url": "https://reddit.com/r/Construction/comments/1ybioro/biggest_career_worrymistake/",
+          "title": "Biggest career worry/mistake",
+          "platform": "Reddit",
+          "published_at": "2026-12-03T02:50:57+00:00",
+          "content_sha256": "fd811fcd183709787e7bc0a488b310ed3e561cda991ab111cc12f342aa0fcd35",
+          "lane": "conversations",
+          "verdict": null
+        },
+        {
+          "id": "live-cc3a73d81585e24eacba",
+          "url": "https://reddit.com/r/Construction/comments/1ybdhzl/title_starting_my_first_construction_cadetship/",
+          "title": "Title: Starting my first construction cadetship \u2013 what should I expect in my first week?",
+          "platform": "Reddit",
+          "published_at": "2026-12-02T22:58:52+00:00",
+          "content_sha256": "9b144dfa5ae1f24325134904f802a467f16b64cbf3bcc998e317c7e1c33feebf",
+          "lane": "conversations",
+          "verdict": null
+        },
+        {
+          "id": "live-00e749621cf628f60dcf",
+          "url": "https://reddit.com/r/Construction/comments/1yb7p5m/why_dont_larger_gcs_run_entire_projects_in_house/",
+          "title": "Why don\u2019t larger GCs run entire projects in house?",
+          "platform": "Reddit",
+          "published_at": "2026-12-02T19:13:32+00:00",
+          "content_sha256": "4d2b4b30beb6889b2fe6f2a5dd84b057ee8e1634069691c29e1b8a3b0ba0c280",
+          "lane": "conversations",
+          "verdict": null
+        },
+        {
+          "id": "live-a61f7fe6bc21a8986740",
+          "url": "https://reddit.com/r/Construction/comments/1y9ruqe/large_construction_versus_interiors/",
+          "title": "Large construction versus interiors",
+          "platform": "Reddit",
+          "published_at": "2026-12-01T02:53:39+00:00",
+          "content_sha256": "d9831005a3df206af34d081b51aaa258fe0aa3f769259dd6fe13b7d030b932c9",
+          "lane": "conversations",
+          "verdict": null
+        },
+        {
+          "id": "live-2fcafad44e5fc41da028",
+          "url": "https://reddit.com/r/Construction/comments/1y8rrew/thinking_of_traveling_assistant_superintendent/",
+          "title": "Thinking of traveling (assistant superintendent)",
+          "platform": "Reddit",
+          "published_at": "2026-11-29T22:45:30+00:00",
+          "content_sha256": "55120a28504802662ee6249efa1a880db218371d53465aa2f73df8dd0747b160",
+          "lane": "conversations",
+          "verdict": null
+        },
+        {
+          "id": "live-9eee801f9a3493eece94",
+          "url": "https://reddit.com/r/Construction/comments/1y6m90b/associate_vs_bachelors_in_construction_management/",
+          "title": "Associate vs. bachelor's in construction management \u2013 is the extra 2 years worth it?",
+          "platform": "Reddit",
+          "published_at": "2026-11-27T06:27:24+00:00",
+          "content_sha256": "f9cabf6b31990c4d6361f3ca253ac665aa3e313347d1e5c18eb2c0aa96fcc9f6",
+          "lane": "conversations",
+          "verdict": null
+        },
+        {
+          "id": "live-16ed85a2b087b38574e7",
+          "url": "https://reddit.com/r/Construction/comments/1y6lwta/project_engineer_seeking_help/",
+          "title": "Project engineer seeking help",
+          "platform": "Reddit",
+          "published_at": "2026-11-27T06:08:32+00:00",
+          "content_sha256": "057260f35658d0a950db299dfedc9b9edc3e8d07c3f70b2b428c68b6baa048db",
+          "lane": "conversations",
+          "verdict": null
+        },
+        {
+          "id": "live-3b714eb767513e117941",
+          "url": "https://reddit.com/r/Construction/comments/1y6loc4/safety_is_bullshit/",
+          "title": "Safety is bullshit (?)",
+          "platform": "Reddit",
+          "published_at": "2026-11-27T05:55:08+00:00",
+          "content_sha256": "c0988c3cd8b08ccf17423a5631f07770f74fe35bf4bc7b1d1c99e0ef5f01dd0e",
+          "lane": "conversations",
+          "verdict": null
+        },
+        {
+          "id": "live-eda27427af52c7851e80",
+          "url": "https://reddit.com/r/Construction/comments/1y5n97i/clark_construction_vs_turner_construction/",
+          "title": "Clark Construction vs. Turner Construction",
+          "platform": "Reddit",
+          "published_at": "2026-11-26T00:27:40+00:00",
+          "content_sha256": "4e0854e5d72dd6381d931269ae0f124e062d42bb0b22a1f6d3bea054697b5d90",
+          "lane": "conversations",
+          "verdict": null
+        },
+        {
+          "id": "live-b101714b7b77adfa6522",
+          "url": "https://reddit.com/r/Construction/comments/1y2y8pn/tips_for_first_time_construction_worker/",
+          "title": "TIPS for first time construction worker?",
+          "platform": "Reddit",
+          "published_at": "2026-11-22T19:53:09+00:00",
+          "content_sha256": "b73307521ca61fbdafb585fb3cd5e3559203580f52ec392cb745642698c15ed5",
+          "lane": "conversations",
+          "verdict": null
+        },
+        {
+          "id": "live-4308bc18d0e1c2d0ba8f",
+          "url": "https://reddit.com/r/Construction/comments/1y2kl9n/moving_from_bid_management_into_preconstruction/",
+          "title": "Moving from Bid Management into Pre-Construction \u2013 is it a smart career move?",
+          "platform": "Reddit",
+          "published_at": "2026-11-22T08:38:57+00:00",
+          "content_sha256": "8be7d2643fac1aa4f72a56a433509e75723f0ac38b18435a2e7e0e4b313a0ed9",
+          "lane": "conversations",
+          "verdict": null
+        },
+        {
+          "id": "live-efbbd99cf1dd301c5cb6",
+          "url": "https://reddit.com/r/Construction/comments/1y2dd4u/jcj_metal_fabrication_and_construction_services/",
+          "title": "JCJ METAL FABRICATION AND CONSTRUCTION SERVICES",
+          "platform": "Reddit",
+          "published_at": "2026-11-22T01:47:18+00:00",
+          "content_sha256": "cc1ae2cba52565267a8914e387b269024cd2f053cb042ac9b37d775156ff8778",
+          "lane": "conversations",
+          "verdict": null
+        },
+        {
+          "id": "live-f194ccfc92fa0055bbca",
+          "url": "https://reddit.com/r/Construction/comments/1y26vdi/concrete_demolition_with_an_ocean_view_carlsbad/",
+          "title": "Concrete demolition with an ocean view \u2014 Carlsbad, California",
+          "platform": "Reddit",
+          "published_at": "2026-11-21T20:36:28+00:00",
+          "content_sha256": "2a924f460535edb519d3a8f9e1d08602df9a5eab26c4c3db4479dde750257e7b",
+          "lane": "conversations",
+          "verdict": null
+        },
+        {
+          "id": "live-2c1a2d98f8e7a82e68e3",
+          "url": "https://reddit.com/r/Construction/comments/1y1xrvq/big_day_today_rebuilding_my_motherinlaws_12x16/",
+          "title": "Big day today. Rebuilding my mother-in-law\u2019s 12x16 deck as a surprise for her 70th birthday\u2014looking for eyes on my plan & stringer landing ideas as I\u2019m still fresh in the trade and",
+          "platform": "Reddit",
+          "published_at": "2026-11-21T14:02:13+00:00",
+          "content_sha256": "fa93fd2a24438b406ba40d39760d7226726a509ac423d7ea80205276939ee5be",
+          "lane": "conversations",
+          "verdict": null
+        },
+        {
+          "id": "live-9a88f4375b7e852e8083",
+          "url": "https://reddit.com/r/Construction/comments/1y00fn3/should_i_report_my_coworker_for_posting_the_site/",
+          "title": "Should I report my coworker for posting the site on her instagram to be a social media influencer?",
+          "platform": "Reddit",
+          "published_at": "2026-11-19T04:30:07+00:00",
+          "content_sha256": "e917c5788105793a8cf8be5d3a0068a6d1a182edaa34ef1977679b555a4d1859",
+          "lane": "conversations",
+          "verdict": null
+        },
+        {
+          "id": "live-19e7581d4343256c84d6",
+          "url": "https://reddit.com/r/Construction/comments/1xzxpga/what_the_fuck_do_i_do_as_a_woman_pm/",
+          "title": "What the fuck do I do as a woman PM",
+          "platform": "Reddit",
+          "published_at": "2026-11-19T02:11:46+00:00",
+          "content_sha256": "194e8bd9b53a2422bd36ff370865d7e4cf5ed98b34b6523b81ecac8570283028",
+          "lane": "conversations",
+          "verdict": null
+        },
+        {
+          "id": "live-2fe9ddfa3c548353b836",
+          "url": "https://reddit.com/r/Construction/comments/1xzr449/looking_to_connect_with_construction_companies/",
+          "title": "Looking to connect with construction companies, owners, investors etc",
+          "platform": "Reddit",
+          "published_at": "2026-11-18T21:16:47+00:00",
+          "content_sha256": "7571e950ad85959b7bb9aa82f16e8863d48556035f375f26ea83dabf1b68a975",
+          "lane": "conversations",
+          "verdict": null
+        },
+        {
+          "id": "live-ab9a65bd0939bdf51242",
+          "url": "https://reddit.com/r/Construction/comments/1xzen2a/turner_construction_level_2_offer/",
+          "title": "Turner Construction Level 2 Offer",
+          "platform": "Reddit",
+          "published_at": "2026-11-18T13:00:34+00:00",
+          "content_sha256": "f27dc4a2ffc5e4e6e3904e177739de69f2dc9bd814a1496a60e35aa958dbf835",
+          "lane": "conversations",
+          "verdict": null
+        },
+        {
+          "id": "live-16da306575121be1e357",
+          "url": "https://reddit.com/r/ConstructionManagers/comments/1xz230k/how_do_you_handle_multiple_project_managers/",
+          "title": "How do you handle multiple project managers giving you last-minute assignments and expecting everything done ASAP and always use emails to trace everything that you say?",
+          "platform": "Reddit",
+          "published_at": "2026-11-18T01:14:31+00:00",
+          "content_sha256": "bd33bb711a20df428224c1d7b000de75fb7b4b3813b499c5ecf0e6eacbe7f660",
+          "lane": "conversations",
+          "verdict": null
+        }
+      ],
+      "published": [],
+      "accepted_conversations": {},
+      "samples": {},
+      "elapsed_seconds": 690.68,
+      "first_useful_seconds": null,
+      "earlier_spend": 0
+    },
+    {
+      "name": "Podcast transcript clip finder",
+      "report": {
+        "version": 27,
+        "candidates": 10,
+        "accepted": 0,
+        "rejected": [],
+        "pending": [
+          {
+            "id": "live-e7292adf019cc85d5835",
+            "reason": "Semantic evaluation is pending."
+          },
+          {
+            "id": "live-b22b28bdab9b7b21e5f1",
+            "reason": "Semantic evaluation is pending."
+          },
+          {
+            "id": "live-e061febd443816f591e5",
+            "reason": "Semantic evaluation is pending."
+          },
+          {
+            "id": "live-ad8b43436ababcfbbd22",
+            "reason": "Semantic evaluation is pending."
+          },
+          {
+            "id": "live-2a1c1220ce0704bb0054",
+            "reason": "Semantic evaluation is pending."
+          },
+          {
+            "id": "live-c7f0b53827655005c564",
+            "reason": "Semantic evaluation is pending."
+          },
+          {
+            "id": "live-742c779c9253300e68d4",
+            "reason": "Semantic evaluation is pending."
+          },
+          {
+            "id": "live-5210a4c020b243620665",
+            "reason": "Semantic evaluation is pending."
+          },
+          {
+            "id": "live-5bb15663c973bff042c0",
+            "reason": "Semantic evaluation is pending."
+          },
+          {
+            "id": "live-5747c28c92a5c311e2e6",
+            "reason": "Semantic evaluation is pending."
+          }
+        ],
+        "verified_discovery": 0,
+        "measured_discovery": 0,
+        "launch_ready": false,
+        "blockers": [
+          "No problem-matched social posts with qualifying measured engagement yet.",
+          "Discover: 0 checked results; launch requires 15.",
+          "Competitors: 0 checked results; launch requires 15.",
+          "Conversations: 0 checked results; launch requires 15.",
+          "For You needs checked Instagram and TikTok media previews.",
+          "No current unresolved audience request passed the checks yet.",
+          "Selected results have not all passed semantic evaluation.",
+          "Product query planning: The evaluation service is rate limited. Try again later.",
+          "X unavailable. Conversations acquisition used Reddit only.",
+          "Competitors collection on TikTok did not complete.",
+          "Reddit conversation evaluation could not finish; existing checked results were kept.",
+          "Discover collection on TikTok did not complete.",
+          "Discover collection on Instagram did not complete.",
+          "The evaluation service is rate limited. Try again later."
+        ],
+        "lane_counts": {
+          "discover": 0,
+          "competitors": 0,
+          "conversations": 0
+        },
+        "qualified_counts": {
+          "discover": 0,
+          "competitors": 0,
+          "conversations": 0
+        },
+        "tier_counts": {
+          "discover": {
+            "exact": 0,
+            "adjacent": 0,
+            "category": 0
+          },
+          "competitors": {
+            "exact": 0,
+            "adjacent": 0,
+            "category": 0
+          },
+          "conversations": {
+            "exact": 0,
+            "adjacent": 0,
+            "category": 0
+          }
+        },
+        "release_minimum": {
+          "discover": 15,
+          "competitors": 15,
+          "conversations": 15
+        },
+        "recent_conversation_count": 0,
+        "conversation_platform_counts": {
+          "Reddit": 0,
+          "X": 0
+        },
+        "semantically_evaluated": 0,
+        "retrieval": {
+          "mode": "embeddings",
+          "query_strategy": "audience_topics / competing_products / unmet_needs",
+          "collected_candidates": 10,
+          "eligible_candidates": 10,
+          "shortlisted": 10,
+          "acquisition": "native",
+          "indexed_queries": 0,
+          "source_discovery": {
+            "publishers": {},
+            "products": {},
+            "publisher_sites": [],
+            "subreddits": [
+              "podcasting",
+              "editors",
+              "theallinpodcasts",
+              "podcasts"
+            ],
+            "queries": 3,
+            "executed_queries": [
+              "site:reddit.com/r/ podcast editors A web tool for independent podcast producers that searches existing, timestamped transcripts, marks candidate",
+              "podcast editors A web tool for independent podcast producers that searches existing, timestamped transcripts, marks candidate software official product website",
+              "podcast editors spend too software alternatives features"
+            ],
+            "issues": [],
+            "competitive_evidence": []
+          },
+          "x_canary": {
+            "adapter": "raven",
+            "status": "failed",
+            "reason": "XUpstreamWarning"
+          },
+          "native_collections": [
+            {
+              "platform": "TikTok",
+              "lane": "competitors",
+              "returned": 0,
+              "status": "unavailable",
+              "http_status": null,
+              "error_type": "RuntimeError",
+              "query": "spend too app demo",
+              "phrases": [
+                "spend too app demo"
+              ]
+            },
+            {
+              "platform": "Reddit",
+              "lane": "conversations",
+              "status": "completed",
+              "query": "subreddit:podcasting self:true podcast editors",
+              "strategy": "activity",
+              "returned": 6,
+              "raw": 6,
+              "normalized": 6
+            },
+            {
+              "platform": "Instagram",
+              "lane": "competitors",
+              "status": "completed",
+              "query": "spend too app demo",
+              "phrases": [
+                "spend too app demo"
+              ],
+              "returned": 4,
+              "raw": 4,
+              "normalized": 4
+            },
+            {
+              "platform": "Reddit",
+              "lane": "conversations",
+              "status": "completed",
+              "query": "subreddit:theallinpodcasts self:true long scrubbing",
+              "strategy": "activity",
+              "returned": 0,
+              "raw": 0,
+              "normalized": 0
+            },
+            {
+              "platform": "Reddit",
+              "lane": "conversations",
+              "status": "completed",
+              "query": "subreddit:editors self:true spend too",
+              "strategy": "activity",
+              "returned": 0,
+              "raw": 0,
+              "normalized": 0
+            },
+            {
+              "platform": "Reddit",
+              "lane": "conversations",
+              "query": "community-feed:podcasting",
+              "status": "inaccessible",
+              "strategy": "community_feed",
+              "returned": 0,
+              "raw": null,
+              "normalized": 0
+            },
+            {
+              "platform": "Reddit",
+              "lane": "conversations",
+              "query": "community-feed:editors",
+              "status": "unavailable",
+              "strategy": "community_feed",
+              "returned": 0,
+              "raw": null,
+              "normalized": 0
+            },
+            {
+              "platform": "Reddit",
+              "lane": "conversations",
+              "query": "community-feed:theallinpodcasts",
+              "status": "unavailable",
+              "strategy": "community_feed",
+              "returned": 0,
+              "raw": null,
+              "normalized": 0
+            },
+            {
+              "platform": "Reddit",
+              "lane": "conversations",
+              "phase": "fill",
+              "status": "completed",
+              "strategy": "activity",
+              "query": "subreddit:editors self:true podcast editors",
+              "returned": 3,
+              "raw": 3,
+              "normalized": 3
+            },
+            {
+              "platform": "Reddit",
+              "lane": "conversations",
+              "phase": "fill",
+              "status": "completed",
+              "strategy": "activity",
+              "query": "subreddit:theallinpodcasts self:true spend too",
+              "returned": 0,
+              "raw": 0,
+              "normalized": 0
+            },
+            {
+              "platform": "Reddit",
+              "lane": "conversations",
+              "phase": "fill",
+              "status": "completed",
+              "strategy": "activity",
+              "query": "subreddit:podcasts self:true long scrubbing",
+              "returned": 0,
+              "raw": 0,
+              "normalized": 0
+            },
+            {
+              "platform": "Reddit",
+              "lane": "conversations",
+              "phase": "fill",
+              "status": "completed",
+              "strategy": "activity",
+              "query": "subreddit:editors self:true \"podcast editors\"",
+              "returned": 1,
+              "raw": 1,
+              "normalized": 1
+            },
+            {
+              "platform": "Reddit",
+              "lane": "conversations",
+              "phase": "fill",
+              "status": "completed",
+              "strategy": "activity",
+              "query": "subreddit:theallinpodcasts self:true \"spend too\"",
+              "returned": 0,
+              "raw": 0,
+              "normalized": 0
+            },
+            {
+              "platform": "TikTok",
+              "lane": "discover",
+              "returned": 0,
+              "status": "unavailable",
+              "http_status": null,
+              "error_type": "RuntimeError",
+              "query": "podcast editors tips",
+              "phrases": [
+                "podcast editors tips"
+              ]
+            },
+            {
+              "platform": "Instagram",
+              "lane": "discover",
+              "returned": 0,
+              "status": "unavailable",
+              "http_status": null,
+              "error_type": "MediaPending",
+              "query": "podcast editors tips",
+              "phrases": [
+                "podcast editors tips"
+              ]
+            },
+            {
+              "platform": "Instagram",
+              "lane": "discover",
+              "phase": "topic_fill",
+              "query": "podcast editors",
+              "returned": 19,
+              "raw": 20,
+              "normalized": 19,
+              "status": "completed"
+            },
+            {
+              "platform": "Instagram",
+              "lane": "discover",
+              "phase": "topic_fill",
+              "query": "spend too",
+              "returned": 7,
+              "raw": 8,
+              "normalized": 7,
+              "status": "completed"
+            }
+          ],
+          "conversation_query_yield": [
+            {
+              "query": "subreddit:podcasting self:true podcast editors",
+              "platform": "Reddit",
+              "returned": 6,
+              "unique_originals": 6,
+              "reviewed": 0,
+              "irrelevant": 0,
+              "accepted": 0,
+              "status": "completed"
+            },
+            {
+              "query": "subreddit:theallinpodcasts self:true long scrubbing",
+              "platform": "Reddit",
+              "returned": 0,
+              "unique_originals": 0,
+              "reviewed": 0,
+              "irrelevant": 0,
+              "accepted": 0,
+              "status": "completed"
+            },
+            {
+              "query": "subreddit:editors self:true spend too",
+              "platform": "Reddit",
+              "returned": 0,
+              "unique_originals": 0,
+              "reviewed": 0,
+              "irrelevant": 0,
+              "accepted": 0,
+              "status": "completed"
+            },
+            {
+              "query": "community-feed:podcasting",
+              "platform": "Reddit",
+              "returned": 0,
+              "unique_originals": 0,
+              "reviewed": 0,
+              "irrelevant": 0,
+              "accepted": 0,
+              "status": "inaccessible"
+            },
+            {
+              "query": "community-feed:editors",
+              "platform": "Reddit",
+              "returned": 0,
+              "unique_originals": 0,
+              "reviewed": 0,
+              "irrelevant": 0,
+              "accepted": 0,
+              "status": "unavailable"
+            },
+            {
+              "query": "community-feed:theallinpodcasts",
+              "platform": "Reddit",
+              "returned": 0,
+              "unique_originals": 0,
+              "reviewed": 0,
+              "irrelevant": 0,
+              "accepted": 0,
+              "status": "unavailable"
+            },
+            {
+              "query": "subreddit:editors self:true podcast editors",
+              "platform": "Reddit",
+              "returned": 3,
+              "unique_originals": 3,
+              "reviewed": 0,
+              "irrelevant": 0,
+              "accepted": 0,
+              "status": "completed"
+            },
+            {
+              "query": "subreddit:theallinpodcasts self:true spend too",
+              "platform": "Reddit",
+              "returned": 0,
+              "unique_originals": 0,
+              "reviewed": 0,
+              "irrelevant": 0,
+              "accepted": 0,
+              "status": "completed"
+            },
+            {
+              "query": "subreddit:podcasts self:true long scrubbing",
+              "platform": "Reddit",
+              "returned": 0,
+              "unique_originals": 0,
+              "reviewed": 0,
+              "irrelevant": 0,
+              "accepted": 0,
+              "status": "completed"
+            },
+            {
+              "query": "subreddit:editors self:true \"podcast editors\"",
+              "platform": "Reddit",
+              "returned": 1,
+              "unique_originals": 1,
+              "reviewed": 0,
+              "irrelevant": 0,
+              "accepted": 0,
+              "status": "completed"
+            },
+            {
+              "query": "subreddit:theallinpodcasts self:true \"spend too\"",
+              "platform": "Reddit",
+              "returned": 0,
+              "unique_originals": 0,
+              "reviewed": 0,
+              "irrelevant": 0,
+              "accepted": 0,
+              "status": "completed"
+            }
+          ],
+          "suggested_communities": [],
+          "candidate_communities": [
+            "podcasting",
+            "editors",
+            "theallinpodcasts",
+            "podcasts"
+          ],
+          "searched_communities": [
+            "podcasting",
+            "theallinpodcasts",
+            "editors",
+            "podcasts"
+          ],
+          "corpus": {
+            "previous_snapshot_rows": 0,
+            "corpus_candidates": 0,
+            "reused_checked_results": 0,
+            "retrieved_originals": 39,
+            "editorial_snapshot_rows": 0
+          },
+          "lane_funnel": {
+            "discover": {
+              "raw_rows": 28,
+              "responses_without_raw_count": 0,
+              "normalized_rows": 26,
+              "unique_originals": 26,
+              "shortlisted": 0,
+              "qualified": 0,
+              "published": 0,
+              "rejections": {
+                "semantic": {},
+                "deterministic": {}
+              }
+            },
+            "competitors": {
+              "raw_rows": 4,
+              "responses_without_raw_count": 0,
+              "normalized_rows": 4,
+              "unique_originals": 4,
+              "shortlisted": 4,
+              "qualified": 0,
+              "published": 0,
+              "rejections": {
+                "semantic": {},
+                "deterministic": {}
+              }
+            },
+            "conversations": {
+              "raw_rows": 10,
+              "responses_without_raw_count": 0,
+              "normalized_rows": 10,
+              "unique_originals": 9,
+              "shortlisted": 6,
+              "qualified": 0,
+              "published": 0,
+              "rejections": {
+                "semantic": {},
+                "deterministic": {}
+              }
+            }
+          },
+          "subreddit_yield": [
+            {
+              "community": "podcasting",
+              "status": "inaccessible",
+              "fetched": 0,
+              "accepted": 0
+            },
+            {
+              "community": "editors",
+              "status": "unavailable",
+              "fetched": 0,
+              "accepted": 0
+            },
+            {
+              "community": "theallinpodcasts",
+              "status": "unavailable",
+              "fetched": 0,
+              "accepted": 0
+            }
+          ],
+          "competitor_accounts": {
+            "competitors_given": [],
+            "competitors_discovered": [],
+            "accounts_verified": [],
+            "posts_collected": 0,
+            "posts_accepted": 0,
+            "posts_evaluated": 0
+          },
+          "conversation_source_queries": {
+            "subreddit:podcasting self:true podcast editors": [
+              "live-e7292adf019cc85d5835",
+              "live-b22b28bdab9b7b21e5f1",
+              "live-e061febd443816f591e5",
+              "live-ad8b43436ababcfbbd22",
+              "live-2a1c1220ce0704bb0054",
+              "live-c7f0b53827655005c564"
+            ],
+            "subreddit:editors self:true podcast editors": [
+              "live-67b4230d8f694585d0bd",
+              "live-866acf7231fd320ebcee",
+              "live-052d5d0a4ac9aa70b6d4"
+            ],
+            "subreddit:editors self:true \"podcast editors\"": [
+              "live-67b4230d8f694585d0bd"
+            ]
+          }
+        },
+        "evaluation_failures": [
+          {
+            "type": "GeminiLimited",
+            "status": 429,
+            "message": "The evaluation service is rate limited. Try again later.",
+            "sources": 0,
+            "retry_at": 1796889600.0,
+            "lane": "shared"
+          },
+          {
+            "type": "GeminiLimited",
+            "status": 429,
+            "message": "The evaluation service is rate limited. Try again later.",
+            "sources": 2,
+            "retry_at": 1796889600.0,
+            "lanes": {
+              "conversations": 2
+            }
+          },
+          {
+            "type": "GeminiLimited",
+            "status": 429,
+            "message": "The evaluation service is rate limited. Try again later.",
+            "sources": 4,
+            "retry_at": 1796889600.0,
+            "lanes": {
+              "conversations": 4
+            }
+          },
+          {
+            "type": "GeminiLimited",
+            "status": 429,
+            "message": "The evaluation service is rate limited. Try again later.",
+            "sources": 4,
+            "retry_at": 1796889600.0,
+            "lanes": {
+              "competitors": 4
+            }
+          },
+          {
+            "type": "GeminiLimited",
+            "status": 429,
+            "message": "The evaluation service is rate limited. Try again later.",
+            "sources": 3,
+            "retry_at": 1796889600.0,
+            "lanes": {
+              "conversations": 3
+            }
+          },
+          {
+            "type": "GeminiLimited",
+            "status": 429,
+            "message": "The evaluation service is rate limited. Try again later.",
+            "sources": 4,
+            "retry_at": 1796889600.0,
+            "lanes": {
+              "discover": 4
+            }
+          },
+          {
+            "type": "GeminiLimited",
+            "status": 429,
+            "message": "The evaluation service is rate limited. Try again later.",
+            "sources": 4,
+            "retry_at": 1796889600.0,
+            "lanes": {
+              "discover": 4
+            }
+          },
+          {
+            "type": "GeminiLimited",
+            "status": 429,
+            "message": "The evaluation service is rate limited. Try again later.",
+            "sources": 4,
+            "retry_at": 1796889600.0,
+            "lanes": {
+              "discover": 4
+            }
+          },
+          {
+            "type": "GeminiLimited",
+            "status": 429,
+            "message": "The evaluation service is rate limited. Try again later.",
+            "sources": 4,
+            "retry_at": 1796889600.0,
+            "lanes": {
+              "discover": 4
+            }
+          },
+          {
+            "type": "GeminiLimited",
+            "status": 429,
+            "message": "The evaluation service is rate limited. Try again later.",
+            "sources": 3,
+            "retry_at": 1796889600.0,
+            "lanes": {
+              "discover": 3
+            }
+          },
+          {
+            "type": "GeminiLimited",
+            "status": 429,
+            "message": "The evaluation service is rate limited. Try again later.",
+            "sources": 4,
+            "retry_at": 1796889600.0,
+            "lanes": {
+              "discover": 4
+            }
+          },
+          {
+            "type": "GeminiLimited",
+            "status": 429,
+            "message": "The evaluation service is rate limited. Try again later.",
+            "sources": 3,
+            "retry_at": 1796889600.0,
+            "lanes": {
+              "discover": 3
+            }
+          }
+        ],
+        "research_issues": [
+          "Product query planning: The evaluation service is rate limited. Try again later.",
+          "X unavailable. Conversations acquisition used Reddit only.",
+          "Competitors collection on TikTok did not complete.",
+          "Reddit conversation evaluation could not finish; existing checked results were kept.",
+          "Discover collection on TikTok did not complete.",
+          "Discover collection on Instagram did not complete.",
+          "The evaluation service is rate limited. Try again later."
+        ],
+        "missing_verdicts": {
+          "attempted": 39,
+          "completed": 0,
+          "missing": 39,
+          "pending": 39,
+          "queued": 33,
+          "rate": 1.0,
+          "lanes": {
+            "discover": {
+              "attempted": 26,
+              "completed": 0,
+              "missing": 26,
+              "pending": 26,
+              "queued": 20,
+              "rate": 1.0
+            },
+            "competitors": {
+              "attempted": 4,
+              "completed": 0,
+              "missing": 4,
+              "pending": 4,
+              "queued": 4,
+              "rate": 1.0
+            },
+            "conversations": {
+              "attempted": 9,
+              "completed": 0,
+              "missing": 9,
+              "pending": 9,
+              "queued": 9,
+              "rate": 1.0
+            }
+          }
+        },
+        "product_context": {
+          "customer_problem": "Podcast editors spend too long scrubbing long interviews to find usable clips and exact timestamps.",
+          "problem_source": "explicit",
+          "product_job": "A web tool for independent podcast producers that searches existing, timestamped transcripts, marks candidate excerpts, saves clip notes and exports start and end timestamps for a video editor.",
+          "audience": "",
+          "features": [],
+          "secondary_problems": [],
+          "problem_groups": [],
+          "uncertain": {}
+        },
+        "provider_configuration": {
+          "enabled": true,
+          "media": true,
+          "evaluation": true,
+          "official_x_configured": false,
+          "media_start": true,
+          "conversation_start": true,
+          "global_reddit": false,
+          "cache_only": false
+        },
+        "stopping_condition": "bounded_attempts_finished",
+        "below_minimum": {
+          "discover": 15,
+          "competitors": 15,
+          "conversations": 15
+        }
+      },
+      "error": "The evaluation service is rate limited. Try again later. Your project is saved.",
+      "spend": {
+        "competitors": {
+          "apify_receipt": 0
+        },
+        "conversations": {
+          "apify_receipt": 120000
+        },
+        "discover": {
+          "apify_receipt": 57200
+        },
+        "shared": {
+          "unsettled": 2871
+        }
+      },
+      "budget_denials": {},
+      "gemini": {
+        "gemini-embedding-001": {
+          "requests": 2,
+          "429s": 0,
+          "observed_limits": {},
+          "retry_after_seconds": 0
+        }
+      },
+      "gemini_limits": [
+        12,
+        200000
+      ],
+      "conversation_evidence": [
+        {
+          "id": "live-c7f0b53827655005c564",
+          "url": "https://reddit.com/r/podcasting/comments/1xy9l8g/free_online_podcast_meetup_in_november_with_a/",
+          "title": "Free Online Podcast Meetup in November with a Producer & Editor",
+          "platform": "Reddit",
+          "published_at": "2026-11-17T03:12:45+00:00",
+          "content_sha256": "6d3fe5a083bef6aa5b26210c88ee94c911478260221519c2ae4948ea4d7817ab",
+          "lane": "conversations",
+          "verdict": null
+        },
+        {
+          "id": "live-2a1c1220ce0704bb0054",
+          "url": "https://reddit.com/r/podcasting/comments/1xynraj/speakerlabeled_transcript_of_a_twoperson/",
+          "title": "Speaker-labeled transcript of a two-person interview, done locally in under 4 minutes",
+          "platform": "Reddit",
+          "published_at": "2026-11-17T15:44:44+00:00",
+          "content_sha256": "f348d7cca21a56595dac4133eeac67eee6875fa52ef2be25805c851d31ad8c6a",
+          "lane": "conversations",
+          "verdict": null
+        },
+        {
+          "id": "live-e7292adf019cc85d5835",
+          "url": "https://reddit.com/r/podcasting/comments/1ydfzpd/podcasting_producereditoragency/",
+          "title": "Podcasting Producer/Editor/Agency",
+          "platform": "Reddit",
+          "published_at": "2026-12-05T11:49:24+00:00",
+          "content_sha256": "82b9cc41c499009b21f7254a41b8661f04da036dcab8f662da5f9ce77fa7637b",
+          "lane": "conversations",
+          "verdict": null
+        },
+        {
+          "id": "live-b22b28bdab9b7b21e5f1",
+          "url": "https://reddit.com/r/podcasting/comments/1y30uhk/burned_out_after_5_years_selfemployed_in_podcast/",
+          "title": "Burned out after 5 years self-employed in podcast production. Where does someone like me fit in the corporate world?",
+          "platform": "Reddit",
+          "published_at": "2026-11-22T21:45:39+00:00",
+          "content_sha256": "422d98dcb61ab1900b91a21f946281a903a5a2682a5bf4f3b096d4679c54523e",
+          "lane": "conversations",
+          "verdict": null
+        },
+        {
+          "id": "live-e061febd443816f591e5",
+          "url": "https://reddit.com/r/podcasting/comments/1xz4nm1/need_some_help_setting_up_podcast_for_church/",
+          "title": "Need some help setting up podcast for church staff. I'm a volunteer.",
+          "platform": "Reddit",
+          "published_at": "2026-11-18T03:17:55+00:00",
+          "content_sha256": "3b7ee4abbac6a75c6cd0845201ddf42698ed21159b6e1f86bdb1f76761e2e47c",
+          "lane": "conversations",
+          "verdict": null
+        },
+        {
+          "id": "live-ad8b43436ababcfbbd22",
+          "url": "https://reddit.com/r/podcasting/comments/1xz23ih/dumped_by_descript_after_two_years/",
+          "title": "Dumped by Descript after two years",
+          "platform": "Reddit",
+          "published_at": "2026-11-18T01:15:11+00:00",
+          "content_sha256": "34a5798f4fe21194f0a048f6536abbff2d64d65b605fbfb0b11130850a83fb70",
+          "lane": "conversations",
+          "verdict": null
+        },
+        {
+          "id": "live-67b4230d8f694585d0bd",
+          "url": "https://reddit.com/r/editors/comments/1y305a7/5_years_as_a_solo_remote_podcast_editorproducer/",
+          "title": "5 years as a solo remote podcast editor/producer: what jobs can I realistically move into?",
+          "platform": "Reddit",
+          "published_at": "2026-11-22T21:14:49+00:00",
+          "content_sha256": "d14c4058fd556f2543804bbf84835def4d507a1fa0588adf1b82442635797b42",
+          "lane": "conversations",
+          "verdict": null
+        },
+        {
+          "id": "live-866acf7231fd320ebcee",
+          "url": "https://reddit.com/r/editors/comments/1xujgys/wireless_anc_headphones/",
+          "title": "Wireless ANC headphones\u2026?",
+          "platform": "Reddit",
+          "published_at": "2026-11-12T17:49:02+00:00",
+          "content_sha256": "dd6c115410a8ead84a61f15ac20b07e88a15e23376b294f0d3b93c7f0e0c9a09",
+          "lane": "conversations",
+          "verdict": null
+        },
+        {
+          "id": "live-052d5d0a4ac9aa70b6d4",
+          "url": "https://reddit.com/r/editors/comments/1xtr816/do_somebody_know_if_is_it_possible_to_save_audio/",
+          "title": "do somebody know if is it possible to save audio damaged by a phone's noise reduction?",
+          "platform": "Reddit",
+          "published_at": "2026-11-11T19:31:31+00:00",
+          "content_sha256": "f9b5cf81ed7fcad5a315d879b5012d46ca9d56e9cb8b85f85e4579811304750e",
+          "lane": "conversations",
+          "verdict": null
+        }
+      ],
+      "review_evidence": [
+        {
+          "id": "live-c7f0b53827655005c564",
+          "url": "https://reddit.com/r/podcasting/comments/1xy9l8g/free_online_podcast_meetup_in_november_with_a/",
+          "title": "Free Online Podcast Meetup in November with a Producer & Editor",
+          "platform": "Reddit",
+          "published_at": "2026-11-17T03:12:45+00:00",
+          "content_sha256": "6d3fe5a083bef6aa5b26210c88ee94c911478260221519c2ae4948ea4d7817ab",
+          "lane": "conversations",
+          "verdict": null
+        },
+        {
+          "id": "live-2a1c1220ce0704bb0054",
+          "url": "https://reddit.com/r/podcasting/comments/1xynraj/speakerlabeled_transcript_of_a_twoperson/",
+          "title": "Speaker-labeled transcript of a two-person interview, done locally in under 4 minutes",
+          "platform": "Reddit",
+          "published_at": "2026-11-17T15:44:44+00:00",
+          "content_sha256": "f348d7cca21a56595dac4133eeac67eee6875fa52ef2be25805c851d31ad8c6a",
+          "lane": "conversations",
+          "verdict": null
+        },
+        {
+          "id": "live-e7292adf019cc85d5835",
+          "url": "https://reddit.com/r/podcasting/comments/1ydfzpd/podcasting_producereditoragency/",
+          "title": "Podcasting Producer/Editor/Agency",
+          "platform": "Reddit",
+          "published_at": "2026-12-05T11:49:24+00:00",
+          "content_sha256": "82b9cc41c499009b21f7254a41b8661f04da036dcab8f662da5f9ce77fa7637b",
+          "lane": "conversations",
+          "verdict": null
+        },
+        {
+          "id": "live-b22b28bdab9b7b21e5f1",
+          "url": "https://reddit.com/r/podcasting/comments/1y30uhk/burned_out_after_5_years_selfemployed_in_podcast/",
+          "title": "Burned out after 5 years self-employed in podcast production. Where does someone like me fit in the corporate world?",
+          "platform": "Reddit",
+          "published_at": "2026-11-22T21:45:39+00:00",
+          "content_sha256": "422d98dcb61ab1900b91a21f946281a903a5a2682a5bf4f3b096d4679c54523e",
+          "lane": "conversations",
+          "verdict": null
+        },
+        {
+          "id": "live-e061febd443816f591e5",
+          "url": "https://reddit.com/r/podcasting/comments/1xz4nm1/need_some_help_setting_up_podcast_for_church/",
+          "title": "Need some help setting up podcast for church staff. I'm a volunteer.",
+          "platform": "Reddit",
+          "published_at": "2026-11-18T03:17:55+00:00",
+          "content_sha256": "3b7ee4abbac6a75c6cd0845201ddf42698ed21159b6e1f86bdb1f76761e2e47c",
+          "lane": "conversations",
+          "verdict": null
+        },
+        {
+          "id": "live-ad8b43436ababcfbbd22",
+          "url": "https://reddit.com/r/podcasting/comments/1xz23ih/dumped_by_descript_after_two_years/",
+          "title": "Dumped by Descript after two years",
+          "platform": "Reddit",
+          "published_at": "2026-11-18T01:15:11+00:00",
+          "content_sha256": "34a5798f4fe21194f0a048f6536abbff2d64d65b605fbfb0b11130850a83fb70",
+          "lane": "conversations",
+          "verdict": null
+        },
+        {
+          "id": "live-5bb15663c973bff042c0",
+          "url": "https://instagram.com/p/DgkSzmwsvmG/",
+          "title": "Want it? Ask first. \ud83d\udc5f New in Spend AI: snap or pick a photo of anything you\u2019re about to buy and ask \u201cCan I afford this?\u201d. Ask Spend AI looks at your balance, this month\u2019s spending ",
+          "platform": "Instagram",
+          "published_at": "2026-12-05T12:37:15.000Z",
+          "content_sha256": "e56d3db9253d088fbc7832888e7095e9d79c296f600bfef5ddb45faacc2929d1",
+          "lane": "competitors",
+          "verdict": null
+        },
+        {
+          "id": "live-742c779c9253300e68d4",
+          "url": "https://instagram.com/p/DgLVYqtgNns/",
+          "title": "Managing your money shouldn't feel like a chore \ud83d\udcb8 With SpendOS, tracking your expenses is easier than ever. Scan receipts, log spending, and gain insights into your finances \u2014 with",
+          "platform": "Instagram",
+          "published_at": "2026-11-25T19:58:45.000Z",
+          "content_sha256": "3c9893918d9a014fb5ba3e45e40d612c97e12110a37027df7539318bf6385494",
+          "lane": "competitors",
+          "verdict": null
+        },
+        {
+          "id": "live-5747c28c92a5c311e2e6",
+          "url": "https://instagram.com/p/DcSpttQBobi/",
+          "title": "Dime is a completely free, simple, and clean-looking spend tracking app.",
+          "platform": "Instagram",
+          "published_at": "2026-08-21T06:07:31.000Z",
+          "content_sha256": "ea3213dd20c5b6bf02ffa0e3b29cb4a8a57d0dc75682f9344b998dff6baa4d38",
+          "lane": "competitors",
+          "verdict": null
+        },
+        {
+          "id": "live-5210a4c020b243620665",
+          "url": "https://instagram.com/p/DgHxK3Pvy6e/",
+          "title": "No-spend challenge tracker app \ud83d\udcb0 #webapp #personalfinance #javascript #frontend #webdesign",
+          "platform": "Instagram",
+          "published_at": "2026-11-24T10:44:08.000Z",
+          "content_sha256": "d0a5d48086ac18bb9ebbd4e225cc4d4b6c2e980284a00a0f8e59853119aa6e27",
+          "lane": "competitors",
+          "verdict": null
+        },
+        {
+          "id": "live-67b4230d8f694585d0bd",
+          "url": "https://reddit.com/r/editors/comments/1y305a7/5_years_as_a_solo_remote_podcast_editorproducer/",
+          "title": "5 years as a solo remote podcast editor/producer: what jobs can I realistically move into?",
+          "platform": "Reddit",
+          "published_at": "2026-11-22T21:14:49+00:00",
+          "content_sha256": "d14c4058fd556f2543804bbf84835def4d507a1fa0588adf1b82442635797b42",
+          "lane": "conversations",
+          "verdict": null
+        },
+        {
+          "id": "live-866acf7231fd320ebcee",
+          "url": "https://reddit.com/r/editors/comments/1xujgys/wireless_anc_headphones/",
+          "title": "Wireless ANC headphones\u2026?",
+          "platform": "Reddit",
+          "published_at": "2026-11-12T17:49:02+00:00",
+          "content_sha256": "dd6c115410a8ead84a61f15ac20b07e88a15e23376b294f0d3b93c7f0e0c9a09",
+          "lane": "conversations",
+          "verdict": null
+        },
+        {
+          "id": "live-052d5d0a4ac9aa70b6d4",
+          "url": "https://reddit.com/r/editors/comments/1xtr816/do_somebody_know_if_is_it_possible_to_save_audio/",
+          "title": "do somebody know if is it possible to save audio damaged by a phone's noise reduction?",
+          "platform": "Reddit",
+          "published_at": "2026-11-11T19:31:31+00:00",
+          "content_sha256": "f9b5cf81ed7fcad5a315d879b5012d46ca9d56e9cb8b85f85e4579811304750e",
+          "lane": "conversations",
+          "verdict": null
+        },
+        {
+          "id": "live-16d0e151b5dbdb5551b6",
+          "url": "https://instagram.com/p/DJrjetsKPHW/",
+          "title": "\ud83c\udfaf If you\u2019re a content creator who wants\ud83d\udc47 cleaner edits unique style videos proffessional comunication you\u2019re in the right place! DM me if you need content editing #viral #trendingn",
+          "platform": "Instagram",
+          "published_at": "2025-05-15T16:18:09.000Z",
+          "content_sha256": "d1b758a2f36f09bd5ced69944f6f999549d0e65e498687ec69816cd4417c5eca",
+          "lane": "discover",
+          "verdict": null
+        },
+        {
+          "id": "live-d10c6655a334caec3817",
+          "url": "https://instagram.com/p/DdM89KRMPBJ/",
+          "title": "Editing is not just cutting clips it\u2019s bringing ideas to life \ud83e\udde0\u2728 Want me to edit your videos like this? I help creators turn talking-head footage into ready-to-post Reels with clea",
+          "platform": "Instagram",
+          "published_at": "2026-09-12T21:32:06.000Z",
+          "content_sha256": "b4c33e3083e1db801a6dc5ec871292a5908dda2dfd564afe3b42015d34b2a89d",
+          "lane": "discover",
+          "verdict": null
+        },
+        {
+          "id": "live-5c6bcdd7330911f745cf",
+          "url": "https://instagram.com/p/Dbe0yFqoWPn/",
+          "title": "Dm to get your edits like this . . . . #aftereffects #videoeditor #premierepro #motiongraphics #talkingheads",
+          "platform": "Instagram",
+          "published_at": "2026-08-01T03:00:11.000Z",
+          "content_sha256": "fadbc17e6d26bfb82cdc0488974ececa7d10bb357a9e0f7bf857e849d6dc29ba",
+          "lane": "discover",
+          "verdict": null
+        },
+        {
+          "id": "live-08f943ba8d0e95cdb842",
+          "url": "https://instagram.com/p/DTK_xqoD4Q7/",
+          "title": "\u274c Before \u2192 \u2705 After Same clip. Different editing. Zoom in & zoom out. Clean cuts. Smooth motion. Sound design that feels right \ud83c\udfa7 This is how professional short-form video editing ch",
+          "platform": "Instagram",
+          "published_at": "2026-01-06T14:01:14.000Z",
+          "content_sha256": "510bac9b43a5f88b93fba08dd7e2b3284a303abe237bdb6ef4bf7b868b68fe42",
+          "lane": "discover",
+          "verdict": null
+        },
+        {
+          "id": "live-864be0b0b6dcb725d7b1",
+          "url": "https://instagram.com/p/Dd_itkqDbrC/",
+          "title": "How to start a podcast \ud83c\udf99\ufe0f Follow if you want to grow your podcast without burning out. #contentcreator #podcasttips #howtostartapodcast #podcastingforbeginners #audiocontent",
+          "platform": "Instagram",
+          "published_at": "2026-10-02T13:01:10.000Z",
+          "content_sha256": "30ef1e0f58334b68a87c66e01e8eea3ab88e7ef8513054f87240d83b7f611529",
+          "lane": "discover",
+          "verdict": null
+        },
+        {
+          "id": "live-ebb7e0d2a38188b802e9",
+          "url": "https://instagram.com/p/DcBbw3oM-bX/",
+          "title": "Most editors ruin podcasts by adding way too much sauce.... This was actually one of my very first podcast projects!\ud83d\udc40 My client wanted me to just let the speaker cook. He told me t",
+          "platform": "Instagram",
+          "published_at": "2026-08-14T13:36:55.000Z",
+          "content_sha256": "e835cbf01a9ef4268de8dd446ee3e939d5770bb1e5c9b65874df6e6d153bc8ae",
+          "lane": "discover",
+          "verdict": null
+        },
+        {
+          "id": "live-f3f22d4c3827ca86bdbe",
+          "url": "https://instagram.com/p/DUvsxZnEZLO/",
+          "title": "Do what you love and the rest will come. @taylor_hill @jayshetty Follow @betterwithmeco #motivation #mindset #taylorhill #jayshetty #podcast",
+          "platform": "Instagram",
+          "published_at": "2026-02-14T16:39:36.000Z",
+          "content_sha256": "3ab88ba6906697efef3cf33aa2d420830ff2708831c088588834eb46ab5d5c99",
+          "lane": "discover",
+          "verdict": null
+        },
+        {
+          "id": "live-4737aa684f7c0f0a27ab",
+          "url": "https://instagram.com/p/DgkNfGqRSjK/",
+          "title": "Before \u2192 After of a podcast trailer edit. Spec edit for The Living Room Podcast @the.living.room.pod @chriswharton1 DM to connect. @_ishant.creates #podcastproduction #podcastedito",
+          "platform": "Instagram",
+          "published_at": "2026-12-05T11:50:36.000Z",
+          "content_sha256": "70323328f3d2f7f7ad077d32d085b9ec3e7a389022734e9c4d93e29849aea32c",
+          "lane": "discover",
+          "verdict": null
+        },
+        {
+          "id": "live-021ca89ca386a6ddfbd9",
+          "url": "https://instagram.com/p/Db0--ZNI7ug/",
+          "title": "Good content gets seen Great editing gets remembered Every cut, transition, sound effect, and animation is designed to keep viewers engaged Here's a look at the transformation from",
+          "platform": "Instagram",
+          "published_at": "2026-08-09T17:37:19.000Z",
+          "content_sha256": "03f3e63c0f1e9f8e5c5230950317e321286bd6cfd0a8d5ef93d069d872433b47",
+          "lane": "discover",
+          "verdict": null
+        },
+        {
+          "id": "live-d25ba026553e77cab21a",
+          "url": "https://instagram.com/p/DORFLU5DFdq/",
+          "title": "Tips for editing a podcast If you are looking for a tool that can help you make cuts for your podcasts then here is your answer [podcast, editing, editing tool, editor, editing ree",
+          "platform": "Instagram",
+          "published_at": "2025-09-06T16:08:44.000Z",
+          "content_sha256": "64184407c65399175c22edbc9b5aceb70e094d7f72553a515d5e2f3e277680be",
+          "lane": "discover",
+          "verdict": null
+        },
+        {
+          "id": "live-6a0e6517c509c76b24b4",
+          "url": "https://instagram.com/p/DfMyD9BtYvd/",
+          "title": "Your podcast clips could look like this. \ud83d\udc40\u2728 Raw footage \u2192 a polished reel with motion graphics, clean typography, B-roll, and sound design. Which detail caught your eye first? \ud83d\udc47 Wa",
+          "platform": "Instagram",
+          "published_at": "2026-11-01T13:03:07.000Z",
+          "content_sha256": "a8d4b097b550cb773d2df302e91ae55747d7057dad37511067f53fc58716ed91",
+          "lane": "discover",
+          "verdict": null
+        },
+        {
+          "id": "live-802cc2e2990e364c54c1",
+          "url": "https://instagram.com/p/DV5g5_3DA5E/",
+          "title": "Are You A Podcast Editor? \ud83c\udfac #editor #richythrower #vlog #podcastediting #motionfocusmedia",
+          "platform": "Instagram",
+          "published_at": "2026-03-15T08:38:57.000Z",
+          "content_sha256": "d3f4352b46b4234db539d059376256d7c92deed2d9429adcda595a9313244d0a",
+          "lane": "discover",
+          "verdict": null
+        },
+        {
+          "id": "live-850113b347228bedbf7d",
+          "url": "https://instagram.com/p/DGVHRVmTRW1/",
+          "title": "YouTube over the past eight months has become a huge part of my overall content and business strategy. Here\u2019s how I\u2019m keeping it sustainable.",
+          "platform": "Instagram",
+          "published_at": "2025-02-21T09:32:49.000Z",
+          "content_sha256": "355edbb3166cdacb5cf258a2a94c7269a5799a7847927f2ab62873d2fe201b48",
+          "lane": "discover",
+          "verdict": null
+        },
+        {
+          "id": "live-7ef85f1592864f85c02a",
+          "url": "https://instagram.com/p/CyDG6mYMWyc/",
+          "title": "Best resources for video editors \u2728\ud83d\udc47\ud83c\udffe 1\ufe0f\u20e3 Dehancer Pro for film-like simulations and color grading 2\ufe0f\u20e3 Cinepacks.store for high quality visual effects 3\ufe0f\u20e3 Ocularsounds.com for high ",
+          "platform": "Instagram",
+          "published_at": "2023-10-06T07:22:34.000Z",
+          "content_sha256": "c0e93da07f0aa1cf1300155d5d00c05b7d683425ff103deb1e973e4ccbb84d6f",
+          "lane": "discover",
+          "verdict": null
+        },
+        {
+          "id": "live-5d2b0d64a64824a7bf5f",
+          "url": "https://instagram.com/p/DgVEbaAhw6V/",
+          "title": "Raw footage vs. retention-focused edit. Same clip, same message. \ud83d\udc47 Most founders, coaches and traders have strong insights. Raw talking-head clips just aren't packaged to hold atte",
+          "platform": "Instagram",
+          "published_at": "2026-11-29T14:43:54.000Z",
+          "content_sha256": "3bc0880b92363a02e7a4533e82c133cb4994366f3a905d597dcf6e335d9da12d",
+          "lane": "discover",
+          "verdict": null
+        },
+        {
+          "id": "live-a85443ac2e120104b78f",
+          "url": "https://instagram.com/p/C032y6nPvMr/",
+          "title": "Podcast edit #2 . . #shortedit #capcuttutorial #capcutedits #shortvideo #capcuttemplate #shortformcontent",
+          "platform": "Instagram",
+          "published_at": "2023-12-15T11:56:13.000Z",
+          "content_sha256": "61a581f94ea3222649069912028d1fe2b6f1bcbcb509f349a791c45975b623ed",
+          "lane": "discover",
+          "verdict": null
+        },
+        {
+          "id": "live-5ed1e4f618253724c1e4",
+          "url": "https://instagram.com/p/DaVigyjMgfd/",
+          "title": "Same 20 seconds of a podcast. One version scrolls past, one holds you to the end. The difference is in the details you don\u2019t consciously see: text timed to the words, subtle motion",
+          "platform": "Instagram",
+          "published_at": "2026-07-03T15:57:14.000Z",
+          "content_sha256": "5958a13a2ec55144c819b55b9f3aa7426f3f01cfdcc09ec8fc1264b5f1c050be",
+          "lane": "discover",
+          "verdict": null
+        },
+        {
+          "id": "live-23032aee286769cb789b",
+          "url": "https://instagram.com/p/De3gnALJI2a/",
+          "title": "Looking to hire a video editor? Give me 55 seconds. Most brands hire a creative editor for the look and a content strategist for the results. I do both. Short-form to Long-Form vid",
+          "platform": "Instagram",
+          "published_at": "2026-10-24T06:40:27.000Z",
+          "content_sha256": "5026c5330dabc11181f38016fe6a3c0e9869b02319d82acf295dd5d32adfc40a",
+          "lane": "discover",
+          "verdict": null
+        },
+        {
+          "id": "live-a840fa607112714944af",
+          "url": "https://instagram.com/p/DfhoSoBMate/",
+          "title": "Storyboard on top. Final edit below. Timeline at the bottom. Dm to Collaboration \u2728 \ud83d\udcaf This is how I broke down a long-form podcast edit, shot by shot: kinetic type, pixel transition",
+          "platform": "Instagram",
+          "published_at": "2026-11-09T15:36:43.000Z",
+          "content_sha256": "a0102070788ea75cfbee239cf395e403e9887116634de17fb7b702500570e8e4",
+          "lane": "discover",
+          "verdict": null
+        },
+        {
+          "id": "live-ae5966387dd423a60ac6",
+          "url": "https://instagram.com/p/DcBfMIGzT4c/",
+          "title": "Badalne wali hai reality shows ki reality. The 50 has got everyone wondering! Starts 1st feb, on #JioHotstar and #Colors TV",
+          "platform": "Instagram",
+          "published_at": "2026-08-14T14:05:57.000Z",
+          "content_sha256": "51b6635188557ab2a3003671996c4dcc16e07571eae5108a986f055c068428c8",
+          "lane": "discover",
+          "verdict": null
+        },
+        {
+          "id": "live-11477f712123cf03b47d",
+          "url": "https://instagram.com/p/C-WLePLyOks/",
+          "title": "I BE SPENDING LIKE THERES NO TOMORROW. #explore #explorepage #relatable #food #money #spend #save #broke",
+          "platform": "Instagram",
+          "published_at": "2024-08-06T23:15:53.000Z",
+          "content_sha256": "6c18233d8234184b912adfd05b7372c697fa038662f35fb8a42a15c1e6e75143",
+          "lane": "discover",
+          "verdict": null
+        },
+        {
+          "id": "live-8f63dab014cd1e013b41",
+          "url": "https://instagram.com/p/DfzXuQfSGBZ/",
+          "title": "This study finds the happiest people spend their money on these three things #fyp #fintok",
+          "platform": "Instagram",
+          "published_at": "2026-11-16T12:38:33.000Z",
+          "content_sha256": "f69f768314b96ddfb90f4489a6eb22843a815e59c0d37418f338fe50f06fb174",
+          "lane": "discover",
+          "verdict": null
+        },
+        {
+          "id": "live-afac50dd387535963241",
+          "url": "https://instagram.com/p/DXKHqOajccN/",
+          "title": "saving $$ in this economy is not for the faint of heart lol but these tips help me to stay on track!! love u girlies on a budget \ud83c\udf1f\ud83d\udcb8",
+          "platform": "Instagram",
+          "published_at": "2026-04-15T15:57:30.000Z",
+          "content_sha256": "910e27fccf6979b71448c318fe1e70893c5c4847a9c7bdd92d0ba871bc01064a",
+          "lane": "discover",
+          "verdict": null
+        },
+        {
+          "id": "live-d7c58335dbefb1ac0738",
+          "url": "https://instagram.com/p/DfCSpb3yeBC/",
+          "title": "Spend ya energy well",
+          "platform": "Instagram",
+          "published_at": "2026-10-28T11:10:48.000Z",
+          "content_sha256": "e2028775352dc450091a92f3c099f40624f3823c6f0323b73226daec30b01bc8",
+          "lane": "discover",
+          "verdict": null
+        },
+        {
+          "id": "live-54147f78b4e8ce1dc4ce",
+          "url": "https://instagram.com/p/DfuiRPDxd5H/",
+          "title": "Same salary. Who hits $100K first? \ud83d\udcb0 Wait for what she does at $0 \ud83d\udc40 Spender parties and buys everything \ud83d\udecd\ufe0f Hustler burns out, then comes back on fire \ud83d\udd25 Saver goes slow and steady I",
+          "platform": "Instagram",
+          "published_at": "2026-11-14T17:00:49.000Z",
+          "content_sha256": "5d7bda1a101c65ee0cd4191234030c43971714885335c1305ecef17fb624aa06",
+          "lane": "discover",
+          "verdict": null
+        },
+        {
+          "id": "live-ff0af38a02b481fbba8e",
+          "url": "https://instagram.com/p/DWnGtWsjCGp/",
+          "title": "I used to think I was \u201cdoing too much\u201d... nah, l was just giving real love to people who only knew how to take. I showed up, I poured, l played my part like it mattered meanwhile t",
+          "platform": "Instagram",
+          "published_at": "2026-04-02T01:38:27.000Z",
+          "content_sha256": "c64c25aeb7c913f94e4b6a5f2c63e0f4c47a1fcbdefab34b78ed76bbf21d5180",
+          "lane": "discover",
+          "verdict": null
+        }
+      ],
+      "published": [],
+      "accepted_conversations": {},
+      "samples": {},
+      "elapsed_seconds": 389.01,
+      "first_useful_seconds": null,
+      "earlier_spend": 0
+    },
+    {
+      "name": "Food pantry stock rotation",
+      "report": {
+        "version": 27,
+        "candidates": 40,
+        "accepted": 0,
+        "rejected": [],
+        "pending": [
+          {
+            "id": "live-2c1f1cc6fc4ff0c72c38",
+            "reason": "Semantic evaluation is pending."
+          },
+          {
+            "id": "live-63efbbe8a5db4ef85c79",
+            "reason": "Semantic evaluation is pending."
+          },
+          {
+            "id": "live-098ea3e1a2e7ccaae5e8",
+            "reason": "Semantic evaluation is pending."
+          },
+          {
+            "id": "live-07b6f77d1d86e12e4395",
+            "reason": "Semantic evaluation is pending."
+          },
+          {
+            "id": "live-f68c260a3f3bcdc61083",
+            "reason": "Semantic evaluation is pending."
+          },
+          {
+            "id": "live-a1eccff47677e5a21a64",
+            "reason": "Semantic evaluation is pending."
+          },
+          {
+            "id": "live-27ad22e1ad65e142c9a1",
+            "reason": "Semantic evaluation is pending."
+          },
+          {
+            "id": "live-f6b84a571f642aec1c2f",
+            "reason": "Semantic evaluation is pending."
+          },
+          {
+            "id": "live-61976136abefc902bb03",
+            "reason": "Semantic evaluation is pending."
+          },
+          {
+            "id": "live-7c22e29f59f91796414d",
+            "reason": "Semantic evaluation is pending."
+          },
+          {
+            "id": "live-98cb332d188eeecfb654",
+            "reason": "Semantic evaluation is pending."
+          },
+          {
+            "id": "live-32b6274c7e2c1c511a79",
+            "reason": "Semantic evaluation is pending."
+          },
+          {
+            "id": "live-e7698db10fc3eeb9fd35",
+            "reason": "Semantic evaluation is pending."
+          },
+          {
+            "id": "live-d5caca9dc6b674138903",
+            "reason": "Semantic evaluation is pending."
+          },
+          {
+            "id": "live-7a882145326f1b8991cf",
+            "reason": "Semantic evaluation is pending."
+          },
+          {
+            "id": "live-95fac904a38caaa7ed2d",
+            "reason": "Semantic evaluation is pending."
+          },
+          {
+            "id": "live-878c57865513ad7e8435",
+            "reason": "Semantic evaluation is pending."
+          },
+          {
+            "id": "live-47a26564855bcca2d0ff",
+            "reason": "Semantic evaluation is pending."
+          },
+          {
+            "id": "live-99f22a2afa371904cb84",
+            "reason": "Semantic evaluation is pending."
+          },
+          {
+            "id": "live-d6cdd1f7c1e19fbb6dec",
+            "reason": "Semantic evaluation is pending."
+          },
+          {
+            "id": "live-4462052bf25b216a9637",
+            "reason": "Semantic evaluation is pending."
+          },
+          {
+            "id": "live-f75287b6fa5f5e8f077d",
+            "reason": "Semantic evaluation is pending."
+          },
+          {
+            "id": "live-9d5b94f42678879d0226",
+            "reason": "Semantic evaluation is pending."
+          },
+          {
+            "id": "live-77b19eeea22fde2f874b",
+            "reason": "Semantic evaluation is pending."
+          },
+          {
+            "id": "live-60f50137c1d3687642b0",
+            "reason": "Semantic evaluation is pending."
+          },
+          {
+            "id": "live-0a999d5ff8503c113df3",
+            "reason": "Semantic evaluation is pending."
+          },
+          {
+            "id": "live-8a0018f5aa380b2e6319",
+            "reason": "Semantic evaluation is pending."
+          },
+          {
+            "id": "live-fabd29aaabe8c2f77f67",
+            "reason": "Semantic evaluation is pending."
+          },
+          {
+            "id": "live-5ad92c8047b8f4093e99",
+            "reason": "Semantic evaluation is pending."
+          },
+          {
+            "id": "live-7484a5044dee9555c56b",
+            "reason": "Semantic evaluation is pending."
+          },
+          {
+            "id": "live-06d65c3c3b8f2d6280f7",
+            "reason": "Semantic evaluation is pending."
+          },
+          {
+            "id": "live-68b6a27ffa00287b6f9b",
+            "reason": "Semantic evaluation is pending."
+          },
+          {
+            "id": "live-fee18875c0202ee1d230",
+            "reason": "Semantic evaluation is pending."
+          },
+          {
+            "id": "live-560c8e31ed28636573c0",
+            "reason": "Semantic evaluation is pending."
+          },
+          {
+            "id": "live-5298d085981ad758a4d8",
+            "reason": "Semantic evaluation is pending."
+          },
+          {
+            "id": "live-b45351ea07fcf487b1f7",
+            "reason": "Semantic evaluation is pending."
+          },
+          {
+            "id": "live-aa93921f175f47c7c148",
+            "reason": "Semantic evaluation is pending."
+          },
+          {
+            "id": "live-b033fbd637e182551f2e",
+            "reason": "Semantic evaluation is pending."
+          },
+          {
+            "id": "live-c1cf08b6399e48a65cc8",
+            "reason": "Semantic evaluation is pending."
+          },
+          {
+            "id": "live-49d5d2c1c311d051dae9",
+            "reason": "Semantic evaluation is pending."
+          }
+        ],
+        "verified_discovery": 0,
+        "measured_discovery": 0,
+        "launch_ready": false,
+        "blockers": [
+          "No problem-matched social posts with qualifying measured engagement yet.",
+          "Discover: 0 checked results; launch requires 15.",
+          "Competitors: 0 checked results; launch requires 15.",
+          "Conversations: 0 checked results; launch requires 15.",
+          "For You needs checked Instagram and TikTok media previews.",
+          "No current unresolved audience request passed the checks yet.",
+          "Selected results have not all passed semantic evaluation.",
+          "Product query planning: The evaluation service is rate limited. Try again later.",
+          "X unavailable. Conversations acquisition used Reddit only.",
+          "Competitors collection on TikTok did not complete.",
+          "Conversations collection on Reddit did not complete.",
+          "Reddit conversation evaluation could not finish; existing checked results were kept.",
+          "Discover collection on TikTok did not complete.",
+          "The evaluation service is rate limited. Try again later."
+        ],
+        "lane_counts": {
+          "discover": 0,
+          "competitors": 0,
+          "conversations": 0
+        },
+        "qualified_counts": {
+          "discover": 0,
+          "competitors": 0,
+          "conversations": 0
+        },
+        "tier_counts": {
+          "discover": {
+            "exact": 0,
+            "adjacent": 0,
+            "category": 0
+          },
+          "competitors": {
+            "exact": 0,
+            "adjacent": 0,
+            "category": 0
+          },
+          "conversations": {
+            "exact": 0,
+            "adjacent": 0,
+            "category": 0
+          }
+        },
+        "release_minimum": {
+          "discover": 15,
+          "competitors": 15,
+          "conversations": 15
+        },
+        "recent_conversation_count": 0,
+        "conversation_platform_counts": {
+          "Reddit": 0,
+          "X": 0
+        },
+        "semantically_evaluated": 0,
+        "retrieval": {
+          "mode": "embeddings",
+          "query_strategy": "audience_topics / competing_products / unmet_needs",
+          "collected_candidates": 20,
+          "eligible_candidates": 20,
+          "shortlisted": 20,
+          "acquisition": "native",
+          "indexed_queries": 0,
+          "source_discovery": {
+            "publishers": {},
+            "products": {},
+            "publisher_sites": [],
+            "subreddits": [
+              "inventorymanagement",
+              "codinghelp",
+              "nonprofit",
+              "grocy",
+              "volunteer",
+              "odoo",
+              "supplychain"
+            ],
+            "queries": 3,
+            "executed_queries": [
+              "site:reddit.com/r/ volunteer food A shared web inventory for small food pantries. Volunteers log incoming donations by lot",
+              "volunteer food A shared web inventory for small food pantries. Volunteers log incoming donations by lot software official product website",
+              "volunteer food pantry teams software alternatives features"
+            ],
+            "issues": [],
+            "competitive_evidence": []
+          },
+          "x_canary": {
+            "adapter": "raven",
+            "status": "failed",
+            "reason": "XUpstreamWarning"
+          },
+          "native_collections": [
+            {
+              "platform": "TikTok",
+              "lane": "competitors",
+              "returned": 0,
+              "status": "unavailable",
+              "http_status": null,
+              "error_type": "RuntimeError",
+              "query": "pantry teams app demo",
+              "phrases": [
+                "pantry teams app demo"
+              ]
+            },
+            {
+              "platform": "Reddit",
+              "lane": "conversations",
+              "status": "completed",
+              "query": "subreddit:nonprofit self:true struggle rotate",
+              "strategy": "activity",
+              "returned": 0,
+              "raw": 0,
+              "normalized": 0
+            },
+            {
+              "platform": "Reddit",
+              "lane": "conversations",
+              "returned": 0,
+              "status": "unavailable",
+              "http_status": null,
+              "error_type": "ReadTimeout",
+              "query": "subreddit:inventorymanagement self:true volunteer food"
+            },
+            {
+              "platform": "Reddit",
+              "lane": "conversations",
+              "status": "completed",
+              "query": "subreddit:codinghelp self:true pantry teams",
+              "strategy": "activity",
+              "returned": 0,
+              "raw": 0,
+              "normalized": 0
+            },
+            {
+              "platform": "Instagram",
+              "lane": "competitors",
+              "status": "completed",
+              "query": "pantry teams app demo",
+              "phrases": [
+                "pantry teams app demo"
+              ],
+              "returned": 20,
+              "raw": 20,
+              "normalized": 20
+            },
+            {
+              "platform": "Reddit",
+              "lane": "conversations",
+              "query": "community-feed:inventorymanagement",
+              "status": "inaccessible",
+              "strategy": "community_feed",
+              "returned": 0,
+              "raw": null,
+              "normalized": 0
+            },
+            {
+              "platform": "Reddit",
+              "lane": "conversations",
+              "query": "community-feed:codinghelp",
+              "status": "unavailable",
+              "strategy": "community_feed",
+              "returned": 0,
+              "raw": null,
+              "normalized": 0
+            },
+            {
+              "platform": "Reddit",
+              "lane": "conversations",
+              "query": "community-feed:nonprofit",
+              "status": "unavailable",
+              "strategy": "community_feed",
+              "returned": 0,
+              "raw": null,
+              "normalized": 0
+            },
+            {
+              "platform": "Reddit",
+              "lane": "conversations",
+              "phase": "fill",
+              "status": "completed",
+              "strategy": "activity",
+              "query": "subreddit:codinghelp self:true volunteer food",
+              "returned": 0,
+              "raw": 0,
+              "normalized": 0
+            },
+            {
+              "platform": "Reddit",
+              "lane": "conversations",
+              "phase": "fill",
+              "status": "completed",
+              "strategy": "activity",
+              "query": "subreddit:nonprofit self:true pantry teams",
+              "returned": 0,
+              "raw": 0,
+              "normalized": 0
+            },
+            {
+              "platform": "Reddit",
+              "lane": "conversations",
+              "phase": "fill",
+              "status": "completed",
+              "strategy": "activity",
+              "query": "subreddit:grocy self:true struggle rotate",
+              "returned": 0,
+              "raw": 0,
+              "normalized": 0
+            },
+            {
+              "platform": "Reddit",
+              "lane": "conversations",
+              "phase": "fill",
+              "status": "completed",
+              "strategy": "activity",
+              "query": "subreddit:volunteer self:true volunteer food",
+              "returned": 9,
+              "raw": 9,
+              "normalized": 9
+            },
+            {
+              "platform": "Reddit",
+              "lane": "conversations",
+              "phase": "fill",
+              "status": "completed",
+              "strategy": "activity",
+              "query": "subreddit:odoo self:true pantry teams",
+              "returned": 0,
+              "raw": 0,
+              "normalized": 0
+            },
+            {
+              "platform": "TikTok",
+              "lane": "discover",
+              "returned": 0,
+              "status": "unavailable",
+              "http_status": null,
+              "error_type": "RuntimeError",
+              "query": "volunteer food tips",
+              "phrases": [
+                "volunteer food tips"
+              ]
+            },
+            {
+              "platform": "Instagram",
+              "lane": "discover",
+              "status": "completed",
+              "query": "volunteer food tips",
+              "phrases": [
+                "volunteer food tips"
+              ],
+              "returned": 20,
+              "raw": 20,
+              "normalized": 20
+            },
+            {
+              "platform": "Instagram",
+              "lane": "discover",
+              "phase": "topic_fill",
+              "query": "volunteer food",
+              "status": "unavailable",
+              "returned": 0,
+              "error_type": "MediaPending"
+            },
+            {
+              "platform": "Instagram",
+              "lane": "discover",
+              "phase": "topic_fill",
+              "query": "pantry teams",
+              "status": "unavailable",
+              "returned": 0,
+              "error_type": "MediaPending"
+            }
+          ],
+          "conversation_query_yield": [
+            {
+              "query": "subreddit:nonprofit self:true struggle rotate",
+              "platform": "Reddit",
+              "returned": 0,
+              "unique_originals": 0,
+              "reviewed": 0,
+              "irrelevant": 0,
+              "accepted": 0,
+              "status": "completed"
+            },
+            {
+              "query": "subreddit:inventorymanagement self:true volunteer food",
+              "platform": "Reddit",
+              "returned": 0,
+              "unique_originals": 0,
+              "reviewed": 0,
+              "irrelevant": 0,
+              "accepted": 0,
+              "status": "unavailable"
+            },
+            {
+              "query": "subreddit:codinghelp self:true pantry teams",
+              "platform": "Reddit",
+              "returned": 0,
+              "unique_originals": 0,
+              "reviewed": 0,
+              "irrelevant": 0,
+              "accepted": 0,
+              "status": "completed"
+            },
+            {
+              "query": "community-feed:inventorymanagement",
+              "platform": "Reddit",
+              "returned": 0,
+              "unique_originals": 0,
+              "reviewed": 0,
+              "irrelevant": 0,
+              "accepted": 0,
+              "status": "inaccessible"
+            },
+            {
+              "query": "community-feed:codinghelp",
+              "platform": "Reddit",
+              "returned": 0,
+              "unique_originals": 0,
+              "reviewed": 0,
+              "irrelevant": 0,
+              "accepted": 0,
+              "status": "unavailable"
+            },
+            {
+              "query": "community-feed:nonprofit",
+              "platform": "Reddit",
+              "returned": 0,
+              "unique_originals": 0,
+              "reviewed": 0,
+              "irrelevant": 0,
+              "accepted": 0,
+              "status": "unavailable"
+            },
+            {
+              "query": "subreddit:codinghelp self:true volunteer food",
+              "platform": "Reddit",
+              "returned": 0,
+              "unique_originals": 0,
+              "reviewed": 0,
+              "irrelevant": 0,
+              "accepted": 0,
+              "status": "completed"
+            },
+            {
+              "query": "subreddit:nonprofit self:true pantry teams",
+              "platform": "Reddit",
+              "returned": 0,
+              "unique_originals": 0,
+              "reviewed": 0,
+              "irrelevant": 0,
+              "accepted": 0,
+              "status": "completed"
+            },
+            {
+              "query": "subreddit:grocy self:true struggle rotate",
+              "platform": "Reddit",
+              "returned": 0,
+              "unique_originals": 0,
+              "reviewed": 0,
+              "irrelevant": 0,
+              "accepted": 0,
+              "status": "completed"
+            },
+            {
+              "query": "subreddit:volunteer self:true volunteer food",
+              "platform": "Reddit",
+              "returned": 9,
+              "unique_originals": 9,
+              "reviewed": 0,
+              "irrelevant": 0,
+              "accepted": 0,
+              "status": "completed"
+            },
+            {
+              "query": "subreddit:odoo self:true pantry teams",
+              "platform": "Reddit",
+              "returned": 0,
+              "unique_originals": 0,
+              "reviewed": 0,
+              "irrelevant": 0,
+              "accepted": 0,
+              "status": "completed"
+            }
+          ],
+          "suggested_communities": [],
+          "candidate_communities": [
+            "inventorymanagement",
+            "codinghelp",
+            "nonprofit",
+            "grocy",
+            "volunteer",
+            "odoo",
+            "supplychain"
+          ],
+          "searched_communities": [
+            "nonprofit",
+            "inventorymanagement",
+            "codinghelp",
+            "grocy",
+            "volunteer",
+            "odoo"
+          ],
+          "corpus": {
+            "previous_snapshot_rows": 0,
+            "corpus_candidates": 0,
+            "reused_checked_results": 0,
+            "retrieved_originals": 49,
+            "editorial_snapshot_rows": 0
+          },
+          "lane_funnel": {
+            "discover": {
+              "raw_rows": 20,
+              "responses_without_raw_count": 0,
+              "normalized_rows": 20,
+              "unique_originals": 20,
+              "shortlisted": 0,
+              "qualified": 0,
+              "published": 0,
+              "rejections": {
+                "semantic": {},
+                "deterministic": {}
+              }
+            },
+            "competitors": {
+              "raw_rows": 20,
+              "responses_without_raw_count": 0,
+              "normalized_rows": 20,
+              "unique_originals": 20,
+              "shortlisted": 20,
+              "qualified": 0,
+              "published": 0,
+              "rejections": {
+                "semantic": {},
+                "deterministic": {}
+              }
+            },
+            "conversations": {
+              "raw_rows": 9,
+              "responses_without_raw_count": 0,
+              "normalized_rows": 9,
+              "unique_originals": 9,
+              "shortlisted": 0,
+              "qualified": 0,
+              "published": 0,
+              "rejections": {
+                "semantic": {},
+                "deterministic": {}
+              }
+            }
+          },
+          "subreddit_yield": [
+            {
+              "community": "inventorymanagement",
+              "status": "inaccessible",
+              "fetched": 0,
+              "accepted": 0
+            },
+            {
+              "community": "codinghelp",
+              "status": "unavailable",
+              "fetched": 0,
+              "accepted": 0
+            },
+            {
+              "community": "nonprofit",
+              "status": "unavailable",
+              "fetched": 0,
+              "accepted": 0
+            }
+          ],
+          "competitor_accounts": {
+            "competitors_given": [],
+            "competitors_discovered": [],
+            "accounts_verified": [],
+            "posts_collected": 0,
+            "posts_accepted": 0,
+            "posts_evaluated": 0
+          },
+          "conversation_source_queries": {
+            "subreddit:volunteer self:true volunteer food": [
+              "live-354c00c2e7ebe035c530",
+              "live-2d2c8a9d8eac1cedb7a0",
+              "live-86119567d7397e2721f8",
+              "live-88e06f32144c70dd0cb5",
+              "live-8213c9b66c6f902c78a9",
+              "live-1bdb108429a0c1b50957",
+              "live-be074117f1b1b15a5a80",
+              "live-f86f96a7e83bda38a5e3",
+              "live-3f152d32837256906b12"
+            ]
+          }
+        },
+        "evaluation_failures": [
+          {
+            "type": "GeminiLimited",
+            "status": 429,
+            "message": "The evaluation service is rate limited. Try again later.",
+            "sources": 0,
+            "retry_at": 1796889600.0,
+            "lane": "shared"
+          },
+          {
+            "type": "GeminiLimited",
+            "status": 429,
+            "message": "The evaluation service is rate limited. Try again later.",
+            "sources": 4,
+            "retry_at": 1796889600.0,
+            "lanes": {
+              "competitors": 4
+            }
+          },
+          {
+            "type": "GeminiLimited",
+            "status": 429,
+            "message": "The evaluation service is rate limited. Try again later.",
+            "sources": 4,
+            "retry_at": 1796889600.0,
+            "lanes": {
+              "competitors": 4
+            }
+          },
+          {
+            "type": "GeminiLimited",
+            "status": 429,
+            "message": "The evaluation service is rate limited. Try again later.",
+            "sources": 4,
+            "retry_at": 1796889600.0,
+            "lanes": {
+              "competitors": 4
+            }
+          },
+          {
+            "type": "GeminiLimited",
+            "status": 429,
+            "message": "The evaluation service is rate limited. Try again later.",
+            "sources": 4,
+            "retry_at": 1796889600.0,
+            "lanes": {
+              "competitors": 4
+            }
+          },
+          {
+            "type": "GeminiLimited",
+            "status": 429,
+            "message": "The evaluation service is rate limited. Try again later.",
+            "sources": 4,
+            "retry_at": 1796889600.0,
+            "lanes": {
+              "competitors": 4
+            }
+          },
+          {
+            "type": "GeminiLimited",
+            "status": 429,
+            "message": "The evaluation service is rate limited. Try again later.",
+            "sources": 4,
+            "retry_at": 1796889600.0,
+            "lanes": {
+              "conversations": 4
+            }
+          },
+          {
+            "type": "GeminiLimited",
+            "status": 429,
+            "message": "The evaluation service is rate limited. Try again later.",
+            "sources": 4,
+            "retry_at": 1796889600.0,
+            "lanes": {
+              "conversations": 4
+            }
+          },
+          {
+            "type": "GeminiLimited",
+            "status": 429,
+            "message": "The evaluation service is rate limited. Try again later.",
+            "sources": 1,
+            "retry_at": 1796889600.0,
+            "lanes": {
+              "conversations": 1
+            }
+          },
+          {
+            "type": "GeminiLimited",
+            "status": 429,
+            "message": "The evaluation service is rate limited. Try again later.",
+            "sources": 4,
+            "retry_at": 1796889600.0,
+            "lanes": {
+              "discover": 4
+            }
+          },
+          {
+            "type": "GeminiLimited",
+            "status": 429,
+            "message": "The evaluation service is rate limited. Try again later.",
+            "sources": 4,
+            "retry_at": 1796889600.0,
+            "lanes": {
+              "discover": 4
+            }
+          },
+          {
+            "type": "GeminiLimited",
+            "status": 429,
+            "message": "The evaluation service is rate limited. Try again later.",
+            "sources": 4,
+            "retry_at": 1796889600.0,
+            "lanes": {
+              "discover": 4
+            }
+          }
+        ],
+        "research_issues": [
+          "Product query planning: The evaluation service is rate limited. Try again later.",
+          "X unavailable. Conversations acquisition used Reddit only.",
+          "Competitors collection on TikTok did not complete.",
+          "Conversations collection on Reddit did not complete.",
+          "Reddit conversation evaluation could not finish; existing checked results were kept.",
+          "Discover collection on TikTok did not complete.",
+          "The evaluation service is rate limited. Try again later."
+        ],
+        "missing_verdicts": {
+          "attempted": 49,
+          "completed": 0,
+          "missing": 49,
+          "pending": 49,
+          "queued": 45,
+          "rate": 1.0,
+          "lanes": {
+            "discover": {
+              "attempted": 20,
+              "completed": 0,
+              "missing": 20,
+              "pending": 20,
+              "queued": 16,
+              "rate": 1.0
+            },
+            "competitors": {
+              "attempted": 20,
+              "completed": 0,
+              "missing": 20,
+              "pending": 20,
+              "queued": 20,
+              "rate": 1.0
+            },
+            "conversations": {
+              "attempted": 9,
+              "completed": 0,
+              "missing": 9,
+              "pending": 9,
+              "queued": 9,
+              "rate": 1.0
+            }
+          }
+        },
+        "product_context": {
+          "customer_problem": "Volunteer food pantry teams struggle to rotate donated groceries before their dates expire and communicate what should be distributed first.",
+          "problem_source": "explicit",
+          "product_job": "A shared web inventory for small food pantries. Volunteers log incoming donations by lot and best-before date, see a first-expiring-first-out pick list and mark lots distributed for the next shift.",
+          "audience": "",
+          "features": [],
+          "secondary_problems": [],
+          "problem_groups": [],
+          "uncertain": {}
+        },
+        "provider_configuration": {
+          "enabled": true,
+          "media": true,
+          "evaluation": true,
+          "official_x_configured": false,
+          "media_start": true,
+          "conversation_start": true,
+          "global_reddit": false,
+          "cache_only": false
+        },
+        "stopping_condition": "bounded_attempts_finished",
+        "below_minimum": {
+          "discover": 15,
+          "competitors": 15,
+          "conversations": 15
+        }
+      },
+      "error": "The evaluation service is rate limited. Try again later. Your project is saved.",
+      "spend": {
+        "competitors": {
+          "apify_receipt": 49400
+        },
+        "conversations": {
+          "apify_receipt": 158001
+        },
+        "discover": {
+          "unsettled": 200000,
+          "apify_receipt": 49400
+        },
+        "shared": {
+          "unsettled": 2149
+        }
+      },
+      "budget_denials": {},
+      "gemini": {
+        "gemini-embedding-001": {
+          "requests": 2,
+          "429s": 0,
+          "observed_limits": {},
+          "retry_after_seconds": 0
+        }
+      },
+      "gemini_limits": [
+        12,
+        200000
+      ],
+      "conversation_evidence": [
+        {
+          "id": "live-354c00c2e7ebe035c530",
+          "url": "https://reddit.com/r/volunteer/comments/1ybmmy2/bangalore_folks_know_any_volunteering/",
+          "title": "Bangalore folks, know any volunteering opportunities where I can contribute for 1\u20132 days?",
+          "platform": "Reddit",
+          "published_at": "2026-12-03T06:11:54+00:00",
+          "content_sha256": "e87f80f0b1c05bfbc971560a279a90df305f8566c35cf7338514aad7b904dadf",
+          "lane": "conversations",
+          "verdict": null
+        },
+        {
+          "id": "live-2d2c8a9d8eac1cedb7a0",
+          "url": "https://reddit.com/r/volunteer/comments/1yaz66r/today_is_the_day_volunteering_for_the_first_time/",
+          "title": "Today is the day! Volunteering for the first time today :)",
+          "platform": "Reddit",
+          "published_at": "2026-12-02T13:55:09+00:00",
+          "content_sha256": "a53ca1a99796a6701b0318475e47dded6b746b8f86c96ddf3c8dd607ef764993",
+          "lane": "conversations",
+          "verdict": null
+        },
+        {
+          "id": "live-86119567d7397e2721f8",
+          "url": "https://reddit.com/r/volunteer/comments/1y76koa/ideas_for_college_kid_to_do_service_work_during/",
+          "title": "Ideas for college kid to do service work during winter break?",
+          "platform": "Reddit",
+          "published_at": "2026-11-27T22:58:45+00:00",
+          "content_sha256": "19499bb9c7aadcacfd46a05be14313df43d0aaa9555ff290154f4dd78188c0c1",
+          "lane": "conversations",
+          "verdict": null
+        },
+        {
+          "id": "live-88e06f32144c70dd0cb5",
+          "url": "https://reddit.com/r/volunteer/comments/1y4s7ke/what_kind_of_volunteering_do_you_do_and_what_kind/",
+          "title": "What kind of volunteering do you do, and what kind of time do you put into it?",
+          "platform": "Reddit",
+          "published_at": "2026-11-24T23:30:08+00:00",
+          "content_sha256": "0b27b4cd3b64b9b81d6ace3dbb3fa13459ffba154b8e38ec0dee992baee3b275",
+          "lane": "conversations",
+          "verdict": null
+        },
+        {
+          "id": "live-8213c9b66c6f902c78a9",
+          "url": "https://reddit.com/r/volunteer/comments/1y3ztk2/volunteering_opportunities_on_thanksgiving/",
+          "title": "Volunteering opportunities on Thanksgiving?",
+          "platform": "Reddit",
+          "published_at": "2026-11-24T01:05:05+00:00",
+          "content_sha256": "9d815e1b47722f99d9efe0381237043c21357925d3f06f31318b0f9a76b3355b",
+          "lane": "conversations",
+          "verdict": null
+        },
+        {
+          "id": "live-1bdb108429a0c1b50957",
+          "url": "https://reddit.com/r/volunteer/comments/1y3mc1p/im_thinking_of_holding_a_food_donation_drive_in/",
+          "title": "I'm thinking of holding a food donation drive in my town in time for Christmas. What are some pitfalls I should be aware of?",
+          "platform": "Reddit",
+          "published_at": "2026-11-23T16:13:02+00:00",
+          "content_sha256": "e6f637d2c64c5637f1e4035ce87a6090268e70d87cb5dd0c8cb8cb1fbe85c949",
+          "lane": "conversations",
+          "verdict": null
+        },
+        {
+          "id": "live-be074117f1b1b15a5a80",
+          "url": "https://reddit.com/r/volunteer/comments/1xztyoy/online_volunteer_opportunity_looking_for_an/",
+          "title": "[Online Volunteer Opportunity] Looking for an experienced JavaScript developer to help maintain an open-source project focused on fighting hunger",
+          "platform": "Reddit",
+          "published_at": "2026-11-18T23:17:46+00:00",
+          "content_sha256": "c0b7139cb95b8c1b55d8f839149eb457f1984c966f018af0d8e02724708f1dc6",
+          "lane": "conversations",
+          "verdict": null
+        },
+        {
+          "id": "live-f86f96a7e83bda38a5e3",
+          "url": "https://reddit.com/r/volunteer/comments/1xun3sz/serving_hope_my_day_helping_out_volunteer_at/",
+          "title": "Serving Hope: My Day helping out Volunteer at Loaves and Fishes",
+          "platform": "Reddit",
+          "published_at": "2026-11-12T20:02:26+00:00",
+          "content_sha256": "b1de778bfc04c11ba87591c9d6afabc46f61de35b19123b837843b0b8dccc5f7",
+          "lane": "conversations",
+          "verdict": null
+        },
+        {
+          "id": "live-3f152d32837256906b12",
+          "url": "https://reddit.com/r/volunteer/comments/1xt6t3r/where_are_all_the_young_people_volunteering/",
+          "title": "Where are all the young people volunteering",
+          "platform": "Reddit",
+          "published_at": "2026-11-11T03:05:29+00:00",
+          "content_sha256": "7df4ac7736287eb7c1bc03e47b26d133678e46b707f2c5842e014b2afd89e3cd",
+          "lane": "conversations",
+          "verdict": null
+        }
+      ],
+      "review_evidence": [
+        {
+          "id": "live-27ad22e1ad65e142c9a1",
+          "url": "https://instagram.com/p/DglQArauhba/",
+          "title": "Set up a clear place for your records. Make it easier to review your food supplies with my Pantry Inventory Tracker Spreadsheet. Keep your pantry inventory in one place and update ",
+          "platform": "Instagram",
+          "published_at": "2026-12-05T21:31:35.000Z",
+          "content_sha256": "a8c13a12651ce84d3e3fc1aeec6f1f78997c5ba2935dc7328d204bd3f29a7cf9",
+          "lane": "competitors",
+          "verdict": null
+        },
+        {
+          "id": "live-f68c260a3f3bcdc61083",
+          "url": "https://instagram.com/p/Dfab9cwhg_s/",
+          "title": "Start every warehouse day knowing what needs you first. The Command Center puts decisions on top: 2 agent proposals due today with $17,640 waiting for approval, 38 SKUs below reord",
+          "platform": "Instagram",
+          "published_at": "2026-11-06T20:12:07.000Z",
+          "content_sha256": "b61db63e2d3a51925e4ed7501630cfed8e18d78d5bae8f4c56c8f9571117c5e0",
+          "lane": "competitors",
+          "verdict": null
+        },
+        {
+          "id": "live-e7698db10fc3eeb9fd35",
+          "url": "https://instagram.com/p/DgoF3s7Bppu/",
+          "title": "Marlow is an agentic ops app for multichannel DTC brands. Ops teams live in the app all day, and every extra click adds up by Friday. One search for products, orders, customers and",
+          "platform": "Instagram",
+          "published_at": "2026-12-07T00:00:06.000Z",
+          "content_sha256": "270ece3059cde3757d9190a134d75567dc814c96aa7ea6826caa4b27f968b23c",
+          "lane": "competitors",
+          "verdict": null
+        },
+        {
+          "id": "live-a1eccff47677e5a21a64",
+          "url": "https://instagram.com/p/DgYl9w_BMXU/",
+          "title": "The main reason most people stop tracking their pantry is because it takes so much work to keep it updated. Finally, there is an app that removes the need to type in everything you",
+          "platform": "Instagram",
+          "published_at": "2026-11-30T23:33:40.000Z",
+          "content_sha256": "df2fb5bf45a871bbdc8f5499afa55e514e9f53ef153aa25d3315e23b04e07666",
+          "lane": "competitors",
+          "verdict": null
+        },
+        {
+          "id": "live-7c22e29f59f91796414d",
+          "url": "https://instagram.com/p/DffUWxnNIi4/",
+          "title": "Mise From the first ticket to the end-of-service report. Mise is an animated Next.js dashboard for restaurant teams, with a kitchen ticket rail, a table plan, menu controls and a s",
+          "platform": "Instagram",
+          "published_at": "2026-11-08T17:43:19.000Z",
+          "content_sha256": "89e1d9ca74762dc11b8d387b810e71f4ea5ce7f1d8efeca808b5bf9277dbf8ba",
+          "lane": "competitors",
+          "verdict": null
+        },
+        {
+          "id": "live-098ea3e1a2e7ccaae5e8",
+          "url": "https://instagram.com/p/Dgscv5lAA10/",
+          "title": "Save 150 g of flour in Pantrio. Open the same pantry item again to see the stored amount. AI-generated persona. Link in bio. #Pantrio #PantryInventory #FlourQuantity",
+          "platform": "Instagram",
+          "published_at": "2026-12-08T16:37:28.000Z",
+          "content_sha256": "f93cd868df35044a1c5044629e608fc99cf4068d7e5e24b99973b364cfbb0f1e",
+          "lane": "competitors",
+          "verdict": null
+        },
+        {
+          "id": "live-63efbbe8a5db4ef85c79",
+          "url": "https://instagram.com/p/DcZC_wsxdLo/",
+          "title": "Meet PantryPal: My new App, and the easiest way to see what food you have, waste less, make breakfast, lunch, or dinner without another grocery store guess. #Pantrypal #cook #food ",
+          "platform": "Instagram",
+          "published_at": "2026-08-23T17:41:26.000Z",
+          "content_sha256": "e9f4a7fb9592d3b6702e7107229b1773c51e261c0ef34bf7477386dc8dba6fc8",
+          "lane": "competitors",
+          "verdict": null
+        },
+        {
+          "id": "live-878c57865513ad7e8435",
+          "url": "https://instagram.com/p/Db-znScMYVb/",
+          "title": "How am I only JUST finding this?!?!#foodshop #mealprep #food #recipe #diet",
+          "platform": "Instagram",
+          "published_at": "2026-08-13T13:07:30.000Z",
+          "content_sha256": "b567bca5b5c368fb013bd0af5f0be872245395cc0e122088589558ace03b2f8b",
+          "lane": "competitors",
+          "verdict": null
+        },
+        {
+          "id": "live-2c1f1cc6fc4ff0c72c38",
+          "url": "https://instagram.com/p/DWaIChUkhuq/",
+          "title": "stealing Mia\u2019s (Alyssa\u2019s sister) app idea and vibe coding it in one hour using @repl.it new Agent 4. Are YOU tired of opening the fridge and staring blankly at all your ingredients",
+          "platform": "Instagram",
+          "published_at": "2026-03-28T00:59:00.000Z",
+          "content_sha256": "74fa465820e6c5ac96925d0fe081a63c71c27513b0285ec264c83ab102005564",
+          "lane": "competitors",
+          "verdict": null
+        },
+        {
+          "id": "live-07b6f77d1d86e12e4395",
+          "url": "https://instagram.com/p/DffUszsN7lk/",
+          "title": "Stockroom Watch a warehouse pick wave move from aisle to packing station. Stockroom is an animated Next.js warehouse dashboard with a pick floor, stock coverage, outbound orders an",
+          "platform": "Instagram",
+          "published_at": "2026-11-08T17:46:06.000Z",
+          "content_sha256": "a01a5829b48863db901f5dfc25d6a0118a341e61a28f018ae69d3fb3661de15a",
+          "lane": "competitors",
+          "verdict": null
+        },
+        {
+          "id": "live-f6b84a571f642aec1c2f",
+          "url": "https://instagram.com/p/DgmXbN5NnXh/",
+          "title": "App name: ScanMyPantry",
+          "platform": "Instagram",
+          "published_at": "2026-12-06T07:55:26.000Z",
+          "content_sha256": "99045d6b5fda5ae7383e63fd992536288fe75ecbd0b5cd722e4fb1a577828c37",
+          "lane": "competitors",
+          "verdict": null
+        },
+        {
+          "id": "live-61976136abefc902bb03",
+          "url": "https://instagram.com/p/DgmTJrjtEMU/",
+          "title": "App name: ScanMyPantry",
+          "platform": "Instagram",
+          "published_at": "2026-12-06T07:18:51.000Z",
+          "content_sha256": "99045d6b5fda5ae7383e63fd992536288fe75ecbd0b5cd722e4fb1a577828c37",
+          "lane": "competitors",
+          "verdict": null
+        },
+        {
+          "id": "live-98cb332d188eeecfb654",
+          "url": "https://instagram.com/p/DehgEvqqb5J/",
+          "title": "Simplify restaurant costing with smarter UX! From tracking ingredients to optimizing costs and improving profit margins, the right user experience makes restaurant management easie",
+          "platform": "Instagram",
+          "published_at": "2026-10-15T17:32:38.000Z",
+          "content_sha256": "e1a00337953fde124c2201e19d63742164f4dcaa32bc4c092bb521783ff9c00b",
+          "lane": "competitors",
+          "verdict": null
+        },
+        {
+          "id": "live-32b6274c7e2c1c511a79",
+          "url": "https://instagram.com/p/De_EKJSiGqM/",
+          "title": "Someone asked if we could put multiple tools on one tablet for our team\u2026 so we made it happen. Now we have four tools in one place: 1. An hourly reminder to clean the front of the ",
+          "platform": "Instagram",
+          "published_at": "2026-10-27T05:08:11.000Z",
+          "content_sha256": "c51978e2bd6748e3d723ce33e37bec8c9e9fa029bca98c7aa617b7b3ab1071f5",
+          "lane": "competitors",
+          "verdict": null
+        },
+        {
+          "id": "live-d5caca9dc6b674138903",
+          "url": "https://instagram.com/p/Dd17bnlvg25/",
+          "title": "Images and proper naming is the difference between good inventory tracking and bad inventory tracking. Book a demo with us and checkout how it works! #possystem #nyc",
+          "platform": "Instagram",
+          "published_at": "2026-09-28T19:24:49.000Z",
+          "content_sha256": "65344d7d4cfe34da318d1a4333132da33d8ef512e45027846f4ef9bdb29a0164",
+          "lane": "competitors",
+          "verdict": null
+        },
+        {
+          "id": "live-7a882145326f1b8991cf",
+          "url": "https://instagram.com/p/DcKjptXske6/",
+          "title": "Mise is changing my life straight up #misepartner #mise #mealprep #foodie #mealplanner",
+          "platform": "Instagram",
+          "published_at": "2026-08-18T02:38:09.000Z",
+          "content_sha256": "f967ec7f14199dad81b83b1e955cdd9f4344968333647b2d27d5fd865c257e1a",
+          "lane": "competitors",
+          "verdict": null
+        },
+        {
+          "id": "live-95fac904a38caaa7ed2d",
+          "url": "https://instagram.com/p/DfxmRZJiSqH/",
+          "title": "Datana ERP Kitchen Display System! @datanaerp www.datanaerp.com",
+          "platform": "Instagram",
+          "published_at": "2026-11-15T20:06:09.000Z",
+          "content_sha256": "3092be8e721d33152dc628bb43b6a8757b08405aa685d8658a0f8944ad122f26",
+          "lane": "competitors",
+          "verdict": null
+        },
+        {
+          "id": "live-47a26564855bcca2d0ff",
+          "url": "https://instagram.com/p/DWqzo2HgqzR/",
+          "title": "With Biziverse ERP, operations get simpler, teams work smarter, and running your business finally feels peaceful. {ERP solution, business automation, business owners, startup owner",
+          "platform": "Instagram",
+          "published_at": "2026-04-03T12:09:57.000Z",
+          "content_sha256": "96c86391353a786d6f42425761d29400407afa8d1c9d66713570b9b6243d71f3",
+          "lane": "competitors",
+          "verdict": null
+        },
+        {
+          "id": "live-99f22a2afa371904cb84",
+          "url": "https://instagram.com/p/DgozA0tN2Pi/",
+          "title": "literally BLEW MY MIND \ud83e\udd2f app name: ScanMyPanty",
+          "platform": "Instagram",
+          "published_at": "2026-12-07T06:34:56.000Z",
+          "content_sha256": "4049209942fd6fdcd6947bac47112f6d4d64ce8d445668f97dc0213e01e20725",
+          "lane": "competitors",
+          "verdict": null
+        },
+        {
+          "id": "live-d6cdd1f7c1e19fbb6dec",
+          "url": "https://instagram.com/p/Ddv_sLdRXPn/",
+          "title": "Well\u2026 now that I know what I\u2019ve been missing out on. I\u2019m definitely never going back!! #tapcook #nevergoingback #mealplanningapp #timesaving #momhack",
+          "platform": "Instagram",
+          "published_at": "2026-09-26T12:07:27.000Z",
+          "content_sha256": "516284b4bb8b4c3b0a8d50b7a9cb2ddf31bdfacab799b3f9b21139882af4405e",
+          "lane": "competitors",
+          "verdict": null
+        },
+        {
+          "id": "live-354c00c2e7ebe035c530",
+          "url": "https://reddit.com/r/volunteer/comments/1ybmmy2/bangalore_folks_know_any_volunteering/",
+          "title": "Bangalore folks, know any volunteering opportunities where I can contribute for 1\u20132 days?",
+          "platform": "Reddit",
+          "published_at": "2026-12-03T06:11:54+00:00",
+          "content_sha256": "e87f80f0b1c05bfbc971560a279a90df305f8566c35cf7338514aad7b904dadf",
+          "lane": "conversations",
+          "verdict": null
+        },
+        {
+          "id": "live-2d2c8a9d8eac1cedb7a0",
+          "url": "https://reddit.com/r/volunteer/comments/1yaz66r/today_is_the_day_volunteering_for_the_first_time/",
+          "title": "Today is the day! Volunteering for the first time today :)",
+          "platform": "Reddit",
+          "published_at": "2026-12-02T13:55:09+00:00",
+          "content_sha256": "a53ca1a99796a6701b0318475e47dded6b746b8f86c96ddf3c8dd607ef764993",
+          "lane": "conversations",
+          "verdict": null
+        },
+        {
+          "id": "live-86119567d7397e2721f8",
+          "url": "https://reddit.com/r/volunteer/comments/1y76koa/ideas_for_college_kid_to_do_service_work_during/",
+          "title": "Ideas for college kid to do service work during winter break?",
+          "platform": "Reddit",
+          "published_at": "2026-11-27T22:58:45+00:00",
+          "content_sha256": "19499bb9c7aadcacfd46a05be14313df43d0aaa9555ff290154f4dd78188c0c1",
+          "lane": "conversations",
+          "verdict": null
+        },
+        {
+          "id": "live-88e06f32144c70dd0cb5",
+          "url": "https://reddit.com/r/volunteer/comments/1y4s7ke/what_kind_of_volunteering_do_you_do_and_what_kind/",
+          "title": "What kind of volunteering do you do, and what kind of time do you put into it?",
+          "platform": "Reddit",
+          "published_at": "2026-11-24T23:30:08+00:00",
+          "content_sha256": "0b27b4cd3b64b9b81d6ace3dbb3fa13459ffba154b8e38ec0dee992baee3b275",
+          "lane": "conversations",
+          "verdict": null
+        },
+        {
+          "id": "live-8213c9b66c6f902c78a9",
+          "url": "https://reddit.com/r/volunteer/comments/1y3ztk2/volunteering_opportunities_on_thanksgiving/",
+          "title": "Volunteering opportunities on Thanksgiving?",
+          "platform": "Reddit",
+          "published_at": "2026-11-24T01:05:05+00:00",
+          "content_sha256": "9d815e1b47722f99d9efe0381237043c21357925d3f06f31318b0f9a76b3355b",
+          "lane": "conversations",
+          "verdict": null
+        },
+        {
+          "id": "live-1bdb108429a0c1b50957",
+          "url": "https://reddit.com/r/volunteer/comments/1y3mc1p/im_thinking_of_holding_a_food_donation_drive_in/",
+          "title": "I'm thinking of holding a food donation drive in my town in time for Christmas. What are some pitfalls I should be aware of?",
+          "platform": "Reddit",
+          "published_at": "2026-11-23T16:13:02+00:00",
+          "content_sha256": "e6f637d2c64c5637f1e4035ce87a6090268e70d87cb5dd0c8cb8cb1fbe85c949",
+          "lane": "conversations",
+          "verdict": null
+        },
+        {
+          "id": "live-be074117f1b1b15a5a80",
+          "url": "https://reddit.com/r/volunteer/comments/1xztyoy/online_volunteer_opportunity_looking_for_an/",
+          "title": "[Online Volunteer Opportunity] Looking for an experienced JavaScript developer to help maintain an open-source project focused on fighting hunger",
+          "platform": "Reddit",
+          "published_at": "2026-11-18T23:17:46+00:00",
+          "content_sha256": "c0b7139cb95b8c1b55d8f839149eb457f1984c966f018af0d8e02724708f1dc6",
+          "lane": "conversations",
+          "verdict": null
+        },
+        {
+          "id": "live-f86f96a7e83bda38a5e3",
+          "url": "https://reddit.com/r/volunteer/comments/1xun3sz/serving_hope_my_day_helping_out_volunteer_at/",
+          "title": "Serving Hope: My Day helping out Volunteer at Loaves and Fishes",
+          "platform": "Reddit",
+          "published_at": "2026-11-12T20:02:26+00:00",
+          "content_sha256": "b1de778bfc04c11ba87591c9d6afabc46f61de35b19123b837843b0b8dccc5f7",
+          "lane": "conversations",
+          "verdict": null
+        },
+        {
+          "id": "live-3f152d32837256906b12",
+          "url": "https://reddit.com/r/volunteer/comments/1xt6t3r/where_are_all_the_young_people_volunteering/",
+          "title": "Where are all the young people volunteering",
+          "platform": "Reddit",
+          "published_at": "2026-11-11T03:05:29+00:00",
+          "content_sha256": "7df4ac7736287eb7c1bc03e47b26d133678e46b707f2c5842e014b2afd89e3cd",
+          "lane": "conversations",
+          "verdict": null
+        },
+        {
+          "id": "live-7484a5044dee9555c56b",
+          "url": "https://instagram.com/p/DgFw9RTBzyi/",
+          "title": "\ud83d\udc9a NYC VOLUNTEERS WANTED PART 9: SHARING EXCESS! \ud83c\udf4e\ud83e\udd6c another month, another opportunity to give back to our nyc community! \ud83e\udef6 this time, i volunteered with @sharingexcess, a nonprofit",
+          "platform": "Instagram",
+          "published_at": "2026-11-23T16:05:27.000Z",
+          "content_sha256": "9e99c1ea0c0dacd92fc58261c4f2afbe99bc44c18fbd77d56c630186ea592aba",
+          "lane": "discover",
+          "verdict": null
+        },
+        {
+          "id": "live-68b6a27ffa00287b6f9b",
+          "url": "https://instagram.com/p/DfK-sQJMlzt/",
+          "title": "Over 250 volunteers circled Prodisee Pantry\u2019s parking lot this morning packing 1500 Thanksgiving Food Boxes for Baldwin County\u2019s hungry!! #itsabouthunger #fillingplatesfillingheart",
+          "platform": "Instagram",
+          "published_at": "2026-10-31T20:09:52.000Z",
+          "content_sha256": "8111e89e43a6761390eefa77fe32ebc29ed47ffb11984737483c6e1d6c7afaa7",
+          "lane": "discover",
+          "verdict": null
+        },
+        {
+          "id": "live-b033fbd637e182551f2e",
+          "url": "https://instagram.com/p/Daf63vQAqst/",
+          "title": "Getting involved in my San Diego community \u2b50\ufe0f\ud83c\udf3e @feedingsandiego [AD] I\u2019ve been looking for an organization to get involved with monthly, and volunteering at Feeding San Diego is su",
+          "platform": "Instagram",
+          "published_at": "2026-07-07T16:43:03.000Z",
+          "content_sha256": "acbbb5a904539047fb812c047729aae2560203e068ad7f999ddfd64d3a65f4ff",
+          "lane": "discover",
+          "verdict": null
+        },
+        {
+          "id": "live-aa93921f175f47c7c148",
+          "url": "https://instagram.com/p/DdbpxUWzCaC/",
+          "title": "Comment \u201cVOLUNTEER\u201d to get the list and starttttt!!!!! One of the biggest misconceptions about volunteering is that you need some impressive skill or professional experience before",
+          "platform": "Instagram",
+          "published_at": "2026-09-18T14:30:34.000Z",
+          "content_sha256": "15a830777b5e202d040d73b3c13bb3741f4cca40aba2430f7064e10ef0b225d3",
+          "lane": "discover",
+          "verdict": null
+        },
+        {
+          "id": "live-8a0018f5aa380b2e6319",
+          "url": "https://instagram.com/p/DcOnr3-u_Ke/",
+          "title": "Here\u2019s my number ONE tip for budget travel: volunteering. \ud83c\udf0e Honestly, one of the easiest + cheapest ways to travel, especially if you\u2019re planning on being away for a month or more.",
+          "platform": "Instagram",
+          "published_at": "2026-08-19T16:30:12.000Z",
+          "content_sha256": "dd048b13e652e93a220d4609da88ded391e6f643e1937d6f4c79c10765a9ec10",
+          "lane": "discover",
+          "verdict": null
+        },
+        {
+          "id": "live-4462052bf25b216a9637",
+          "url": "https://instagram.com/p/DYz68B1x3PF/",
+          "title": "Host families are volunteers for the J1 BridgeUSA exchange program #food #budget #grocery #hostfamily #volunteer",
+          "platform": "Instagram",
+          "published_at": "2026-05-26T18:05:15.000Z",
+          "content_sha256": "a3ad08f823ba966547572d3e13d5b94606d65c526fd5ebae359a36955b91b6f7",
+          "lane": "discover",
+          "verdict": null
+        },
+        {
+          "id": "live-06d65c3c3b8f2d6280f7",
+          "url": "https://instagram.com/p/DRiLrHzkp4Y/",
+          "title": "Who would you guys nominate for the Courage Project Award? This was such a rewarding day, I encourage you to explore your neighborhood and find someone you want to nominate too! Co",
+          "platform": "Instagram",
+          "published_at": "2025-11-26T21:05:17.000Z",
+          "content_sha256": "3ca6fda3961a506498ac40fcf89c82283eba1c7f0cdd058d5dbe82d469ce5270",
+          "lane": "discover",
+          "verdict": null
+        },
+        {
+          "id": "live-fabd29aaabe8c2f77f67",
+          "url": "https://instagram.com/p/DfueoOqAXR6/",
+          "title": "What are your best tips for wasting less food? Share them below \u2b07\ufe0f And if you REALLY want your diet to help the planet, cut out the MEAT and DAIRY. #foodwaste #ecofriendly #lowwast",
+          "platform": "Instagram",
+          "published_at": "2026-11-14T15:01:15.000Z",
+          "content_sha256": "659e9133b8b66f42b1057bbfeef85552bb61d70c65f1095c36d907b43611b5b3",
+          "lane": "discover",
+          "verdict": null
+        },
+        {
+          "id": "live-f75287b6fa5f5e8f077d",
+          "url": "https://instagram.com/p/DfSoMeVS_QZ/",
+          "title": "Not the fanciest meal but grateful for everything \u2764\ufe0f\u2764\ufe0f #cooking @simplyorganicfoods @kinderus @costco",
+          "platform": "Instagram",
+          "published_at": "2026-11-03T19:26:28.000Z",
+          "content_sha256": "ec1176d9ce8ed4a58755ebf2eea16413a0719a2322da59fca08b282ec4482fc9",
+          "lane": "discover",
+          "verdict": null
+        },
+        {
+          "id": "live-9d5b94f42678879d0226",
+          "url": "https://instagram.com/p/DSu4ikUERza/",
+          "title": "grateful to make a small impact in our community \ud83e\udd0d my sister and i were able to share meals with about 15 people experiencing homelessness on christmas day. it was truly a pleasure",
+          "platform": "Instagram",
+          "published_at": "2025-12-26T16:05:45.000Z",
+          "content_sha256": "46c01aecd8d1ebd1a1ce9e8604fb4957363819885a631b4bc54b0e5cf4e18caf",
+          "lane": "discover",
+          "verdict": null
+        },
+        {
+          "id": "live-77b19eeea22fde2f874b",
+          "url": "https://instagram.com/p/DAQrAWcu8dO/",
+          "title": "\u274cDon\u2019t Do It! \u274c Dry dog food isn\u2019t made to be kept in plastic containers as it won\u2019t stay as fresh as remaining since if the bag it came in. If you must use the plastic container j",
+          "platform": "Instagram",
+          "published_at": "2024-09-23T12:59:43.000Z",
+          "content_sha256": "cb43f10742c3bcc816cc1b5a1f19bff5657520fab12945e9c888d7c0774c341f",
+          "lane": "discover",
+          "verdict": null
+        },
+        {
+          "id": "live-60f50137c1d3687642b0",
+          "url": "https://instagram.com/p/Df2AqNJxN85/",
+          "title": "The BEST thing to give\u2026 #thanksgiving #giving #volunteer #charity #donate",
+          "platform": "Instagram",
+          "published_at": "2026-11-17T13:14:27.000Z",
+          "content_sha256": "8ef05cbfcd814ba3d7cc20e250a2ce263fbdb41d8fdba5849c9a029412ece281",
+          "lane": "discover",
+          "verdict": null
+        },
+        {
+          "id": "live-0a999d5ff8503c113df3",
+          "url": "https://instagram.com/p/DaWJU9wuh1T/",
+          "title": "Want to help homeless folks? Don\u2019t make this mistake #homelessness",
+          "platform": "Instagram",
+          "published_at": "2026-07-03T21:36:40.000Z",
+          "content_sha256": "e2654356cf9e6d60824ff218399f7a3dc88fe8750a1bae7abb521bcf8dfee087",
+          "lane": "discover",
+          "verdict": null
+        },
+        {
+          "id": "live-5ad92c8047b8f4093e99",
+          "url": "https://instagram.com/p/C5RtRxCvYlj/",
+          "title": "Great chef tip \ud83d\ude31\ud83e\udd2f #cookingtips #lifehacks #kitchentips",
+          "platform": "Instagram",
+          "published_at": "2024-04-02T22:58:58.000Z",
+          "content_sha256": "926ca3613e21b7765623f4b57915c0a38101b8bc01cbbb1169414ab8da57e976",
+          "lane": "discover",
+          "verdict": null
+        },
+        {
+          "id": "live-fee18875c0202ee1d230",
+          "url": "https://instagram.com/p/Dau26BPtsRq/",
+          "title": "Some food safety tips to keep you healthy & food borne illness free this summer - from your local food safety freak!",
+          "platform": "Instagram",
+          "published_at": "2026-07-13T12:18:55.000Z",
+          "content_sha256": "6f5273d48cd82f06d16daef3766cc6ec18a225280f0d457bd0050c2b1f12c2ed",
+          "lane": "discover",
+          "verdict": null
+        },
+        {
+          "id": "live-560c8e31ed28636573c0",
+          "url": "https://instagram.com/p/DNxQ9n52rv_/",
+          "title": "How I got free accommodation/ food while traveling Asia & Europe by doing work exchanges on Worldpackers! Some of my favorite memories traveling are these experiences and the peopl",
+          "platform": "Instagram",
+          "published_at": "2025-08-25T07:37:31.000Z",
+          "content_sha256": "3b0d786a8c6f59496d20468dc1566e26d8f318b543867cef948a9ed1265ce0e1",
+          "lane": "discover",
+          "verdict": null
+        },
+        {
+          "id": "live-5298d085981ad758a4d8",
+          "url": "https://instagram.com/p/DWhHMUxibCk/",
+          "title": "Simple food safety tips #foodscience",
+          "platform": "Instagram",
+          "published_at": "2026-03-30T17:45:15.000Z",
+          "content_sha256": "4e946eb9710f4c42de0b56cd2e7d894bfa02bd7e5b0066fd027667c3156a2cb2",
+          "lane": "discover",
+          "verdict": null
+        },
+        {
+          "id": "live-b45351ea07fcf487b1f7",
+          "url": "https://instagram.com/p/DfqI5a6oNLp/",
+          "title": "Some of our best friendships started over a table of rice, soy and veggies.\ud83d\udc99 A few of our volunteers shared some of their go-to conversation starters to help you break the ice at y",
+          "platform": "Instagram",
+          "published_at": "2026-11-12T22:35:05.000Z",
+          "content_sha256": "5bfcac12d7562a265844d15f41065e958aa2a938707bacabb2fd560f6384d237",
+          "lane": "discover",
+          "verdict": null
+        },
+        {
+          "id": "live-c1cf08b6399e48a65cc8",
+          "url": "https://instagram.com/p/Ddl6dTMiphL/",
+          "title": "Would you give $10,000 to something you believe in? Would you ask someone else to join you? I spend a lot of time asking for money and when I mentioned it on my stories the amount ",
+          "platform": "Instagram",
+          "published_at": "2026-09-22T14:08:41.000Z",
+          "content_sha256": "80e558820e51e7a8063ccd557a6a062ba46b5651d03ae54f58fc1fdcb8b4f500",
+          "lane": "discover",
+          "verdict": null
+        },
+        {
+          "id": "live-49d5d2c1c311d051dae9",
+          "url": "https://instagram.com/p/DZFhyMaOJdC/",
+          "title": "you can sign up to volunteer through the @pointapp app or go to @refettorioharlem to learn more \u2764\ufe0f\ud83c\udf7d\ufe0f #newyork #harlem #volunteering #freefood",
+          "platform": "Instagram",
+          "published_at": "2026-06-02T14:16:49.000Z",
+          "content_sha256": "d53fa077caa3146fb235e540b85cfa3a56b8f409d56960aba84c54d5eaa5cdcd",
+          "lane": "discover",
+          "verdict": null
+        }
+      ],
+      "published": [],
+      "accepted_conversations": {},
+      "samples": {},
+      "elapsed_seconds": 432.45,
+      "first_useful_seconds": null,
+      "earlier_spend": 0
+    }
+  ]
+}

@@ -181,6 +181,7 @@ class Project(BaseModel):
     category: str
     audience: str = Field(default="", max_length=240)
     problem: str = Field(default="", max_length=400)
+    problem_source: str | None = Field(default=None, pattern="^(explicit|description_fallback)$")
     features: list[str] = Field(default_factory=list, max_length=8)
     competitors: list[str] = Field(default_factory=list)
     keywords: list[str] = Field(default_factory=list, max_length=50)
@@ -192,6 +193,8 @@ class Project(BaseModel):
         # Preserve existing product/cache identities when no sources are followed.
         if not data.get("followed_sources"):
             data.pop("followed_sources", None)
+        if data.get("problem_source") is None:
+            data.pop("problem_source", None)
         return data
 
     @field_validator("keywords")
@@ -426,11 +429,12 @@ def get_project(project_id: str, request: Request):
 
 
 def preserve_research_diagnostics(report, results):
+    from live_discovery import RUN_DIAGNOSTICS
     previous=results.get('quality_report',{})
     rejected=previous.get('rejected',[])+report.get('rejected',[])
     report['rejected']=list({(row['id'],row['reason']):row for row in rejected}.values())
-    for diagnostic in ('evaluation_failures','missing_verdicts','research_issues','refresh'):
-        if diagnostic in previous:report[diagnostic]=previous[diagnostic]
+    for diagnostic in (*RUN_DIAGNOSTICS,'research_issues','refresh'):
+        if diagnostic in previous and diagnostic!='retrieval':report[diagnostic]=previous[diagnostic]
     if 'retrieval' in previous:
         retrieval=previous['retrieval']
         collections=retrieval.get('native_collections') if isinstance(retrieval,dict) else None
@@ -790,6 +794,42 @@ def structured_product(nodes):
     return {}
 
 
+def structured_publisher_profiles(nodes, url):
+    """Return explicit product, organization and founder identities on the publisher site."""
+    from competitor_accounts import profile
+    host=(urlsplit(url).hostname or '').removeprefix('www.')
+    pending=list(nodes)[:20]
+    profiles=set()
+    for _ in range(40):
+        if not pending:
+            break
+        item=pending.pop(0)
+        if not isinstance(item,dict):
+            continue
+        graph=item.get('@graph')
+        if isinstance(graph,list):
+            pending.extend(graph[:20])
+        kind=item.get('@type',[])
+        kinds={kind} if isinstance(kind,str) else {part for part in kind if isinstance(part,str)} if isinstance(kind,list) else set()
+        if not kinds.intersection({'Organization','Corporation','LocalBusiness','SoftwareApplication','WebApplication','MobileApplication','Product'}):
+            continue
+        owner_url=item.get('url') or ''
+        if not isinstance(owner_url,str) or (urlsplit(urljoin(url,owner_url)).hostname or '').removeprefix('www.')!=host:
+            continue
+        identities=[item]
+        if kinds.intersection({'Organization','Corporation','LocalBusiness'}):
+            founders=item.get('founder')
+            identities.extend(founders[:3] if isinstance(founders,list) else [founders])
+        for owner in identities:
+            if not isinstance(owner,dict):
+                continue
+            same_as=owner.get('sameAs',[])
+            for link in (same_as[:12] if isinstance(same_as,list) else [same_as]):
+                if isinstance(link,str) and profile(link):
+                    profiles.add(link)
+    return sorted(profiles)[:16]
+
+
 def social_profile_image(url, cover, nodes):
     parsed=urlsplit(url)
     host=(parsed.hostname or '').removeprefix('www.')
@@ -875,7 +915,9 @@ def page_metadata(url):
                     "description": description, "url": url, "social_links": sorted(parser.social_links),
                     "method": "google_play_metadata" if parsed.hostname == "play.google.com" else "page_metadata",
                     "details": {"subtitle": parser.subtitle, "headings": parser.headings,
-                                "product": product, "description": product.get("description", ""), "extracted_fields": [key for key,value in product.items() if value]},
+                                "product": product, "description": product.get("description", ""),
+                                "publisher_profiles": structured_publisher_profiles(parser.structured,url),
+                                "extracted_fields": [key for key,value in product.items() if value]},
                     "provenance": {"url": url, "method": "page_metadata"},
                     "icon": safe_asset(cover if parsed.hostname == "play.google.com" else urljoin(url, parser.icon or "/favicon.ico"))}
         finally:

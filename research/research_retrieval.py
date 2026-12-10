@@ -30,13 +30,15 @@ def model_key(project):
     return hashlib.sha256(('problem-model-v5:'+json.dumps(project.model_dump(),sort_keys=True)).encode()).hexdigest()
 
 
-def cached_model(project):
-    with connect() as db:
-        row=db.execute('SELECT data FROM research_models WHERE key=?',(model_key(project),)).fetchone()
+def cached_model(project, db=None):
+    if db is None:
+        with connect() as db:
+            return cached_model(project,db)
+    row=db.execute('SELECT data FROM research_models WHERE key=?',(model_key(project),)).fetchone()
     if row:return json.loads(row[0])
     if getattr(project, 'followed_sources', []):
         # A watchlist change does not require buying the same product understanding again.
-        base=cached_model(project.model_copy(update={'followed_sources': []}))
+        base=cached_model(project.model_copy(update={'followed_sources': []}),db)
         if base:
             return {key:value for key,value in base.items() if not key.startswith(('native_x_query_plan','native_reddit_query_plan'))}
     return None
@@ -53,14 +55,15 @@ _CATEGORY_TERMS = json.loads((_DATA/'category-keywords.json').read_text())
 
 
 def market_cluster(project, model):
-    from product_profile import terms
+    from product_profile import explicit_problem, terms
     understanding = model.get('product_understanding') or {}
-    brief = ' '.join((project.problem, understanding.get('problem',''), understanding.get('job',''), project.description))
+    supplied = explicit_problem(project)
+    brief = ' '.join((supplied, understanding.get('problem',''), understanding.get('job',''), project.description))
     inferred = model.get('problem_cluster')
     # Require concrete overlap with the project evidence. A broad shared
     # audience or a platform name alone cannot create a market.
     if not isinstance(inferred,str) or len(terms(inferred))<2 or len(terms(inferred)&terms(brief))<2:
-        inferred = understanding.get('problem') or project.problem or project.description
+        inferred = supplied or understanding.get('problem') or understanding.get('job') or project.description
     allowed = terms(inferred) - {'desktop','mobile','macos','android','ios','windows','applications','application'}
     words = [word for word in re.findall(r'[a-z][a-z-]{2,}',inferred.lower()) if word in allowed][:8]
     return ' '.join(dict.fromkeys(words)) or ' '.join(re.findall(r'\w+',inferred.lower())[:8]) or 'unspecified workflow'
@@ -221,15 +224,17 @@ def embed(texts,task):
 def retrieval_queries(project):
     """Independent query intent; creative recall must not inherit lead strictness."""
     from product_profile import research_context
-    context=research_context(project)
     model=cached_model(project) or {}
+    context=research_context(project,model)
     topics='; '.join(model.get('adjacent_topics',[])[:8])
     seeds='; '.join(context.get('research_keywords', []) + [s['name'] for s in context.get('followed_sources', []) if s['kind']=='topic'])
     seed_context='\nUser research topics (exploration hints, not confirmed product capabilities): '+seeds if seeds else ''
     return {
         'discover': 'Creative inspiration for audience: '+context['audience']+'\nNiche and product context: '+context['publisher_context']+'\nRelated topics: '+topics+seed_context+'\nEducation, demonstrations, entertaining experiences and routines for this audience.',
         'competitors': 'Products performing this customer job: '+context['product_job']+'\nKnown competitors: '+'; '.join(context['known_competitors'])+'\nPosts demonstrating or promoting competing products.',
-        'conversations': 'Audience: '+context['audience']+'\nUnmet need: '+context['customer_problem']+seed_context+'\nRecent requests for recommendations, frustrations, complaints and workarounds.'}
+        'conversations': 'Audience: '+context['audience']+'\nUnmet need: '+context['customer_problem']
+        +'\nRelated problems: '+'; '.join(context['secondary_problems']+context['problem_groups'])
+        +'\nSupported features: '+'; '.join(context['features'])+seed_context+'\nRecent requests for recommendations, frustrations, complaints and workarounds.'}
 
 
 def shortlist(project,sources,limit=90):
