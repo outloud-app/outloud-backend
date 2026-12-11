@@ -373,7 +373,7 @@ def test_bad_quote_can_retry_with_more_original_text_and_semantic_reasons_are_ke
     asyncio.run(check())
 
 
-def test_expandable_search_reviews_while_collecting_and_delivers_fifteen_fixture_originals():
+def test_expandable_search_reviews_while_collecting_and_delivers_above_the_minimum():
     async def scenario():
         originals = [post(f'post{index}') for index in range(16)]
         review_started = asyncio.Event()
@@ -401,6 +401,8 @@ def test_expandable_search_reviews_while_collecting_and_delivers_fifteen_fixture
             state = json.loads(messages[-1]['content'])
             assert QUOTE not in messages[-1]['content']
             assert state['capacity']['target'] == 15
+            if state['capacity']['qualified'] == 16:
+                return call('submit_results', reason='target_met')
             return call('wait_for_review')
 
         sources = ExpandedSources()
@@ -410,7 +412,7 @@ def test_expandable_search_reviews_while_collecting_and_delivers_fifteen_fixture
         session = ResearchSession({}, model, sources, review_on_acquisition=True, evaluator=Judge())
         report = await session.run()
         assert report['stop_reason'] == 'target_met'
-        assert report['qualified_count'] == 15
+        assert report['qualified_count'] == 16
         assert report['unique_originals'] == 16
         assert report['milestone_seconds'][15] is not None
         assert report['eligible_by_platform'] == {'Reddit': 16}
@@ -707,3 +709,146 @@ def test_worker_reserves_last_model_request_for_qualification():
         assert report['qualified_count'] == 1
 
     asyncio.run(check())
+
+
+def example_intent_plan():
+    return {
+        'product_use': 'Turn invoices into a list of unpaid balances.',
+        'workflow_and_alternatives': 'Owners currently reconcile invoices by spreadsheet.',
+        'problems': [
+            {'id': 'tracking', 'kind': 'direct', 'situation': 'Unsure which invoices remain unpaid',
+             'brief_evidence': 'Tracks unpaid invoices', 'boundary': 'Does not perform collections'},
+            {'id': 'payment', 'kind': 'indirect', 'situation': 'Late payment leaves owners short of cash',
+             'brief_evidence': 'Tracks unpaid invoices', 'boundary': 'Tracking helps prioritize follow-up'},
+            {'id': 'taxes', 'kind': 'unsupported', 'situation': 'Submitting mandatory tax returns',
+             'brief_evidence': 'Tracks unpaid invoices', 'boundary': 'No tax filing feature is stated'},
+        ],
+        'directions': [
+            {'id': 'balance', 'problem_id': 'tracking', 'audience': 'Owners of small consultancies',
+             'intention': 'Find owners uncertain which client invoices are unpaid',
+             'useful_evidence': 'A current failure to reconcile a balance',
+             'natural_language': 'cannot tell which client still owes me'},
+        ],
+    }
+
+
+def test_intent_diagnostic_requires_grounded_plan_and_preserves_query_and_provisional_decisions():
+    from agentic_intent import lead_identifier
+    from agentic_providers import original_key
+
+    class ExaFixture(Sources):
+        async def search_web(self, query, scope, limit=8, community=None):
+            self.calls.append((query, scope))
+            return {'urls': [ROOT], 'communities': ['example'],
+                    'leads': [{'url': ROOT, 'verified': False, 'title': 'Unpaid balances'}],
+                    'executed_query': 'site:reddit.com '+query, 'provider': 'exa'}
+
+    async def check():
+        plan = example_intent_plan()
+        plan['searches'] = [{'query': 'cannot tell which client still owes me', 'scope': 'reddit',
+                             'intent_id': 'balance'}]
+        sources = ExaFixture()
+        session = ResearchSession({'description': 'Tracks unpaid invoices for independent consultancies.'},
+                                  Model(), sources, discovery_only=True)
+        invalid = await session.execute('record_research_plan', json.dumps({'searches': []}))
+        assert invalid['invalid_fields'][0] == {'field': 'product_use', 'type': 'missing'}
+        blocked = await session.execute('search_web', json.dumps(plan['searches'][0]))
+        assert blocked['error'] == 'record_a_grounded_intent_before_searching'
+        assert not sources.calls
+        impossible = {**plan, 'directions': [{**plan['directions'][0], 'problem_id': 'taxes'}]}
+        assert (await session.execute('record_research_plan', json.dumps(impossible)))['error'] == 'unsupported_research_direction'
+
+        result = await session.execute('record_research_plan', json.dumps(plan))
+        assert result['planned_search_outcomes'][0]['leads'][0]['verified'] is False
+        identifier = lead_identifier(original_key(ROOT))
+        assessed = await session.execute('assess_indexed_leads', json.dumps({'decisions': [
+            {'id': identifier, 'disposition': 'promising', 'reason': 'Current invoice reconciliation failure'},
+        ]}))
+        assert assessed['dispositions'] == {'promising': 1}
+        assert session.leads_by_id[identifier]['observations'][0]['intent_id'] == 'balance'
+        assert session.leads_by_id[identifier]['observations'][0]['query'].startswith('site:reddit.com')
+        assert not session.candidates
+        assert 'retrieve_originals' not in session.definitions
+
+    asyncio.run(check())
+
+
+def test_selective_retrieval_skips_irrelevant_indexed_leads_and_keeps_intent_provenance():
+    from agentic_intent import lead_identifier
+    from agentic_providers import original_key
+    other = 'https://reddit.com/r/example/comments/post2/'
+
+    class FixtureSources(Sources):
+        async def search_web(self, query, scope, limit=8, community=None):
+            return {'urls': [ROOT, other], 'communities': ['example'], 'leads': [
+                {'url': url, 'verified': False} for url in (ROOT, other)],
+                'executed_query': query, 'provider': 'exa'}
+
+        async def retrieve_originals(self, urls, expand=False):
+            self.calls.append(urls)
+            assert urls == [ROOT]
+            return [post()], {}
+
+    async def scenario():
+        sources = FixtureSources()
+        session = ResearchSession({'description': 'Tracks unpaid invoices for independent consultancies.'},
+                                  Model(), sources, intent_driven=True)
+        plan = example_intent_plan()
+        plan['searches'] = [{'query': 'uncertain outstanding payment balances', 'scope': 'reddit',
+                             'intent_id': 'balance'}]
+        await session.execute('record_research_plan', json.dumps(plan))
+        await session.execute('assess_indexed_leads', json.dumps({'decisions': [
+            {'id': lead_identifier(original_key(ROOT)), 'disposition': 'uncertain',
+             'reason': 'The excerpt leaves the cause unresolved'},
+            {'id': lead_identifier(original_key(other)), 'disposition': 'irrelevant',
+             'reason': 'This is a product promotion'},
+        ]}))
+        results = await session.execute('retrieve_originals', json.dumps({'urls': [ROOT, other]}))
+        assert results['requested_urls'] == results['retrieved_urls'] == 1
+        assert results['failed_urls'] == {other: 'not_selected_for_original_retrieval'}
+        assert session.source_provenance[post()['id']][-1]['observations'][0]['intent_id'] == 'balance'
+        quality = session.acquisition_quality([], {})
+        assert quality['retrieval_success_rate'] == 1
+        assert quality['acquisition_cost_per_qualified_usd'] is None
+
+    asyncio.run(scenario())
+
+
+def test_qualifies_and_returns_all_one_hundred_originals_within_fixture_budget():
+    class Judge(Model):
+        async def complete(self, messages, tools, *, forced_tool=None):
+            evidence = json.loads(messages[-1]['content'])['originals']
+            return call('record_verdicts', verdicts=[verdict_for(item) for item in evidence])
+
+    async def check():
+        originals = [post(f'post{index}') for index in range(100)]
+        session = ResearchSession({}, Model(call('submit_results', reason='target_met')),
+                                  Sources(), Limits(review_batch=6), evaluator=Judge(),
+                                  review_on_acquisition=True)
+        session.collect(originals)
+        report = await session.run()
+        assert report['stop_reason'] == 'target_met'
+        assert report['qualified_count'] == 100
+        assert len(report['state']['qualified_ids']) == len(report['results']) == 100
+        assert report['qualified_at_seconds'][180] == 100
+        assert report['milestone_seconds'][15] is not None
+
+    asyncio.run(check())
+
+
+def test_live_intent_session_starts_with_one_forced_controller_plan_tool():
+    class Planner(Model):
+        async def complete(self, messages, tools, *, forced_tool=None):
+            if not self.messages:
+                assert forced_tool == 'record_research_plan'
+                assert [item['function']['name'] for item in tools] == ['record_research_plan']
+            return await super().complete(messages, tools, forced_tool=forced_tool)
+
+    controller = Planner(call('record_research_plan', **example_intent_plan()),
+                         call('submit_results', reason='discovery_complete'))
+    session = ResearchSession({'description': 'Tracks unpaid invoices for independent consultancies.'},
+                              controller, Sources(), discovery_only=True)
+    report = asyncio.run(session.run())
+    assert report['stop_reason'] == 'discovery_complete'
+    assert report['request_breakdown']['strategy'] == 2
+    assert report['research_directions'] == ['balance']

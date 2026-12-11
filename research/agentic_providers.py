@@ -157,13 +157,14 @@ class ModelReply(dict):
 
 
 class OpenRouterFreeModel:
-    def __init__(self, client, api_key, model, allowance_path):
+    def __init__(self, client, api_key, model, allowance_path, *, brief_strategy=False):
         if not re.fullmatch(r'[a-z0-9_.-]+/[a-z0-9_.-]+:free', model):
             raise ValueError('An exact OpenRouter :free model ID is required.')
         self.client = client
         self.headers = {'Authorization': 'Bearer ' + api_key}
         self.name = model
         self.allowance_path = allowance_path
+        self.brief_strategy = brief_strategy
         self.allowance = None
         self.usage = {'prompt_tokens': 0, 'completion_tokens': 0, 'reported_responses': 0,
                       'cost_usd': 0.0}
@@ -195,12 +196,13 @@ class OpenRouterFreeModel:
         self.allowance.consume()
         choice = {'type': 'function', 'function': {'name': forced_tool}} if forced_tool else 'auto'
         evaluation = forced_tool == 'record_verdicts'
+        short_call = evaluation or self.brief_strategy or forced_tool=='record_research_plan'
         response = await bounded_request(self.client, 'POST', OPENROUTER+'/chat/completions',
                                          timeout=httpx.Timeout(40, connect=8),
                                          headers=self.headers, json={
             'model': self.name, 'messages': messages, 'tools': tools, 'tool_choice': choice,
             'max_tokens': 2200 if evaluation else 3200, 'temperature': 0.2,
-            'reasoning': {'enabled': False} if evaluation else {'effort': 'low'},
+            'reasoning': {'enabled': False} if short_call else {'effort': 'low'},
             'provider': {'require_parameters': True, 'max_price': {'prompt': 0, 'completion': 0},
                          'allow_fallbacks': False},
         })
@@ -303,7 +305,8 @@ class PublicConversationSources:
             candidates = [item for item in candidates if item['platform'] == 'Reddit'
                           and urlsplit(item['url']).path.split('/')[2].casefold() == community.casefold()]
         communities = list(dict.fromkeys(name.casefold() for name in COMMUNITY_LINK.findall(excerpts)))[:12]
-        return {'urls': [item['url'] for item in candidates], 'leads': candidates, 'communities': communities}
+        return {'urls': [item['url'] for item in candidates], 'leads': candidates, 'communities': communities,
+                'executed_query': query, 'provider': 'exa'}
 
     def capabilities(self):
         return {'exa': {'keyword_search': not self._exa_failure, 'pagination': False,
@@ -402,6 +405,8 @@ def in_community(rows, community):
                             raw=rows.raw, normalized=rows.normalized)
     scoped.receipts = rows.receipts
     scoped.effective_limit = rows.effective_limit
+    scoped.provider = getattr(rows, 'provider', 'apify')
+    scoped.executed_query = getattr(rows, 'executed_query', None)
     scoped.scope_mismatches = len(rows)-len(scoped)
     return scoped
 
@@ -596,6 +601,10 @@ class ApifyPrepaidSearch:
             results = attach_run(normalize(visible_originals(rows), platform, limit), rows, raw)
             results.receipts = [receipt]
             results.effective_limit = effective_limit
+            results.provider = 'apify/'+actor
+            terms = payload.get('searchTerms') or payload.get('targets')
+            results.executed_query = terms[0] if terms else (payload.get('twitterContent')
+                                                             or payload.get('searchQuery') or query)
             if adapter:
                 self.x_health(prefix, started, 'healthy' if results else 'empty')
             return results

@@ -92,7 +92,7 @@ def cached_baseline(project):
 
 async def main(args, api_key, model_name, project, apify_token, evaluator_name=None):
     async with httpx.AsyncClient(timeout=16, follow_redirects=False, trust_env=False) as client:
-        model = OpenRouterFreeModel(client, api_key, model_name, args.allowance_db)
+        model = OpenRouterFreeModel(client, api_key, model_name, args.allowance_db, brief_strategy=not args.probe)
         preflight = await model.preflight()
         if args.probe:
             answer = await model.complete(
@@ -114,17 +114,22 @@ async def main(args, api_key, model_name, project, apify_token, evaluator_name=N
         sources = PublicConversationSources(client, native)
         limits = Limits(duration=args.seconds, model_requests=args.requests)
         session = ResearchSession(project, model, sources, limits,
-                                  review_on_acquisition=True, evaluator=evaluator,
+                                  review_on_acquisition=not args.discovery_only, evaluator=evaluator,
+                                  intent_driven=True, discovery_only=args.discovery_only,
                                   on_progress=lambda event: print(json.dumps(event), file=sys.stderr, flush=True))
         report = await session.run()
         if native:
-            report['provider_usage_after_reconciliation'] = await native.reconcile()
+            reconciled = await native.reconcile()
+            report['provider_usage_after_reconciliation'] = reconciled
+            report['acquisition_quality']['reconciled_cost_per_qualified_usd'] = session.rate(
+                reconciled['receipt_cost_usd'], report['qualified_count'])
         if session.candidates:
             originals = args.output.with_name(args.output.stem+'-originals.json')
             write_report(originals, [{**source, 'acquisition_provenance': session.source_provenance[key]}
                                      for key, source in session.candidates.items()])
             report['originals_artifact'] = str(originals)
-        return {'mode': 'live_conversations', 'preflight': preflight, **report}
+        return {'mode': 'keyless_discovery_only' if args.discovery_only else 'live_conversations',
+                'preflight': preflight, **report}
 
 
 def cli():
@@ -140,6 +145,8 @@ def cli():
     parser.add_argument('--allowance-db', type=Path, default=Path.home()/'.config/outloud/openrouter-requests.sqlite3')
     parser.add_argument('--apify-prepaid-usd', type=Decimal, default=Decimal(0),
                         help='Opt into confirmed unused Apify Free-plan capacity, up to $1.')
+    parser.add_argument('--discovery-only', action='store_true',
+                        help='Run intent-driven keyless Exa discovery without social retrieval.')
     parser.add_argument('--review-on-acquisition', action='store_true',
                         help=argparse.SUPPRESS)
     parser.add_argument('--seconds', type=float, default=420)
@@ -159,6 +166,8 @@ def cli():
             parser.error('Set --apify-prepaid-usd to a value from 0 to 1 with at most six decimal places.')
     except InvalidOperation:
         parser.error('Invalid --apify-prepaid-usd.')
+    if args.discovery_only and (not args.public_brief or prepaid):
+        parser.error('--discovery-only requires a public brief and zero prepaid acquisition.')
     if prepaid and not args.public_brief:
         parser.error('--apify-prepaid-usd requires --public-brief.')
     if args.cached_baseline:
