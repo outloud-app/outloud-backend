@@ -332,6 +332,9 @@ class ResearchSession:
     def seconds(self):
         return time.monotonic() - self.started
 
+    def tool_calls_used(self):
+        return len(self.trace)
+
     def state(self):
         return {
             'target': MINIMUM_CONVERSATIONS, 'qualified': len(self.qualified),
@@ -346,7 +349,7 @@ class ResearchSession:
             'seconds_remaining': round(max(0, self.limits.duration-self.seconds()), 2),
             'local_account_requests_remaining': self.model.remaining(),
             'session_requests_remaining': max(0, self.limits.model_requests-self.requests),
-            'tool_calls_remaining': max(0, self.limits.tool_calls-len(self.trace)),
+            'tool_calls_remaining': max(0, self.limits.tool_calls-self.tool_calls_used()),
             'prepaid_usd_remaining': self.capacity(), 'provider_errors': dict(self.errors),
             'unavailable': self.sources.unavailable,
             'provider_capabilities': self.sources.capabilities() if hasattr(self.sources, 'capabilities') else {},
@@ -757,7 +760,7 @@ class ResearchSession:
         return self.state()
 
     async def execute(self, name, raw_arguments, *, trigger=None):
-        if len(self.trace)>=self.limits.tool_calls:
+        if self.tool_calls_used()>=self.limits.tool_calls:
             return {'error': 'tool_call_limit'}
         definitions = TOOL_DEFINITIONS if trigger == 'acquisition' else self.definitions
         entry = {'tool': name if name in definitions else 'unknown', 'at_seconds': round(self.seconds(), 3)}
@@ -824,7 +827,7 @@ class ResearchSession:
 
     async def review_worker(self):
         while self.pending() and self.requests_left() and not self.fatal and not self.discovery_only:
-            if len(self.trace)>=self.limits.tool_calls:
+            if self.tool_calls_used()>=self.limits.tool_calls:
                 return
             ids = sorted(self.pending(), key=lambda key: (self.review_attempts[key],
                          key not in self.review_priority, not any(
@@ -899,7 +902,7 @@ class ResearchSession:
         empty_turn = False
         instruction = None
         while True:
-            if len(self.trace)>=self.limits.tool_calls:
+            if self.tool_calls_used()>=self.limits.tool_calls:
                 return 'tool_call_limit'
             if self.review_on_acquisition and self.pending() and self.limits.duration-self.seconds()<=self.review_window():
                 return 'evaluation_capacity_reserved'
@@ -938,7 +941,7 @@ class ResearchSession:
                 self.last_observation = {'parallel_outcomes': outcomes[-4:]}
                 continue
             for function in functions:
-                if len(self.trace)>=self.limits.tool_calls:
+                if self.tool_calls_used()>=self.limits.tool_calls:
                     return 'tool_call_limit'
                 self.last_observation = await self.execute(function['name'], function.get('arguments'))
                 if self.submitted is not None:

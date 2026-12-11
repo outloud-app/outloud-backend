@@ -532,6 +532,10 @@ class ApifyPrepaidSearch:
                       *os.getenv('OUTLOUD_X_FALLBACK_COLLECTORS', '').split(','), 'apidojo']
         self.x_search_adapters = list(dict.fromkeys(name.strip() for name in configured
             if name.strip() in {'apidojo', 'raven', 'atomus', 'scrapesmith', 'xquik'}))
+        if self.unfiltered:
+            # The previous run verified that this channel returned demo records without post identities.
+            self.x_search_adapters.remove('apidojo')
+            self.paused['apidojo~twitter-scraper-lite'] = 'demo_only_previous_run'
 
     def capabilities(self):
         return {'apify': {'reddit_search': True, 'scoped_reddit_search': True,

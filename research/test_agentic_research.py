@@ -997,6 +997,47 @@ def test_unfiltered_result_delivery_has_no_hundred_result_ceiling():
     assert all(row['retrieval_status'] == 'original_route_unavailable' for row in report['results'])
 
 
+def test_unfiltered_repeat_feedback_preserves_tool_budget_for_a_different_search():
+    from agentic_unfiltered import UnfilteredResearchSession
+
+    sources = Sources()
+    first = call('search_reddit', query='find applications without users', limit=4)
+    repeat = call('search_reddit', query='applications without users find', limit=4)
+
+    def adapt(messages):
+        state = json.loads(messages[-1]['content'])
+        assert 'one new customer situation' in state['instruction']
+        assert state['state']['tool_calls_remaining'] == 1
+        assert [t['arguments']['query'] for t in state['recent_searches']] == ['find applications without users']
+        assert state['blocked_repeats'] == [{'tool': 'search_reddit', 'query': 'applications without users find',
+                                             'community': None, 'reason': 'duplicate_operation'}]
+        return call('search_web', query='I keep sending cold emails and nobody replies', scope='reddit')
+
+    model = Model(first, repeat, adapt)
+    report = asyncio.run(UnfilteredResearchSession({}, model, sources, Limits(tool_calls=2)).run())
+    assert len(sources.calls) == report['tool_calls_used'] == 2
+    assert report['blocked_repeat_searches'] == 1
+    assert len(report['trace']) == 3
+    assert report['funnel']['distinct_results'] == 1
+
+
+def test_demo_x_adapter_is_paused_only_for_unfiltered_experiments(monkeypatch):
+    from decimal import Decimal
+    from agentic_providers import ApifyPrepaidSearch, PublicConversationSources
+    from agentic_unfiltered import UnfilteredResearchSession
+
+    monkeypatch.setenv('OUTLOUD_X_COLLECTOR', 'apidojo')
+    monkeypatch.delenv('OUTLOUD_X_FALLBACK_COLLECTORS', raising=False)
+    filtered = ApifyPrepaidSearch(None, 'test-token', Decimal('.10'))
+    unfiltered = ApifyPrepaidSearch(None, 'test-token', Decimal('.10'), unfiltered=True)
+    assert filtered.x_search_adapters == ['apidojo']
+    assert unfiltered.x_search_adapters == []
+    assert unfiltered.capabilities()['apify']['paused_operations']['apidojo~twitter-scraper-lite'] == 'demo_only_previous_run'
+    session = UnfilteredResearchSession({}, Model(), PublicConversationSources(None, unfiltered, unfiltered=True))
+    assert 'search_x' not in session.definitions
+    assert 'search_web' in session.definitions
+
+
 def test_unfiltered_replay_includes_historical_rejections_and_matches_original_identity():
     from agentic_unfiltered import replay_discovery
 
