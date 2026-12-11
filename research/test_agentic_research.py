@@ -2,12 +2,14 @@
 import asyncio
 from datetime import datetime, timedelta, timezone
 import json
+from pathlib import Path
+import runpy
 
 import httpx
 import pytest
 
 from agentic_providers import DEFAULT_MODEL, FreeModelAllowance, OpenRouterFreeModel, ProviderFailure, reddit_posts
-from agentic_research import Limits, ResearchSession
+from agentic_research import Limits, ResearchSession, WebSearch
 
 ROOT = 'https://reddit.com/r/example/comments/post1/'
 FRESH = datetime.now(timezone.utc)-timedelta(days=1)
@@ -622,6 +624,114 @@ def test_settlement_reclaims_capacity_but_parallel_starts_cannot_overreserve():
     asyncio.run(check())
 
 
+def test_unfiltered_budget_keeps_gross_exposure_when_receipts_change():
+    from decimal import Decimal
+    from agentic_providers import ApifyPrepaidSearch
+
+    async def check():
+        starts = []
+        receipt_cost = .04
+        pricing = {'startedAt': '2026-01-01T00:00:00Z', 'pricingModel': 'PAY_PER_EVENT'}
+
+        async def handle(request):
+            path = request.url.path
+            if path.endswith('/limits'):
+                return httpx.Response(200, json={'data': {'limits': {'maxMonthlyUsageUsd': 5},
+                                                          'current': {'monthlyUsageUsd': 0}}})
+            if path == '/v2/acts/unbounded':
+                return httpx.Response(200, json={'data': {'pricingInfos': [{**pricing, 'pricingModel': 'PAY_PER_RESULT'}]}})
+            if path == '/v2/acts/fixture':
+                return httpx.Response(200, json={'data': {'pricingInfos': [pricing]}})
+            if request.method == 'POST':
+                starts.append(request.url.params['maxTotalChargeUsd'])
+                sequence = str(len(starts))
+                return httpx.Response(201, json={'data': {'id': 'run'+sequence, 'defaultDatasetId': 'data'+sequence,
+                                                         'status': 'SUCCEEDED', 'usageTotalUsd': .01}})
+            if '/actor-runs/' in path:
+                return httpx.Response(200, json={'data': {'id': path.rsplit('/', 1)[-1], 'status': 'SUCCEEDED',
+                                                         'usageTotalUsd': receipt_cost}})
+            return httpx.Response(200, json=[])
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+            adapter = ApifyPrepaidSearch(client, 'test-token', Decimal('.19'), unfiltered=True)
+            with pytest.raises(ProviderFailure, match='actor_charge_cap_unverified'):
+                await adapter.run_dataset('unbounded', 'fixture', .06, {}, 1, 'Reddit')
+            for _ in range(2):
+                await adapter.run_dataset('fixture', 'fixture', .06, {}, 1, 'Reddit')
+            with pytest.raises(ProviderFailure, match='experiment_reservation_limit'):
+                await adapter.run_dataset('fixture', 'fixture', .06, {}, 1, 'Reddit')
+            assert starts == ['0.06', '0.06']
+            assert adapter.usage()['receipt_cost_usd'] == .02
+            revised = await adapter.reconcile()
+            assert revised['gross_reserved_usd'] == .12
+            assert revised['receipt_cost_usd'] == .08
+            assert revised['financial_headroom_usd'] == .038
+            assert await adapter.reconcile() == revised
+            receipt_cost = .03
+            assert await adapter.reconcile() == revised
+
+    asyncio.run(check())
+
+
+def test_exa_scoped_community_alias_and_session_cap(monkeypatch):
+    from agentic_providers import PublicConversationSources
+
+    monkeypatch.setattr('agentic_providers.reserve_exa_search', lambda: None)
+    args = WebSearch(query='how do you track missing deliveries', scope='communities', community='example')
+    assert args.scope == 'reddit'
+    assert WebSearch(query=args.query, scope='communities').scope == 'communities'
+    with pytest.raises(ValueError):
+        WebSearch(query=args.query, scope='reddit', community='example/../../')
+
+    async def check():
+        submitted = []
+
+        def handle(request):
+            submitted.append(json.loads(request.content)['params']['arguments'])
+            return httpx.Response(200, json={'jsonrpc': '2.0', 'id': 1, 'result': {
+                'content': [{'type': 'text', 'text': '{"results": []}'}]}})
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+            sources = PublicConversationSources(client, unfiltered=True, exa_limit=1)
+            await sources.search_web(args.query, args.scope, community=args.community)
+            with pytest.raises(ProviderFailure, match='experiment_search_limit'):
+                await sources.search_web('different customer situation', 'reddit')
+        assert len(submitted) == 1
+        assert submitted[0]['query'] == 'site:reddit.com/r/example '+args.query
+        assert submitted[0]['includeDomains'] == ['reddit.com']
+
+    asyncio.run(check())
+
+
+def test_desktop_benchmark_context_matches_launched_and_unlaunched_projects():
+    from app import Project
+
+    root = Path(__file__).resolve().parents[1]
+    desktop_context = runpy.run_path(str(root/'scripts/research/verify-agentic.py'))['desktop_research_context']
+    payload = {'name': 'Stockroom Notes', 'platform': 'Web', 'status': 'unlaunched', 'url': '',
+               'description': 'Keep a shared record of stock counts and handoffs across shop shifts.',
+               'category': 'other', 'audience': 'Independent shop managers and stockroom staff.',
+               'keywords': ['stock count', 'inventory', 'shift handoff'], 'competitors': [], 'followed_sources': []}
+    assert desktop_context(payload) == Project.model_validate(payload).model_dump(mode='json')
+    assert desktop_context(payload)['problem'] == '' and desktop_context(payload)['features'] == []
+    with pytest.raises(ValueError, match='macOS ResearchBrief fields'):
+        desktop_context({**payload, 'problem': 'Manually supplied benchmark context'})
+    with pytest.raises(ValueError, match='requires an audience and research keywords'):
+        desktop_context({**payload, 'keywords': []})
+
+    launched = {**payload, 'status': 'launched', 'url': 'https://example.com/stockroom'}
+    metadata = {'source_url': launched['url'], 'metadata': {
+        'description': 'Keep a shared record of stock counts across shop shifts.',
+        'details': {'headings': ['Shift notes and register handoffs']}}}
+    context = desktop_context(launched, metadata)
+    assert context['description'].startswith(launched['description'])
+    assert 'Publisher details' in context['description']
+    assert 'Shift notes and register handoffs' in context['description']
+    assert context['problem'] == '' and context['features'] == []
+    with pytest.raises(ValueError, match='must belong to this launched desktop project'):
+        desktop_context(payload, metadata)
+
+
 def test_cancelled_actor_remains_reserved_until_receipt_reconciles():
     from decimal import Decimal
     from agentic_providers import ApifyPrepaidSearch
@@ -1008,7 +1118,7 @@ def test_unfiltered_repeat_feedback_preserves_tool_budget_for_a_different_search
         state = json.loads(messages[-1]['content'])
         assert 'one new customer situation' in state['instruction']
         assert state['state']['tool_calls_remaining'] == 1
-        assert [t['arguments']['query'] for t in state['recent_searches']] == ['find applications without users']
+        assert [t['query'] for t in state['recent_searches']] == ['find applications without users']
         assert state['blocked_repeats'] == [{'tool': 'search_reddit', 'query': 'applications without users find',
                                              'community': None, 'reason': 'duplicate_operation'}]
         return call('search_web', query='I keep sending cold emails and nobody replies', scope='reddit')

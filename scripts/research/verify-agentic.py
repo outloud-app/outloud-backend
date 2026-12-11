@@ -22,9 +22,23 @@ from agentic_providers import (ApifyPrepaidSearch, DEFAULT_MODEL, OpenRouterFree
                                ProviderFailure, PublicConversationSources)
 from agentic_research import Limits, ResearchSession, TOOL_DEFINITIONS, tool
 from app import Project
+from product_profile import research_project
 
 
 CONFIG = Path.home()/'.config/outloud/research.env'
+DESKTOP_FIELDS = {'name', 'platform', 'status', 'url', 'description', 'category', 'audience',
+                  'keywords', 'competitors', 'followed_sources'}
+
+
+def desktop_research_context(payload, publisher=None):
+    if set(payload) != DESKTOP_FIELDS:
+        raise ValueError('Expected precisely the macOS ResearchBrief fields.')
+    project = Project.model_validate(payload)
+    if not project.audience or not project.keywords:
+        raise ValueError('Ordinary desktop onboarding requires an audience and research keywords.')
+    if publisher and (project.status != 'launched' or publisher['source_url'] != project.url):
+        raise ValueError('Publisher metadata must belong to this launched desktop project.')
+    return research_project(project, publisher['metadata'] if publisher else None).model_dump(mode='json')
 
 
 def private_config():
@@ -115,7 +129,7 @@ async def main(args, api_key, model_name, project, apify_token, evaluator_name=N
                   if args.apify_prepaid_usd else None)
         if native:
             preflight['apify'] = await native.preflight()
-        sources = PublicConversationSources(client, native, unfiltered=args.unfiltered)
+        sources = PublicConversationSources(client, native, unfiltered=args.unfiltered, exa_limit=args.exa_searches)
         limits = Limits(duration=args.seconds, model_requests=args.requests)
         if args.unfiltered:
             from agentic_unfiltered import UnfilteredResearchSession
@@ -123,6 +137,7 @@ async def main(args, api_key, model_name, project, apify_token, evaluator_name=N
             session = UnfilteredResearchSession(project, model, sources, limits,
                 on_progress=lambda event: print(json.dumps(event), file=sys.stderr, flush=True))
             report = await session.run()
+            report['exa_searches'] = sources.exa_searches
             if native:
                 reconciled = await native.reconcile()
                 report['provider_usage_after_reconciliation'] = reconciled
@@ -172,6 +187,9 @@ def cli():
                         help='Run intent-driven keyless Exa discovery without social retrieval.')
     parser.add_argument('--unfiltered', action='store_true',
                         help='Expose all eligible Conversations search evidence with automatic original retrieval.')
+    parser.add_argument('--desktop-brief', action='store_true', help='Use the macOS ResearchBrief payload and Backend defaults.')
+    parser.add_argument('--publisher-metadata', type=Path, help='Use frozen publisher metadata from the desktop extraction path.')
+    parser.add_argument('--exa-searches', type=int, help='Cap the number of Exa calls during this experiment.')
     parser.add_argument('--review-on-acquisition', action='store_true',
                         help=argparse.SUPPRESS)
     parser.add_argument('--exa-basic', action='store_true', help='Use the basic hosted tool for Exa control comparisons.')
@@ -189,6 +207,10 @@ def cli():
         parser.error('--output is required for experiment and comparison runs.')
     if args.unfiltered and (not args.public_brief or args.discovery_only or args.review_on_acquisition):
         parser.error('--unfiltered requires a public brief and cannot be combined with another controller mode.')
+    if (args.desktop_brief and not args.unfiltered) or (args.publisher_metadata and not args.desktop_brief):
+        parser.error('Desktop payloads require --unfiltered, and publisher metadata requires --desktop-brief.')
+    if args.exa_searches is not None and (not args.unfiltered or not 1 <= args.exa_searches <= 60):
+        parser.error('--exa-searches requires an unfiltered run and a cap between 1 and 60.')
     if args.markdown and not (args.unfiltered or args.replay_unfiltered):
         parser.error('--markdown is available for unfiltered live and replay reports.')
     if args.replay_unfiltered:
@@ -296,12 +318,19 @@ def cli():
         print(args.output)
         return 0
     project = None
+    context_start = time.monotonic()
+    publisher = None
     if args.public_brief:
         brief = args.public_brief.read_text()
-        validated = Project.model_validate_json(brief)
-        project = json.loads(brief) if args.unfiltered else validated.model_dump(
-            include={'name', 'description', 'url', 'category', 'platform', 'audience', 'features',
-                     'problem', 'competitors', 'followed_sources'})
+        if args.desktop_brief:
+            publisher = json.loads(args.publisher_metadata.read_text()) if args.publisher_metadata else None
+            project = desktop_research_context(json.loads(brief), publisher)
+        else:
+            validated = Project.model_validate_json(brief)
+            project = json.loads(brief) if args.unfiltered else validated.model_dump(
+                include={'name', 'description', 'url', 'category', 'platform', 'audience', 'features',
+                         'problem', 'competitors', 'followed_sources'})
+    context_seconds = time.monotonic()-context_start
     try:
         report = asyncio.run(main(args, api_key, model_name, project, apify_token, evaluator_name))
     except (ProviderFailure, httpx.HTTPError, ValueError, KeyError, TypeError) as error:
@@ -309,6 +338,13 @@ def cli():
         write_report(args.output, {'status': 'blocked', 'reason': reason, 'model': model_name})
         print(reason, file=sys.stderr)
         return 2
+    if args.desktop_brief:
+        metadata_seconds = (publisher or {}).get('metadata_extraction_seconds', 0)
+        report['onboarding'] = {'metadata_extraction_seconds': metadata_seconds,
+                                'context_preparation_seconds': round(context_seconds, 6),
+                                'research_context': project}
+        if 'duration_seconds' in report:
+            report['onboarding']['end_to_end_seconds'] = round(metadata_seconds+time.monotonic()-context_start, 3)
     write_report(args.output, report)
     if args.markdown and 'funnel' in report:
         from agentic_unfiltered import evidence_markdown

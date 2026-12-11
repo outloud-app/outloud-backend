@@ -312,10 +312,12 @@ class PublicConversationSources:
     unavailable = {'X original retrieval': 'No authorized original X adapter in this run.',
                    'Apify and Gemini': 'Metered calls are disabled for the zero-spend experiment.'}
 
-    def __init__(self, client, native=None, *, unfiltered=False):
+    def __init__(self, client, native=None, *, unfiltered=False, exa_limit=None):
         self.client = client
         self.native = native
         self.unfiltered = unfiltered
+        self.exa_limit = exa_limit
+        self.exa_searches = 0
         self.unavailable = dict(self.unavailable)
         if native:
             self.unavailable.pop('X original retrieval')
@@ -328,6 +330,9 @@ class PublicConversationSources:
     async def search_web(self, query, scope, limit=8, community=None, *, diagnostics=False, advanced=True):
         if self._exa_failure:
             raise self._exa_failure
+        if self.exa_limit is not None and self.exa_searches >= self.exa_limit:
+            raise ProviderFailure('exa', 'experiment_search_limit')
+        self.exa_searches += 1
         await asyncio.to_thread(reserve_exa_search)
         objective = 'Find original recent audience conversations and relevant public communities.'
         platform = 'X' if scope=='x' else 'Reddit'
@@ -383,7 +388,9 @@ class PublicConversationSources:
 
     def capabilities(self):
         return {'exa': {'keyword_search': not self._exa_failure, 'pagination': False,
-                        'max_results': 12, 'indexed_date_filter': True, 'verified_dates': False},
+                        'max_results': 12, 'indexed_date_filter': True, 'verified_dates': False,
+                        'session_searches_remaining': None if self.exa_limit is None else
+                        max(0, self.exa_limit-self.exa_searches)},
                 'reddit_public': {'keyword_search': not self._reddit_failure, 'direct_urls': not self._reddit_failure,
                                   'comments': not self._reddit_failure, 'max_results': 20,
                                   'status': self._reddit_failure.status if self._reddit_failure else 'unchecked'},
@@ -522,6 +529,8 @@ class ApifyPrepaidSearch:
         self.headers = {'Authorization': 'Bearer '+token}
         self.owner = hashlib.sha256(token.encode()).hexdigest()
         self.limit = micros(prepaid_usd)
+        self.headroom = min(50_000, self.limit//5) if unfiltered else 0
+        self.verified_actor_caps = set()
         self.audit_id = 'agentic-'+uuid.uuid4().hex
         self.started_run_or_reserved = False
         self.runs = {}
@@ -572,30 +581,58 @@ class ApifyPrepaidSearch:
                 """, (self.audit_id,)).fetchone()
 
     def remaining_usd(self):
-        actual, outstanding, _ = self.totals()
-        return max(0, self.limit-actual-outstanding)/1_000_000
+        actual, outstanding, gross = self.totals()
+        exposure = max(gross, actual+outstanding) if self.unfiltered else actual+outstanding
+        return max(0, self.limit-self.headroom-exposure)/1_000_000
 
     def usage(self):
         actual, outstanding, gross = self.totals()
         return {'receipt_cost_usd': actual/1_000_000, 'outstanding_reservations_usd': outstanding/1_000_000,
                 'gross_reserved_usd': gross/1_000_000,
-                'prepaid_remaining_usd': max(0, self.limit-actual-outstanding)/1_000_000,
+                'prepaid_remaining_usd': self.remaining_usd(), 'financial_headroom_usd': self.headroom/1_000_000,
                 'external_runs': dict(self.runs)}
 
     async def request(self, method, path, *, seconds, **kwargs):
         return await bounded_request(self.client, method, self.base_url+path, headers=self.headers,
                                      timeout=httpx.Timeout(seconds, connect=min(5, seconds)), **kwargs)
 
+    async def verify_charge_cap(self, actor):
+        if actor in self.verified_actor_caps:
+            return
+        response = await self.request('GET', '/acts/'+actor, seconds=5)
+        check_status(response, 'apify')
+        now = datetime.now(timezone.utc)
+        effective = []
+        for version in response.json()['data'].get('pricingInfos') or []:
+            try:
+                start = datetime.fromisoformat(version['startedAt'].replace('Z', '+00:00'))
+                if start <= now:
+                    effective.append((start, version))
+            except (KeyError, TypeError, ValueError, AttributeError):
+                continue
+        price = max(effective, key=lambda item: item[0])[1] if effective else {}
+        event_price = price.get('pricingPerEvent') or {}
+        if (price.get('pricingModel') != 'PAY_PER_EVENT'
+                or price.get('isPPEPlatformUsagePaidByUser') is True
+                or event_price.get('isPPEPlatformUsagePaidByUser') is True):
+            self.paused[actor] = 'actor_charge_cap_unverified'
+            raise ProviderFailure('apify', self.paused[actor])
+        self.verified_actor_caps.add(actor)
+
     async def run_dataset(self, actor, purpose, cap, payload, limit, platform):
         async with self.slots, asyncio.timeout(NATIVE_TIMEOUT):
             if actor in self.paused:
                 raise ProviderFailure('apify', self.paused[actor])
             ceiling = micros(Decimal(str(cap)))
-            actual, outstanding, _ = self.totals()
-            if actual+outstanding+ceiling > self.limit:
+            actual, outstanding, gross = self.totals()
+            exposure = max(gross, actual+outstanding) if self.unfiltered else actual+outstanding
+            if exposure+ceiling+self.headroom > self.limit:
                 raise ProviderFailure('apify', 'experiment_reservation_limit')
+            if self.unfiltered:
+                await self.verify_charge_cap(actor)
             capacity = await self.preflight()
-            if Decimal(str(capacity['account_remaining_usd'])) < Decimal(str(cap)) + Decimal(outstanding)/1_000_000:
+            delayed = max(0, exposure-actual) if self.unfiltered else outstanding
+            if micros(Decimal(str(capacity['account_remaining_usd']))) < ceiling+delayed+self.headroom:
                 raise ProviderFailure('apify', 'prepaid_allowance_unverified_or_insufficient')
             with spend_scope(lane='conversations', audit_project=self.audit_id):
                 try:
@@ -630,7 +667,7 @@ class ApifyPrepaidSearch:
                     self.runs[run_id] = run['status']
                     if run['status'] not in APIFY_TERMINAL:
                         await asyncio.sleep(0.25)
-            settle_run(run_id, self.owner, run)
+            settle_run(run_id, self.owner, run, refresh=self.unfiltered)
             if run['status'] not in ('SUCCEEDED', 'TIMED-OUT'):
                 raise ProviderFailure('apify', 'run_'+run['status'].lower())
             if platform == 'X' and X_UPSTREAM_WARNING.search(str(run.get('statusMessage', ''))):
@@ -670,6 +707,8 @@ class ApifyPrepaidSearch:
         adapters = self.x_search_adapters if platform == 'X' else [None]
         for adapter in adapters[:2]:
             actor, prefix, cap = collector(platform, x_adapter=adapter)
+            if self.unfiltered and platform == 'Reddit':
+                cap = .06
             started = time.time()
             if adapter and (health := self.x_health(prefix)) and health[2] > started:
                 self.paused[actor] = 'cached_upstream_unavailable'
@@ -708,7 +747,7 @@ class ApifyPrepaidSearch:
                    'crawlCommentsPerPost': False, 'aiAnalysis': False}
         try:
             rows, raw, receipt = await self.run_dataset('harshmaur~reddit-scraper', 'native-reddit-community',
-                                                       .10, payload, limit, 'Reddit')
+                                                       .06 if self.unfiltered else .10, payload, limit, 'Reddit')
         except ConversationUnavailable as error:
             raise ProviderFailure('apify', type(error).__name__) from None
         results = self.search_rows(rows, raw, 'Reddit', limit)
@@ -730,7 +769,7 @@ class ApifyPrepaidSearch:
 
         async def fetch(platform, batch):
             if platform == 'Reddit':
-                actor, cap = 'harshmaur~reddit-scraper', .10
+                actor, cap = 'harshmaur~reddit-scraper', .06 if self.unfiltered else .10
                 payload = {'startUrls': [{'url': url} for url in batch], 'maxPostsCount': 1,
                            'includeNSFW': False, 'aiAnalysis': False,
                            'crawlCommentsPerPost': expand, 'maxCommentsPerPost': 3 if expand else 0,
@@ -760,13 +799,15 @@ class ApifyPrepaidSearch:
 
     async def reconcile(self):
         pending_runs = []
-        if self.runs:
+        if self.unfiltered:
+            pending_runs = [(run_id,) for run_id in self.runs]
+        elif self.runs:
             with closing(sqlite3.connect(budget_path(), timeout=1)) as db:
                 pending_runs = db.execute('''SELECT r.run_id FROM apify_budget_runs r
                     JOIN provider_spend s ON r.reservation=s.id
                     WHERE s.audit_project=? AND r.actual IS NULL ORDER BY s.reserved DESC LIMIT 2''',
                     (self.audit_id,)).fetchall()
-        for run_id, in pending_runs:
+        async def refresh(run_id):
             try:
                 async with asyncio.timeout(3):
                     response = await self.request('GET', '/actor-runs/'+run_id, seconds=3)
@@ -774,9 +815,11 @@ class ApifyPrepaidSearch:
                     receipt = response.json()['data']
                     if receipt.get('id') == run_id:
                         self.runs[run_id] = receipt['status']
-                        settle_run(run_id, self.owner, receipt)
+                        settle_run(run_id, self.owner, receipt, refresh=self.unfiltered)
             except (ProviderFailure, httpx.HTTPError, TimeoutError, KeyError, ValueError):
-                continue
+                return
+        for start in range(0, len(pending_runs), 4):
+            await asyncio.gather(*(refresh(run_id) for run_id, in pending_runs[start:start+4]))
         return self.usage()
 
 

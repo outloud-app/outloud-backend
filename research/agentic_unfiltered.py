@@ -26,8 +26,11 @@ Choose different situations and communities independently. Search with Exa (sear
 natural-language phrasing is useful, especially when native search is slow, empty, repetitive,
 or dominated by promotions. On native search, use a few distinctive customer words. After a
 weak result, investigate a different failed attempt, question, audience community or provider.
-Search history is feedback. Never replay a previous batch, swap the same words, or increase the
-limit on an unproductive query. Make one materially different search after blocked repeats.
+Compare each proposed purpose to the recent search outcomes. Explore a different supported job,
+workflow stage, obstacle, or workaround when the latest attempts cluster around one situation.
+For a narrow product, investigate different manifestations of that situation. Deepen a productive
+direction when the evidence justifies it. A paraphrase is the same investigation. After blocked
+repeats, make one materially different call instead of replaying the previous batch.
 Use returned examples to see where the search missed the customer problem.
 
 Every eligible result remains visible. The runner attempts authorized original retrieval in
@@ -68,6 +71,17 @@ class UnfilteredResearchSession(ResearchSession):
         self.retrieval_trace = []
         self.blocked_repeat_count = 0
         self.search_feedback_start = 0
+        self.first_indexed_seconds = None
+        self.verify_milestones = {}
+        self.verified_original_count = 0
+
+    def attach_original(self, entry, original, status):
+        if entry['original'] is None:
+            self.verified_original_count += 1
+            if self.verified_original_count in (1, 5, 10, 15):
+                self.verify_milestones[str(self.verified_original_count)] = round(self.seconds(), 3)
+        entry['original'] = original
+        entry['retrieval_status'] = status
 
     def record_search_row(self, source, event, exclusions, *, indexed):
         key = original_key(source.get('url'))
@@ -95,11 +109,12 @@ class UnfilteredResearchSession(ResearchSession):
             entry['searches'].append(event)
         if indexed and entry['indexed'] is None:
             entry['indexed'] = {**source, 'verified': False, 'freshness_hint': status}
+            if self.first_indexed_seconds is None:
+                self.first_indexed_seconds = round(self.seconds(), 3)
             if entry['original'] is None:
                 self.original_queue.append(key)
         elif not indexed:
-            entry['original'] = source
-            entry['retrieval_status'] = 'retrieved_in_search'
+            self.attach_original(entry, source, 'retrieved_in_search')
         return entry['id']
 
     def observe_indexed(self, found, event):
@@ -168,8 +183,7 @@ class UnfilteredResearchSession(ResearchSession):
                     continue
                 original = originals.get(key)
                 if original and checked_original(original):
-                    entry['original'] = original
-                    entry['retrieval_status'] = 'retrieved'
+                    self.attach_original(entry, original, 'retrieved')
                 elif original and freshness(original.get('published_at'), datetime.now(timezone.utc)) == 'stale':
                     entry['retrieval_status'] = 'stale_original'
                     entry['excluded_original'] = original
@@ -177,6 +191,10 @@ class UnfilteredResearchSession(ResearchSession):
                     entry['retrieval_status'] = 'malformed_original'
                 else:
                     entry['retrieval_status'] = failures.get(entry['url'], 'missing_original')
+            if self.on_progress:
+                self.on_progress({'tool': 'original_retrieval', 'at_seconds': attempt['at_seconds'],
+                                  'outcome': {'verified_originals': self.verified_original_count,
+                                              'requested_urls': len(urls)}})
 
     async def dispatch(self, name, arguments):
         if name == 'submit_results':
@@ -195,6 +213,7 @@ class UnfilteredResearchSession(ResearchSession):
 
     def state(self):
         return {'target': MINIMUM_CONVERSATIONS, 'distinct_results': len(self.entries),
+                'verified_originals': self.verified_original_count,
                 'retrieval_statuses': dict(Counter(row['retrieval_status'] for row in self.entries.values())),
                 'provider_capabilities': self.sources.capabilities() if hasattr(self.sources, 'capabilities') else {},
                 'provider_errors': dict(self.errors), 'seconds_remaining': max(0, self.limits.duration-self.seconds()),
@@ -212,6 +231,14 @@ class UnfilteredResearchSession(ResearchSession):
                              'retrieval_status': row['retrieval_status']})
         searches = search_trace(self.trace)
         recent = [turn for turn in searches if turn.get('outcome', {}).get('error') not in BLOCKED_REPEATS]
+        history = []
+        for turn in recent[-8:]:
+            args, result = turn.get('arguments', {}), turn.get('outcome', {})
+            history.append({'tool': turn['tool'], 'query': result.get('executed_query') or args.get('query'),
+                            'purpose': args.get('purpose'), 'scope': args.get('scope'), 'community': args.get('community'),
+                            'new_results': result.get('unique_added'), 'error': result.get('error')})
+        previous_purposes = list(dict.fromkeys(turn.get('arguments', {}).get('purpose') for turn in recent
+                                              if turn.get('arguments', {}).get('purpose')))
         blocked = [turn for turn in search_trace(self.trace[self.search_feedback_start:])
                    if turn.get('outcome', {}).get('error') in BLOCKED_REPEATS]
         self.search_feedback_start = len(self.trace)
@@ -221,11 +248,10 @@ class UnfilteredResearchSession(ResearchSession):
                            'query when the prior native search produced no useful leads. Change more than word order or limit.')
         return [{'role': 'system', 'content': self.instructions}, {'role': 'user', 'content': json.dumps({
             'product': self.project, 'state': self.state(), 'recent_results': examples,
-            'recent_searches': [{key: turn[key] for key in ('tool', 'arguments', 'outcome') if key in turn}
-                                for turn in recent[-8:]],
+            'recent_searches': history, 'prior_research_purposes': previous_purposes[-10:],
             'blocked_repeats': [{'tool': turn['tool'], 'query': turn.get('arguments', {}).get('query'),
                                  'community': turn.get('arguments', {}).get('community'),
-                                 'reason': turn['outcome']['error']} for turn in blocked],
+                                 'reason': turn['outcome']['error']} for turn in blocked[:2]],
             'observed_communities': sorted(self.communities),
             'instruction': instruction}, ensure_ascii=False)}]
 
@@ -262,6 +288,7 @@ class UnfilteredResearchSession(ResearchSession):
                 'outstanding_reservations_usd', 'provider_usage_at_deadline')} | {
             'results': results, 'excluded_results': excluded, 'trace': self.trace, 'retrieval_trace': self.retrieval_trace,
             'tool_calls_used': self.tool_calls_used(), 'blocked_repeat_searches': self.blocked_repeat_count,
+            'first_indexed_seconds': self.first_indexed_seconds, 'verified_original_milestones_seconds': self.verify_milestones,
             'funnel': {'raw_search_rows': sum(turn.get('outcome', {}).get('raw') or 0 for turn in searches),
                        'distinct_acquired': len(self.entries), 'distinct_results': len(results),
                        'indexed_discoveries': sum(row['indexed'] is not None for row in self.entries.values()),

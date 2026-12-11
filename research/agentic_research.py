@@ -9,7 +9,7 @@ from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
 import httpx
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError, model_validator
 
 from agentic_providers import ProviderFailure, REDDIT_ROOT, original_key
 from agentic_intent import LeadDecisions, Purpose, lead_identifier
@@ -63,9 +63,16 @@ class Arguments(BaseModel):
 class WebSearch(Arguments):
     query: Query
     purpose: Purpose | None = None
-    scope: Literal['communities', 'reddit', 'x']
+    scope: Literal['communities', 'reddit', 'x'] = Field(
+        description='Use communities to discover subreddits, reddit for Reddit posts, or x for indexed X posts.')
     limit: int = Field(default=8, ge=1, le=12)
     community: Annotated[str, StringConstraints(pattern=r'^[A-Za-z0-9_]{2,40}$')] | None = None
+
+    @model_validator(mode='after')
+    def normalize_reddit_scope(self):
+        if self.community and self.scope == 'communities':
+            self.scope = 'reddit'
+        return self
 
 
 class RedditSearch(Arguments):

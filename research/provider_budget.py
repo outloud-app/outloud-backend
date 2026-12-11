@@ -257,7 +257,7 @@ def micros(dollars):
     return int((dollars * 1_000_000).to_integral_value(rounding=ROUND_CEILING))
 
 
-def settle_run(run_id, owner, receipt):
+def settle_run(run_id, owner, receipt, *, refresh=False):
     value = receipt.get('usageTotalUsd')
     if (receipt.get('status') not in APIFY_TERMINAL or receipt.get('id') != run_id
             or type(value) not in (int, float)):
@@ -269,11 +269,20 @@ def settle_run(run_id, owner, receipt):
     with sqlite3.connect(budget_path(), timeout=10) as db:
         db.execute('BEGIN IMMEDIATE')
         setup(db)
-        run = db.execute('SELECT reservation FROM apify_budget_runs WHERE run_id=? AND owner=? AND actual IS NULL',
+        run = db.execute('SELECT reservation,actual FROM apify_budget_runs WHERE run_id=? AND owner=?',
                          (run_id, owner)).fetchone()
-        if run:
-            record_settlement(db, run[0], actual, 'apify_receipt')
-            db.execute('UPDATE apify_budget_runs SET actual=? WHERE run_id=?', (actual, run_id))
+        if not run:
+            return
+        reservation, previous = run
+        if previous is None:
+            record_settlement(db, reservation, actual, 'apify_receipt')
+        elif refresh and actual > previous:
+            # Delayed metering can revise a terminal receipt upward. Retain its original time and attribution.
+            db.execute("UPDATE provider_spend SET reserved=reserved+? WHERE id=? AND settlement_kind='apify_receipt'",
+                       (actual-previous, 'settled:'+reservation))
+        else:
+            return
+        db.execute('UPDATE apify_budget_runs SET actual=? WHERE run_id=?', (actual, run_id))
 
 
 def refresh_audit_apify_receipts():

@@ -1,0 +1,45 @@
+{
+  "source_url": "https://framebird.io/",
+  "metadata_extraction_seconds": 1.385,
+  "metadata": {
+    "image": "https://framebird.io/og/home.jpg",
+    "profile_image": "",
+    "title": "Framebird - Organize and share Media better",
+    "description": "Share your Media in impressive Galleries and receive more precise feedback to complete your projects faster and more efficiently. Start sharing your Media today. It's free!",
+    "url": "https://framebird.io/",
+    "social_links": [
+      "https://instagram.com/framebird.io",
+      "https://x.com/framebird_io"
+    ],
+    "method": "page_metadata",
+    "details": {
+      "subtitle": "Framebird",
+      "headings": [
+        "Your Creative Command Center",
+        "Used by the World's Biggest Brands, Creators & Professionals",
+        "One home for PhotosPhotos",
+        "Archive your files.",
+        "One home for everything.",
+        "Simplify your workflow.",
+        "Stay organized.",
+        "Share and present creative assets beautifully and securely.",
+        "Collaborate Better with Framebird",
+        "Share with one URL",
+        "Make it yours",
+        "Private and secure."
+      ],
+      "product": {},
+      "description": "",
+      "publisher_profiles": [
+        "https://instagram.com/framebird.io",
+        "https://x.com/framebird_io"
+      ],
+      "extracted_fields": []
+    },
+    "provenance": {
+      "url": "https://framebird.io/",
+      "method": "page_metadata"
+    },
+    "icon": "https://framebird.io/apple-touch-icon.png"
+  }
+}
