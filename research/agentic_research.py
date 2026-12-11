@@ -12,7 +12,7 @@ import httpx
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
 
 from agentic_providers import ProviderFailure, REDDIT_ROOT, original_key
-from agentic_intent import Identifier, LeadDecisions, ResearchPlan, grounded_directions, lead_identifier
+from agentic_intent import LeadDecisions, Purpose, lead_identifier
 from live_discovery import ResearchUnavailable, post_identity
 from research_quality import CONVERSATION_DAYS, RELEASE_MINIMUM, SPAM, is_native_source, is_recent_conversation, publication_is_verified
 
@@ -41,7 +41,11 @@ frustration, and relevant audience intelligence. Audience intelligence must cont
 current workflow problem or unresolved question relevant to the product, never generic best
 practices, startup promotion, hypothetical demand or buying intent inferred from audience overlap.
 Read beyond keyword matches. Exclude marketing pitches, paraphrases of third-party needs, and
-resolved workflows. Generic claims about what usually happens are not firsthand evidence, even
+resolved workflows. For indirect relevance, an author may report zero traction or difficulty bringing users over from an
+existing workflow. When the product can help them discover or research useful ways forward, classify
+that documented firsthand problem as audience intelligence, even without an explicit request for
+software. A resolved announcement or a sales pitch is different from an ongoing firsthand shortfall.
+Generic claims about what usually happens are not firsthand evidence, even
 when addressed to the target audience. For an ongoing problem or audience-intelligence verdict,
 require a concrete observation or experience from the author. Use one verdict per ID.
 For a rejected conversation, optionally mark other_section=competitors when the original
@@ -58,7 +62,7 @@ class Arguments(BaseModel):
 
 class WebSearch(Arguments):
     query: Query
-    intent_id: Identifier | None = None
+    purpose: Purpose | None = None
     scope: Literal['communities', 'reddit', 'x']
     limit: int = Field(default=8, ge=1, le=12)
     community: Annotated[str, StringConstraints(pattern=r'^[A-Za-z0-9_]{2,40}$')] | None = None
@@ -66,24 +70,25 @@ class WebSearch(Arguments):
 
 class RedditSearch(Arguments):
     query: Query
-    intent_id: Identifier | None = None
+    purpose: Purpose | None = None
     limit: int = Field(default=6, ge=1, le=20)
     community: Annotated[str, StringConstraints(pattern=r'^[A-Za-z0-9_]{2,40}$')] | None = None
 
 
 class XSearch(Arguments):
     query: Query
-    intent_id: Identifier | None = None
+    purpose: Purpose | None = None
     limit: int = Field(default=6, ge=1, le=20)
 
 
 class BrowseCommunity(Arguments):
-    intent_id: Identifier | None = None
+    purpose: Purpose | None = None
     community: Annotated[str, StringConstraints(pattern=r'^[A-Za-z0-9_]{2,40}$')]
     limit: int = Field(default=6, ge=1, le=10)
 
 
 class Retrieve(Arguments):
+    purpose: Purpose | None = None
     urls: list[Annotated[str, StringConstraints(max_length=500)]] = Field(min_length=1, max_length=4)
     include_comments: bool = False
 
@@ -123,14 +128,13 @@ class Verdicts(Arguments):
 
 
 TOOL_DEFINITIONS = {
-    'record_research_plan': (ResearchPlan, 'Ground the product and its direct, indirect and unsupported problems in exact brief text. Define research intentions. Optionally execute up to five independently chosen Exa searches in the same call.'),
     'assess_indexed_leads': (LeadDecisions, 'Classify observed lead IDs provisionally before original retrieval. Mark incomplete but promising evidence uncertain; include the lane for other_section.'),
 
-    'search_web': (WebSearch, 'Find public communities or indexed Reddit/X links with Exa. Results are unverified.'),
+    'search_web': (WebSearch, 'Search for conversations or communities. Optionally record what customer problem or evidence the search is meant to uncover.'),
     'search_reddit': (RedditSearch, 'Sample or expand original Reddit posts globally or in one subreddit. Use limit 6 for a preview, up to 20 for expansion.'),
     'explore_reddit_community': (BrowseCommunity, 'Read a bounded recent sample from an observed subreddit without a keyword filter.'),
     'search_x': (XSearch, 'Sample or expand original X posts using the authorized native collector.'),
-    'retrieve_originals': (Retrieve, 'Retrieve up to four observed Reddit/X post URLs. Opt in to a small reply or comment sample on promising threads.'),
+    'retrieve_originals': (Retrieve, 'Retrieve up to four observed Reddit/X links. Select appropriate leads in the same call by supplying a short purpose. Request comments only for promising threads.'),
     'candidate_evidence': (Evidence, 'Read the original text of up to three candidate IDs when needed.'),
     'wait_for_review': (Arguments, 'Wait briefly when useful evaluation feedback is still in progress.'),
     'read_reddit_threads': (ReadThreads, 'Retrieve up to four observed original Reddit thread URLs. Optionally sample top-level comments.'),
@@ -238,29 +242,27 @@ class ResearchSession:
         self.instructions = SYSTEM
         self.intent_driven = intent_driven or discovery_only
         self.discovery_only = discovery_only
-        self.plan = None
-        self.directions = {}
         self.leads_by_id = {}
         self.lead_decisions = {}
         self.other_section_candidates = {}
         if self.intent_driven:
             self.instructions += (
-                '\nBefore searching, record grounded direct, indirect and unsupported problems with exact '
-                'supporting brief excerpts, then name bounded research intents. Inspect real audience language, '
-                'choose a provider-appropriate query and associate each search with a supported intent ID. '
-                'Treat community, alternatives and audience assumptions as hypotheses until observed. '
-                'Native search is available when it is a better fit. Classify indexed leads provisionally in '
-                'batches, then retrieve only promising or potentially useful uncertain originals. The evaluator '
-                'performs the single semantic review of the actual original. Fifteen is the coverage minimum. '
-                'Use authorized resources to finish useful work and return every qualified original.'
+                '\nStart by searching, using the full brief. Record a short purpose next to a query when useful. '
+                'Investigate natural firsthand descriptions of the problem, including indirect problems the '
+                'product can meaningfully help with; do not imply unsupported product capabilities or promise '
+                'the desired outcome. Use different problems and observed communities as the evidence evolves. '
+                'Avoid generic networking, advice, promotion and market research about a third party. '
+                'If results are an unrelated feed, switch routes rather than paying for similar searches. '
+                'Choose promising or uncertain observed links by providing a retrieval purpose. An earlier '
+                'classification of irrelevant or wrong section rules out retrieval in this experiment. '
+                'One semantic review of a verified original is enough. Fifteen is the minimum, not a ceiling.'
             )
         if discovery_only:
             self.instructions += (
-                '\nThis diagnostic uses keyless Exa only. Use record_research_plan with several independent '
-                'searches in its searches list to use scarce model calls efficiently. Then classify observed '
-                'indexed leads by ID in batches, including irrelevant or wrong-section results. Treat the '
-                '30–50 promising leads goal as diagnostic, and count only evidence-backed plausible originals. '
-                'No originals may be collected or qualified in this mode. Use discovery_complete to stop.'
+                '\nThis diagnostic uses only semantic discovery. Search for promising original Conversation '
+                'URLs and explore productive communities where the evidence supports it. Several independent '
+                'searches may be sent together. Use discovery_complete to stop. No originals may be collected '
+                'or qualified in this mode.'
             )
         if review_on_acquisition:
             self.instructions += (
@@ -271,11 +273,14 @@ class ResearchSession:
             )
         self.native = getattr(sources, 'native', None)
         self.definitions = dict(TOOL_DEFINITIONS)
-        if not self.intent_driven:
-            self.definitions.pop('record_research_plan')
+        if self.intent_driven:
+            self.definitions.pop('read_reddit_threads')
+            if review_on_acquisition:
+                self.definitions.pop('evaluate_candidates')
+        else:
             self.definitions.pop('assess_indexed_leads')
         if discovery_only:
-            permitted = {'record_research_plan', 'search_web', 'assess_indexed_leads',
+            permitted = {'search_web', 'assess_indexed_leads',
                          'get_research_state', 'submit_results'}
             self.definitions = {key: value for key,value in self.definitions.items() if key in permitted}
         if not self.native:
@@ -414,7 +419,7 @@ class ResearchSession:
                 else:
                     self.strategy_telemetry.append(telemetry)
 
-    def collect(self, sources, *, method='saved_evidence', query=None, community=None, intent_id=None):
+    def collect(self, sources, *, method='saved_evidence', query=None, community=None, purpose=None):
         added = []
         seen_ids = []
         for source in sources:
@@ -437,7 +442,7 @@ class ResearchSession:
                 self.review_states[source_id] = 'pending'
                 added.append({'id': source_id, 'url': source['url'], 'title': source['title'][:120],
                               'platform': source['platform']})
-            provenance = {'method': method, 'query': query, 'community': community, 'intent_id': intent_id,
+            provenance = {'method': method, 'query': query, 'community': community, 'purpose': purpose,
                           'run_id': source.get('evidence', {}).get('run_id')}
             history = self.source_provenance.setdefault(source_id, [])
             if provenance not in history:
@@ -536,7 +541,7 @@ class ResearchSession:
         except (httpx.HTTPError, KeyError, TypeError, ValueError) as error:
             return [], 'reddit: '+type(error).__name__
 
-    async def retrieve(self, urls, expand):
+    async def retrieve(self, urls, expand, purpose=None):
         requested = {}
         observed = {original_key(url) for url in self.discovered}
         rejected_urls = {}
@@ -551,9 +556,16 @@ class ResearchSession:
                 lead_id = lead_identifier(key)
                 decision = self.lead_decisions.get(lead_id)
                 known_root = expand and key in self.eligible_keys_by_identity
-                if not known_root and (not decision or decision['disposition'] not in ('promising', 'uncertain')):
-                    rejected_urls[url] = 'not_selected_for_original_retrieval'
-                    continue
+                if not known_root:
+                    if decision and decision['disposition'] not in ('promising', 'uncertain'):
+                        rejected_urls[url] = 'not_selected_for_original_retrieval'
+                        continue
+                    if not decision and not purpose:
+                        rejected_urls[url] = 'add_a_retrieval_purpose_or_select_the_lead'
+                        continue
+                    if purpose and not decision:
+                        decision = {'disposition': 'uncertain', 'reason': purpose, 'section': None}
+                        self.lead_decisions[lead_id] = decision
                 if decision:
                     selected_leads[identity[1]] = decision
             if ('retrieve', key, expand) not in self.operations:
@@ -603,16 +615,6 @@ class ResearchSession:
         return None
 
     async def dispatch(self, name, arguments):
-        if name=='record_research_plan':
-            if self.plan:
-                return {'error': 'research_plan_already_recorded'}
-            self.directions = grounded_directions(arguments, self.project)
-            self.plan = arguments.model_dump(exclude={'searches'})
-            # These searches are independent; preserve per-search trace and budget.
-            searches = []
-            for search in arguments.searches:
-                searches.append(await self.execute('search_web', search.model_dump_json(), trigger='intent_plan'))
-            return {'directions': list(self.directions), 'planned_search_outcomes': searches}
         if name=='assess_indexed_leads':
             applied, invalid = [], []
             for row in arguments.decisions:
@@ -623,9 +625,7 @@ class ResearchSession:
                 applied.append(row.id)
             return {'assessed_leads': applied, 'invalid_lead_ids': invalid,
                     'dispositions': dict(Counter(row['disposition'] for row in self.lead_decisions.values()))}
-        intent_id = getattr(arguments, 'intent_id', None)
-        if self.intent_driven and name in PARALLEL_SEARCHES | {'explore_reddit_community'} and intent_id not in self.directions:
-            return {'error': 'record_a_grounded_intent_before_searching'}
+        purpose = getattr(arguments, 'purpose', None)
         if block := self.acquisition_block(name):
             return {'error': block}
         if name in PARALLEL_SEARCHES:
@@ -646,7 +646,7 @@ class ResearchSession:
                             continue
                         lead_id = lead_identifier(key)
                         saved = self.leads_by_id.setdefault(lead_id, {**lead, 'id': lead_id, 'observations': []})
-                        event = {'intent_id': intent_id, 'query': found.get('executed_query', arguments.query),
+                        event = {'purpose': purpose, 'query': found.get('executed_query', arguments.query),
                                  'scope': arguments.scope, 'community': scope}
                         if event not in saved['observations']:
                             saved['observations'].append(event)
@@ -669,7 +669,7 @@ class ResearchSession:
                     self.operations.add(retry_key)
                     self.search_depth.pop(search_key, None)
                 raise
-            result = self.collect(rows, method='scoped_reddit' if scope else name, query=arguments.query, community=scope, intent_id=intent_id)
+            result = self.collect(rows, method='scoped_reddit' if scope else name, query=arguments.query, community=scope, purpose=purpose)
             self.search_depth[search_key] = (arguments.limit, bool(result['source_ids']))
             return {**result, 'requested_limit': arguments.limit,
                     'executed_query': getattr(rows, 'executed_query', None) or arguments.query,
@@ -682,10 +682,10 @@ class ResearchSession:
             self.searched_communities.add(community)
             self.provider_actions['reddit_community_browse'] += 1
             records = await self.sources.explore_reddit_community(community, arguments.limit)
-            return {**self.collect(records, method='community_browse', community=community, intent_id=intent_id),
+            return {**self.collect(records, method='community_browse', community=community, purpose=purpose),
                     'provider': 'apify' if self.native else 'reddit_public', 'requested_limit': arguments.limit}
         if name == 'retrieve_originals':
-            return await self.retrieve(arguments.urls, arguments.include_comments)
+            return await self.retrieve(arguments.urls, arguments.include_comments, arguments.purpose)
         if name == 'read_reddit_threads':
             if hasattr(self.sources, 'retrieve_originals'):
                 return await self.retrieve(arguments.urls, arguments.comments)
@@ -743,20 +743,20 @@ class ResearchSession:
     async def execute(self, name, raw_arguments, *, trigger=None):
         if len(self.trace)>=self.limits.tool_calls:
             return {'error': 'tool_call_limit'}
-        entry = {'tool': name if name in self.definitions else 'unknown', 'at_seconds': round(self.seconds(), 3)}
+        definitions = TOOL_DEFINITIONS if trigger == 'acquisition' else self.definitions
+        entry = {'tool': name if name in definitions else 'unknown', 'at_seconds': round(self.seconds(), 3)}
         if trigger:
             entry['trigger'] = trigger
         self.trace.append(entry)
         try:
-            schema, _ = self.definitions[name]
+            schema, _ = definitions[name]
             if not isinstance(raw_arguments, str) or len(raw_arguments)>5000:
                 raise ValueError('invalid_arguments')
             arguments = schema.model_validate_json(raw_arguments)
             entry['arguments'] = arguments.model_dump()
             if trigger == 'acquisition':
                 result = await self.evaluate(arguments.ids)
-            elif (name == 'record_research_plan'
-                  or name == 'evaluate_candidates' and not self.review_on_acquisition
+            elif (name == 'evaluate_candidates' and not self.review_on_acquisition
                   or self.native and name in ACQUISITION_TOOLS-{'search_web'}):
                 result = await self.dispatch(name, arguments)
             else:
@@ -778,7 +778,6 @@ class ResearchSession:
                 ResearchUnavailable, httpx.HTTPError) as error:
             status = str(error) if type(error) is ValueError and str(error) in {
                 'duplicate_operation', 'unproductive_expansion', 'unobserved_or_unsupported_thread',
-                'unsupported_brief_evidence', 'unsupported_research_direction', 'unknown_intent', 'duplicate_intent_id',
                 'unknown_candidate_id', 'unqualified_submission'} else type(error).__name__
             result = {'error': status}
             self.errors[status] += 1
@@ -846,8 +845,6 @@ class ResearchSession:
         # Rebuild a fresh request. No orphaned tool messages or provider reasoning are carried across turns.
         observation = {key: value for key, value in self.last_observation.items()
                        if key not in ('indexed_excerpt', 'source_ids', 'added_ids', 'actor_receipts')}
-        if 'planned_search_outcomes' in observation:
-            observation.pop('planned_search_outcomes')
         if 'leads' in observation:
             observation['leads'] = observation['leads'][:4]
         briefs = [{key: value for key, value in lead.items() if key != 'observations'}
@@ -861,7 +858,7 @@ class ResearchSession:
             capacity['qualified_ids'] = capacity['qualified_ids'][-24:]
         return [{'role': 'system', 'content': self.instructions}, {'role': 'user', 'content': json.dumps({
             **observation, 'product': self.project, 'capacity': capacity, 'recent_actions': recent,
-            'research_plan': self.plan, 'unassessed_indexed_leads': briefs,
+            'unassessed_indexed_leads': briefs,
             'community_evidence': dict(Counter(lead['community'] for lead in self.leads_by_id.values()
                                                if lead.get('community')).most_common(16)),
             'communities': sorted(self.communities)[:24],
@@ -886,10 +883,7 @@ class ResearchSession:
                 await self.wait_for_review(3)
                 continue
             try:
-                planning = self.intent_driven and self.plan is None
-                definitions = [tool('record_research_plan', *self.definitions['record_research_plan'])] if planning else self.names
-                answer = await self.complete(self.context(instruction), definitions,
-                                             forced_tool='record_research_plan' if planning else None)
+                answer = await self.complete(self.context(instruction), self.names)
                 instruction = None
             except ProviderFailure as error:
                 if error.status not in ('truncated_response', 'incomplete_response', 'malformed_response') or self.recoveries:
@@ -910,11 +904,12 @@ class ResearchSession:
                 continue
             empty_turn = False
             functions = [call['function'] for call in calls]
-            if (self.review_on_acquisition and 1<len(functions)<=2 and
-                    all(function['name'] in PARALLEL_SEARCHES for function in functions) and
-                    len(self.trace)+len(functions)<=self.limits.tool_calls):
-                self.last_observation = {'parallel_outcomes': await asyncio.gather(*(
-                    self.execute(function['name'], function.get('arguments')) for function in functions))}
+            if len(functions)>1 and all(function['name'] in PARALLEL_SEARCHES for function in functions):
+                outcomes = []
+                for start in range(0, len(functions), 2):
+                    outcomes.extend(await asyncio.gather(*(self.execute(function['name'], function.get('arguments'))
+                                                           for function in functions[start:start+2])))
+                self.last_observation = {'parallel_outcomes': outcomes[-4:]}
                 continue
             for function in functions:
                 if len(self.trace)>=self.limits.tool_calls:
@@ -987,8 +982,7 @@ class ResearchSession:
             'communities_discovered': sorted(self.communities),
             'communities_searched': sorted(self.searched_communities), 'state': self.state(),
             'qualified_count': len(results), 'results': results,
-            'research_plan': self.plan, 'lead_decisions': self.lead_decisions,
-            'research_directions': list(self.directions),
+            'lead_decisions': self.lead_decisions,
             'other_section_candidates': list(self.other_section_candidates.values()),
             'trace': self.trace, 'authorized_usd': 0,
             'authorized_prepaid_usd': self.native.limit/1_000_000 if self.native else 0,

@@ -1,9 +1,10 @@
 """Free, read-only provider adapters for the local Conversations experiment."""
 import asyncio
 from contextlib import closing
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -24,6 +25,7 @@ from provider_budget import (APIFY_TERMINAL, BudgetExceeded, bind_run, budget_pa
                              reserve, settle_run, spend_scope)
 
 OPENROUTER = 'https://openrouter.ai/api/v1'
+EXA_ADVANCED_ENDPOINT = ENDPOINT+'?tools=web_search_advanced_exa'
 DEFAULT_MODEL = 'nvidia/nemotron-3.5-super-vl:free'
 REDDIT_ROOT = re.compile(r'/r/[A-Za-z0-9_]{2,40}/comments/(?P<id>[a-z0-9]+)(?:/[A-Za-z0-9_-]+)?/?')
 REDDIT_COMMENT = re.compile(r'/r/[A-Za-z0-9_]{2,40}/comments/(?P<root>[a-z0-9]+)/[A-Za-z0-9_-]+/(?P<id>[a-z0-9]+)/?')
@@ -84,6 +86,46 @@ def indexed_candidates(text, limit):
                 results[url] = {'url': url, 'platform': platform, 'rank': len(results)+1,
                                 'verified': False, 'provider': 'exa'}
     return list(results.values())[:limit]
+
+
+def advanced_indexed_candidates(text, limit, cutoff):
+    try:
+        payload = json.loads(text)
+        rows = payload.get('results')
+        # The hosted tool omits the results field in its successful zero-hit envelope.
+        if rows is None and 'results' not in payload and isinstance(payload.get('requestId'), str) and isinstance(payload.get('searchTime'), (int, float)):
+            rows = []
+        if not isinstance(rows, list):
+            raise ValueError
+    except (ValueError, KeyError, TypeError, AttributeError):
+        raise ProviderFailure('exa', 'malformed_structured_results') from None
+    results = {}
+    stale = 0
+    for rank, row in enumerate(rows, 1):
+        if not isinstance(row, dict):
+            continue
+        identity = post_identity(row.get('url'))
+        if not identity or not original_key(identity[1]) or identity[1] in results:
+            continue
+        date = row.get('publishedDate')
+        if date:
+            try:
+                published = datetime.fromisoformat(date.replace('Z', '+00:00'))
+            except (ValueError, AttributeError, TypeError):
+                published = None
+            if published is not None and published.tzinfo is not None and published < cutoff:
+                stale += 1
+                continue
+        platform, url = identity
+        highlights = row.get('highlights') or []
+        snippets = [part for part in highlights if isinstance(part, str)] if isinstance(highlights, list) else []
+        results[url] = {'url': url, 'platform': platform,
+                        'community': urlsplit(url).path.split('/')[2] if platform=='Reddit' else None,
+                        'title': str(row.get('title') or '')[:200], 'published_hint': date,
+                        'publisher': str(row.get('author') or '')[:200],
+                        'excerpt': ' '.join(snippets)[:420], 'rank': rank,
+                        'verified': False, 'provider': 'exa'}
+    return list(results.values())[:limit], len(rows), stale
 
 
 class ProviderFailure(RuntimeError):
@@ -196,7 +238,7 @@ class OpenRouterFreeModel:
         self.allowance.consume()
         choice = {'type': 'function', 'function': {'name': forced_tool}} if forced_tool else 'auto'
         evaluation = forced_tool == 'record_verdicts'
-        short_call = evaluation or self.brief_strategy or forced_tool=='record_research_plan'
+        short_call = evaluation or self.brief_strategy
         response = await bounded_request(self.client, 'POST', OPENROUTER+'/chat/completions',
                                          timeout=httpx.Timeout(40, connect=8),
                                          headers=self.headers, json={
@@ -273,22 +315,29 @@ class PublicConversationSources:
         self._reddit_failure = None
         self._exa_failure = None
 
-    async def search_web(self, query, scope, limit=8, community=None):
+    async def search_web(self, query, scope, limit=8, community=None, *, diagnostics=False, advanced=True):
         if self._exa_failure:
             raise self._exa_failure
         await asyncio.to_thread(reserve_exa_search)
         objective = 'Find original recent audience conversations and relevant public communities.'
-        if scope != 'communities':
-            platform = 'Reddit' if scope == 'reddit' else 'X'
-            host = 'reddit.com' if scope == 'reddit' else 'x.com'
-            query = fresh_query(platform, f'site:{host} {query}', 'conversations')
+        platform = 'X' if scope=='x' else 'Reddit'
+        hosts = ['x.com', 'twitter.com'] if platform=='X' else ['reddit.com']
+        cutoff = datetime.now(timezone.utc)-timedelta(days=30)
+        if advanced:
+            if community:
+                query = f'site:reddit.com/r/{community} '+query
+            payload = {'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call', 'params': {
+                'name': 'web_search_advanced_exa', 'arguments': {
+                    'query': query, 'numResults': limit, 'includeDomains': hosts,
+                    'startPublishedDate': cutoff.isoformat().replace('+00:00', 'Z'),
+                    'enableHighlights': True}}}
         else:
-            query = 'site:reddit.com '+query
-        if community:
-            query += f' subreddit r/{community}'
-        payload = exa_search_payload(query, objective)
-        payload['params']['arguments']['numResults'] = limit
-        response = await bounded_request(self.client, 'POST', ENDPOINT,
+            query = fresh_query(platform, f'site:{hosts[0]} {query}', 'conversations') if scope!='communities' else 'site:reddit.com '+query
+            if community:
+                query += f' subreddit r/{community}'
+            payload = exa_search_payload(query, objective)
+            payload['params']['arguments']['numResults'] = limit
+        response = await bounded_request(self.client, 'POST', EXA_ADVANCED_ENDPOINT if advanced else ENDPOINT,
                                          headers={'Accept': 'application/json, text/event-stream'},
                                          json=payload)
         try:
@@ -298,19 +347,30 @@ class PublicConversationSources:
                 self._exa_failure = error
             raise
         excerpts = exa_search_text(response)
-        candidates = indexed_candidates(excerpts, limit)
-        if scope != 'communities':
-            candidates = [item for item in candidates if item['platform'] == platform]
+        raw_blocks = len(re.findall(r'(?im)^URL:\s*https://', excerpts))
+        stale = 0
+        if advanced:
+            candidates, raw_blocks, stale = advanced_indexed_candidates(excerpts, limit, cutoff)
+        else:
+            candidates = indexed_candidates(excerpts, limit)
+        candidates = [item for item in candidates if item['platform'] == platform]
         if community:
             candidates = [item for item in candidates if item['platform'] == 'Reddit'
                           and urlsplit(item['url']).path.split('/')[2].casefold() == community.casefold()]
-        communities = list(dict.fromkeys(name.casefold() for name in COMMUNITY_LINK.findall(excerpts)))[:12]
-        return {'urls': [item['url'] for item in candidates], 'leads': candidates, 'communities': communities,
-                'executed_query': query, 'provider': 'exa'}
+        communities = list(dict.fromkeys(lead['community'].casefold() for lead in candidates
+                                         if lead.get('community')))[:12] if advanced else list(dict.fromkeys(
+                                             name.casefold() for name in COMMUNITY_LINK.findall(excerpts)))[:12]
+        result = {'urls': [item['url'] for item in candidates], 'leads': candidates, 'communities': communities,
+                  'executed_query': query, 'provider': 'exa', 'raw': raw_blocks,
+                  'stale_indexed_leads': stale}
+        if diagnostics:
+            result['diagnostics'] = {'submitted_payload': payload, 'raw_response': response.text,
+                                     'raw_result_count': raw_blocks, 'stale_dropped': stale}
+        return result
 
     def capabilities(self):
         return {'exa': {'keyword_search': not self._exa_failure, 'pagination': False,
-                        'max_results': 12, 'verified_dates': False},
+                        'max_results': 12, 'indexed_date_filter': True, 'verified_dates': False},
                 'reddit_public': {'keyword_search': not self._reddit_failure, 'direct_urls': not self._reddit_failure,
                                   'comments': not self._reddit_failure, 'max_results': 20,
                                   'status': self._reddit_failure.status if self._reddit_failure else 'unchecked'},
@@ -587,6 +647,8 @@ class ApifyPrepaidSearch:
             try:
                 effective_limit = min(limit, 10) if adapter=='apidojo' else limit
                 payload = search_input(query, effective_limit, platform, x_adapter=adapter)
+                if actor == 'harshmaur~reddit-scraper':
+                    payload = reddit_relevance_input(payload)
                 rows, raw, receipt = await self.run_dataset(actor, 'native-'+platform.lower()+'-search',
                                                             cap, payload, effective_limit, platform)
             except (XUpstreamWarning, CollectionQuotaExceeded) as error:
@@ -694,6 +756,12 @@ def attach_run(sources, rows, raw):
         if row.get('_agentic_run_id'):
             source['evidence'].update(run_id=row['_agentic_run_id'], collection_status=row['_agentic_status'])
     return CollectionRows(sources, raw=raw)
+
+
+def reddit_relevance_input(payload):
+    """The actor's explicit date filter overrides sorting and ignores searchTime."""
+    return {**{key: value for key, value in payload.items() if key not in ('postedAfter', 'postedBefore')},
+            'searchSort': 'relevance', 'searchTime': 'month'}
 
 
 def visible_originals(rows):

@@ -92,7 +92,7 @@ def cached_baseline(project):
 
 async def main(args, api_key, model_name, project, apify_token, evaluator_name=None):
     async with httpx.AsyncClient(timeout=16, follow_redirects=False, trust_env=False) as client:
-        model = OpenRouterFreeModel(client, api_key, model_name, args.allowance_db, brief_strategy=not args.probe)
+        model = OpenRouterFreeModel(client, api_key, model_name, args.allowance_db, brief_strategy=args.strategy_reasoning == 'off' and not args.probe)
         preflight = await model.preflight()
         if args.probe:
             answer = await model.complete(
@@ -135,6 +135,9 @@ async def main(args, api_key, model_name, project, apify_token, evaluator_name=N
 def cli():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument('--diagnose-exa', action='store_true', help='Run free search controls without model inference.')
+    mode.add_argument('--diagnose-apify', nargs=2, metavar=('REDDIT_URL', 'X_URL'),
+                      help='Run the separately approved prepaid search and one-post controls.')
     mode.add_argument('--recover-corpus', nargs=4, type=Path, metavar=('RUN1', 'ORIGINALS1', 'RUN2', 'ORIGINALS2'))
     mode.add_argument('--probe', action='store_true', help='Test one real OpenRouter function call without collection.')
     mode.add_argument('--public-brief', type=Path, help='Run the agent using an explicitly public product brief.')
@@ -149,6 +152,8 @@ def cli():
                         help='Run intent-driven keyless Exa discovery without social retrieval.')
     parser.add_argument('--review-on-acquisition', action='store_true',
                         help=argparse.SUPPRESS)
+    parser.add_argument('--exa-basic', action='store_true', help='Use the basic hosted tool for Exa control comparisons.')
+    parser.add_argument('--strategy-reasoning', choices=('off', 'low'), default='off')
     parser.add_argument('--seconds', type=float, default=420)
     parser.add_argument('--requests', type=int, default=30)
     args = parser.parse_args()
@@ -168,8 +173,10 @@ def cli():
         parser.error('Invalid --apify-prepaid-usd.')
     if args.discovery_only and (not args.public_brief or prepaid):
         parser.error('--discovery-only requires a public brief and zero prepaid acquisition.')
-    if prepaid and not args.public_brief:
-        parser.error('--apify-prepaid-usd requires --public-brief.')
+    if prepaid and not (args.public_brief or args.diagnose_apify):
+        parser.error('--apify-prepaid-usd requires an approved live or Apify diagnostic mode.')
+    if args.diagnose_apify and prepaid != Decimal('0.51'):
+        parser.error('The six Apify controls require a separately approved $0.51 prepaid cap.')
     if args.cached_baseline:
         project = json.loads(args.cached_baseline.read_text())
         report = cached_baseline(project)
@@ -188,6 +195,23 @@ def cli():
             os.environ.setdefault(key, value)
     if prepaid and not apify_token:
         parser.error('Opting into prepaid acquisition requires a configured Apify token.')
+    if args.diagnose_exa or args.diagnose_apify:
+        from agentic_providers import original_key
+        from agentic_provider_diagnostics import diagnose_apify, diagnose_exa
+        if args.diagnose_apify:
+            identities = [original_key(url) for url in args.diagnose_apify]
+            if any(identity is None for identity in identities) or [key[0] for key in identities] != ['Reddit', 'X']:
+                parser.error('Supply one original Reddit post and one original X post.')
+
+        async def provider_only():
+            async with httpx.AsyncClient(timeout=16, follow_redirects=False, trust_env=False) as client:
+                if args.diagnose_apify:
+                    return await diagnose_apify(client, apify_token, prepaid, args.diagnose_apify)
+                return await diagnose_exa(client, advanced=not args.exa_basic)
+
+        write_report(args.output, asyncio.run(provider_only()))
+        print(args.output)
+        return 0
     if not api_key:
         report = {'status': 'blocked', 'reason': 'OPENROUTER_API_KEY missing', 'model': model_name,
                   'model_requests': 0, 'tool_calls': 0, 'provider_searches': 0, 'cost_usd': 0}
