@@ -402,21 +402,26 @@ def x_post_media(row):
     return {}
 
 
-def normalize(rows,platform='X',limit=20):
+def normalize(rows,platform='X',limit=20,*,unfiltered=False):
     from live_discovery import post_identity
     from research_providers import CollectionRows
     sources=[]
-    for row in rows[:limit]:
-        if not isinstance(row,dict) or row.get('error') or row.get('isAd') is True or row.get('isRetweet') is True:continue
+    for row in (rows if unfiltered else rows[:limit]):
+        if not isinstance(row,dict) or row.get('error'):continue
+        if not unfiltered and (row.get('isAd') is True or row.get('isRetweet') is True):continue
         permalink=row.get('permalink')
         original='https://www.reddit.com'+permalink if platform=='Reddit' and isinstance(permalink,str) and permalink.startswith('/r/') else row.get('postUrl') or row.get('url','')
         identity=post_identity(original)
         if platform=='Reddit' and row.get('dataType') not in (None,'post'):continue
         text=(row.get('body') or row.get('selftext') or '') if platform=='Reddit' else (row.get('fullText') or row.get('text'))
         # A concise question may exist entirely in a self-post title.
-        if platform=='Reddit' and isinstance(text,str) and len(text.strip())<20:
+        if not unfiltered and platform=='Reddit' and isinstance(text,str) and len(text.strip())<20:
             text=(str(row.get('title') or '')+' '+text).strip()
-        if not identity or identity[0]!=platform or not isinstance(text,str) or len(text.strip())<20:continue
+        if not identity or identity[0]!=platform:continue
+        if unfiltered:
+            text=text if isinstance(text,str) else ''
+        elif not isinstance(text,str) or len(text.strip())<20:
+            continue
         try:
             if platform=='Reddit':
                 stamp=row.get('created_utc')
@@ -441,9 +446,10 @@ def normalize(rows,platform='X',limit=20):
             if isinstance(value,int) and not isinstance(value,bool) and value>=0:metrics[key]=value
         media=x_post_media(row) if platform=='X' else {}
         kind=media['type'].capitalize() if media else 'Post'
+        title = str(row.get('title') or text.strip().split('\n')[0])
         sources.append({'id':'live-'+hashlib.sha256(identity[1].encode()).hexdigest()[:20],
-            'platform':platform,'kind':kind,'title':str(row.get('title') or text.strip().split('\n')[0])[:180],
-            'summary':text.strip()[:8000],'url':identity[1],'author':str(row.get('authorName') or row.get('author') or 'Reddit author') if platform=='Reddit' else (author.get('screen_name') or author.get('username') or author.get('userName') or urlsplit(identity[1]).path.split('/')[1]),
+            'platform':platform,'kind':kind,'title':title if unfiltered else title[:180],
+            'summary':text.strip() if unfiltered else text.strip()[:8000],'url':identity[1],'author':str(row.get('authorName') or row.get('author') or 'Reddit author') if platform=='Reddit' else (author.get('screen_name') or author.get('username') or author.get('userName') or urlsplit(identity[1]).path.split('/')[1]),
             'published_at':published,'metrics':metrics,'section':'conversations','competitor':False,
             'tone':'cream','matched_terms':[],
             'evidence':{'type':'original_platform_post','provider':'apify','data_source':row.get('data_source','native'),'engagement_verified':len(metrics)>2}, **({'media':media} if media else {})})

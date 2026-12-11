@@ -622,6 +622,20 @@ class ResearchSession:
             return 'qualification_window'
         return None
 
+    def observe_indexed(self, found, event):
+        found_ids = []
+        for lead in found.get('leads', []):
+            key = original_key(lead['url'])
+            if not key:
+                continue
+            lead_id = lead_identifier(key)
+            saved = self.leads_by_id.setdefault(lead_id, {**lead, 'id': lead_id, 'observations': []})
+            if event not in saved['observations']:
+                saved['observations'].append(event)
+            found_ids.append(lead_id)
+        found_ids = list(dict.fromkeys(found_ids))
+        return {**found, 'leads': [self.leads_by_id[key] for key in found_ids], 'lead_ids': found_ids}
+
     async def dispatch(self, name, arguments):
         if name=='assess_indexed_leads':
             applied, invalid = [], []
@@ -651,22 +665,12 @@ class ResearchSession:
                     unique = set(found['urls']) - self.discovered
                     self.discovered.update(found['urls'])
                     self.communities.update(found['communities'])
-                    found_ids = []
-                    for lead in found.get('leads', []):
-                        key = original_key(lead['url'])
-                        if not key:
-                            continue
-                        lead_id = lead_identifier(key)
-                        saved = self.leads_by_id.setdefault(lead_id, {**lead, 'id': lead_id, 'observations': []})
-                        event = {'purpose': purpose, 'query': found.get('executed_query', arguments.query),
-                                 'scope': arguments.scope, 'community': scope}
-                        if event not in saved['observations']:
-                            saved['observations'].append(event)
-                        found_ids.append(lead_id)
-                    found['leads'] = [self.leads_by_id[key] for key in dict.fromkeys(found_ids)]
+                    event = {'purpose': purpose, 'query': found.get('executed_query', arguments.query),
+                             'scope': arguments.scope, 'community': scope}
+                    found = self.observe_indexed(found, event)
                     self.search_depth[search_key] = (arguments.limit, bool(found['urls']))
-                    return {**found, 'lead_ids': list(dict.fromkeys(found_ids)), 'requested_limit': arguments.limit, 'returned': len(found['urls']),
-                            'unique_added': len(unique)}
+                    return {**found, 'requested_limit': arguments.limit, 'returned': len(found['urls']),
+                            'unique_added': found.get('distinct_added', len(unique))}
                 if name == 'search_reddit':
                     if scope:
                         self.searched_communities.add(scope)
@@ -805,7 +809,7 @@ class ResearchSession:
                              'lead_ids', 'executed_query', 'provider', 'assessed_leads', 'dispositions',
                              'selected_urls', 'verified_url_keys', 'accepted_ids', 'rejected_ids',
                              'retry_ids', 'rejection_summary', 'retry_summary', 'actor_receipts',
-                             'communities', 'failed_urls', 'error', 'reason', 'invalid_fields') if key in result}
+                             'communities', 'exclusions', 'failed_urls', 'error', 'reason', 'invalid_fields') if key in result}
         if self.on_progress:
             verified = [{key: self.qualified[source_id][key]
                          for key in ('id', 'url', 'title', 'conversation_signal')}

@@ -88,7 +88,7 @@ def indexed_candidates(text, limit):
     return list(results.values())[:limit]
 
 
-def advanced_indexed_candidates(text, limit, cutoff):
+def advanced_indexed_candidates(text, limit, cutoff, *, unfiltered=False):
     try:
         payload = json.loads(text)
         rows = payload.get('results')
@@ -100,12 +100,13 @@ def advanced_indexed_candidates(text, limit, cutoff):
     except (ValueError, KeyError, TypeError, AttributeError):
         raise ProviderFailure('exa', 'malformed_structured_results') from None
     results = {}
+    unfiltered_results = []
     stale = 0
     for rank, row in enumerate(rows, 1):
         if not isinstance(row, dict):
             continue
         identity = post_identity(row.get('url'))
-        if not identity or not original_key(identity[1]) or identity[1] in results:
+        if not identity or not original_key(identity[1]) or (not unfiltered and identity[1] in results):
             continue
         date = row.get('publishedDate')
         if date:
@@ -113,19 +114,27 @@ def advanced_indexed_candidates(text, limit, cutoff):
                 published = datetime.fromisoformat(date.replace('Z', '+00:00'))
             except (ValueError, AttributeError, TypeError):
                 published = None
+            if unfiltered and (published is None or published.tzinfo is None):
+                continue
             if published is not None and published.tzinfo is not None and published < cutoff:
                 stale += 1
                 continue
         platform, url = identity
         highlights = row.get('highlights') or []
         snippets = [part for part in highlights if isinstance(part, str)] if isinstance(highlights, list) else []
-        results[url] = {'url': url, 'platform': platform,
+        lead = {'url': url, 'platform': platform,
                         'community': urlsplit(url).path.split('/')[2] if platform=='Reddit' else None,
                         'title': str(row.get('title') or '')[:200], 'published_hint': date,
                         'publisher': str(row.get('author') or '')[:200],
                         'excerpt': ' '.join(snippets)[:420], 'rank': rank,
                         'verified': False, 'provider': 'exa'}
-    return list(results.values())[:limit], len(rows), stale
+        if unfiltered:
+            text = row.get('text')
+            unfiltered_results.append({**lead, 'title': str(row.get('title') or ''),
+                                       'excerpt': '\n'.join(snippets) or (text if isinstance(text, str) else '')})
+        else:
+            results[url] = lead
+    return (unfiltered_results if unfiltered else list(results.values())[:limit]), len(rows), stale
 
 
 class ProviderFailure(RuntimeError):
@@ -303,9 +312,10 @@ class PublicConversationSources:
     unavailable = {'X original retrieval': 'No authorized original X adapter in this run.',
                    'Apify and Gemini': 'Metered calls are disabled for the zero-spend experiment.'}
 
-    def __init__(self, client, native=None):
+    def __init__(self, client, native=None, *, unfiltered=False):
         self.client = client
         self.native = native
+        self.unfiltered = unfiltered
         self.unavailable = dict(self.unavailable)
         if native:
             self.unavailable.pop('X original retrieval')
@@ -350,19 +360,22 @@ class PublicConversationSources:
         raw_blocks = len(re.findall(r'(?im)^URL:\s*https://', excerpts))
         stale = 0
         if advanced:
-            candidates, raw_blocks, stale = advanced_indexed_candidates(excerpts, limit, cutoff)
+            candidates, raw_blocks, stale = advanced_indexed_candidates(excerpts, limit, cutoff, unfiltered=self.unfiltered)
         else:
             candidates = indexed_candidates(excerpts, limit)
-        candidates = [item for item in candidates if item['platform'] == platform]
-        if community:
-            candidates = [item for item in candidates if item['platform'] == 'Reddit'
-                          and urlsplit(item['url']).path.split('/')[2].casefold() == community.casefold()]
+        matching = [item for item in candidates if item['platform'] == platform and (not community or
+                    (item.get('community') or '').casefold() == community.casefold())]
+        scope_mismatches = len(candidates)-len(matching)
+        if not self.unfiltered:
+            candidates = matching
         communities = list(dict.fromkeys(lead['community'].casefold() for lead in candidates
                                          if lead.get('community')))[:12] if advanced else list(dict.fromkeys(
                                              name.casefold() for name in COMMUNITY_LINK.findall(excerpts)))[:12]
         result = {'urls': [item['url'] for item in candidates], 'leads': candidates, 'communities': communities,
                   'executed_query': query, 'provider': 'exa', 'raw': raw_blocks,
-                  'stale_indexed_leads': stale}
+                  'stale_indexed_leads': stale, 'scope_mismatches': scope_mismatches}
+        if self.unfiltered:
+            result['exclusions'] = {'stale': stale, 'malformed': max(0, raw_blocks-len(candidates)-stale)}
         if diagnostics:
             result['diagnostics'] = {'submitted_payload': payload, 'raw_response': response.text,
                                      'raw_result_count': raw_blocks, 'stale_dropped': stale}
@@ -415,19 +428,24 @@ class PublicConversationSources:
             rows = await self.native.search(query, 'Reddit', limit)
             if not community:
                 return rows
-            return in_community(rows, community)
+            return in_community(rows, community, unfiltered=self.unfiltered)
         path = f'/r/{community}/search.json' if community else '/search.json'
         params = {'q': query, 'sort': 'relevance', 't': 'month', 'type': 'link', 'limit': limit,
                   'restrict_sr': 'true' if community else 'false', 'raw_json': 1}
-        return reddit_posts(listing(await self._reddit(path, params), limit=limit), limit=limit)
+        return self.reddit_listing(await self._reddit(path, params), limit)
 
     async def explore_reddit_community(self, community, limit):
         if not re.fullmatch(r'[A-Za-z0-9_]{2,40}', community) or not 1<=limit<=10:
             raise ValueError('A bounded subreddit sample is required.')
         if self.native:
-            return in_community(await self.native.browse_reddit(community, limit), community)
+            return in_community(await self.native.browse_reddit(community, limit), community, unfiltered=self.unfiltered)
         listing_data = await self._reddit(f'/r/{community}/new.json', {'limit': limit, 'raw_json': 1})
-        return reddit_posts(listing(listing_data, limit=limit), limit=limit)
+        return self.reddit_listing(listing_data, limit)
+
+    def reddit_listing(self, response, limit):
+        raw = len(response['data']['children']) if self.unfiltered else None
+        return reddit_posts(listing(response, limit=limit if raw is None else raw), limit=limit,
+                            unfiltered=self.unfiltered, raw=raw)
 
     async def search_x(self, query, limit=6):
         return await self.native.search(query, 'X', limit)
@@ -442,7 +460,7 @@ class PublicConversationSources:
         if not isinstance(thread, list) or len(thread) != 2:
             raise ProviderFailure('reddit', 'malformed_thread')
         roots = [row for row in listing(thread[0]) if row.get('id') == match['id']]
-        posts = reddit_posts(roots)
+        posts = reddit_posts(roots, unfiltered=self.unfiltered)
         if not comments or not roots:
             return posts
         root = roots[0]
@@ -460,7 +478,7 @@ class PublicConversationSources:
         return [*posts, *replies[:6]]
 
 
-def in_community(rows, community):
+def in_community(rows, community, *, unfiltered=False):
     scoped = CollectionRows((source for source in rows if urlsplit(source['url']).path.split('/')[2].casefold()==community.casefold()),
                             raw=rows.raw, normalized=rows.normalized)
     scoped.receipts = rows.receipts
@@ -468,6 +486,9 @@ def in_community(rows, community):
     scoped.provider = getattr(rows, 'provider', 'apify')
     scoped.executed_query = getattr(rows, 'executed_query', None)
     scoped.scope_mismatches = len(rows)-len(scoped)
+    if unfiltered:
+        rows.scope_mismatches = scoped.scope_mismatches
+        return rows
     return scoped
 
 
@@ -476,23 +497,28 @@ def listing(response, kind='t3', limit=10):
             if isinstance(row, dict) and row.get('kind') == kind and isinstance(row.get('data'), dict)]
 
 
-def reddit_posts(rows, limit=10):
+def reddit_posts(rows, limit=10, *, unfiltered=False, raw=None):
     eligible = [row for row in rows if row.get('author') not in ('[deleted]', None, '')
                 and row.get('selftext') not in ('[removed]', '[deleted]')
                 and row.get('body') not in ('[removed]', '[deleted]')]
-    sources = normalize(eligible, 'Reddit', limit=limit)
+    sources = normalize(eligible, 'Reddit', limit=limit, unfiltered=unfiltered)
     for source in sources:
         source['evidence']['provider'] = 'reddit_public_json'
         source['metrics']['provider'] = 'reddit_public_json'
-    return CollectionRows(sources, raw=len(rows))
+    collected = CollectionRows(sources, raw=len(rows) if raw is None else raw)
+    if unfiltered:
+        collected.exclusions = {'unavailable': len(rows)-len(eligible),
+                                'malformed': collected.raw-len(rows)+len(eligible)-len(sources)}
+    return collected
 
 
 class ApifyPrepaidSearch:
     """Opt-in native collection. Receipts reclaim unused capacity; unknown runs keep reserves."""
     base_url = 'https://api.apify.com/v2'
 
-    def __init__(self, client, token, prepaid_usd):
+    def __init__(self, client, token, prepaid_usd, *, unfiltered=False):
         self.client = client
+        self.unfiltered = unfiltered
         self.headers = {'Authorization': 'Bearer '+token}
         self.owner = hashlib.sha256(token.encode()).hexdigest()
         self.limit = micros(prepaid_usd)
@@ -612,7 +638,7 @@ class ApifyPrepaidSearch:
             if not isinstance(rows, list):
                 raise ProviderFailure('apify', 'malformed_dataset')
             valid = []
-            for row in rows[:limit]:
+            for row in (rows if self.unfiltered else rows[:limit]):
                 if isinstance(row, dict):
                     valid.append({**row, '_agentic_run_id': run_id, '_agentic_status': run['status']})
             check_collection(valid, platform)
@@ -660,7 +686,7 @@ class ApifyPrepaidSearch:
                 continue
             except ConversationUnavailable as error:
                 raise ProviderFailure('apify', type(error).__name__) from None
-            results = attach_run(normalize(visible_originals(rows), platform, limit), rows, raw)
+            results = self.search_rows(rows, raw, platform, limit)
             results.receipts = [receipt]
             results.effective_limit = effective_limit
             results.provider = 'apify/'+actor
@@ -681,9 +707,17 @@ class ApifyPrepaidSearch:
                                                        .10, payload, limit, 'Reddit')
         except ConversationUnavailable as error:
             raise ProviderFailure('apify', type(error).__name__) from None
-        results = attach_run(normalize(visible_originals(rows), 'Reddit', limit), rows, raw)
+        results = self.search_rows(rows, raw, 'Reddit', limit)
         results.receipts = [receipt]
         results.effective_limit = limit
+        return results
+
+    def search_rows(self, rows, raw, platform, limit):
+        visible = visible_originals(rows)
+        results = attach_run(normalize(visible, platform, limit, unfiltered=self.unfiltered), rows, raw)
+        if self.unfiltered:
+            results.exclusions = {'unavailable': len(rows)-len(visible),
+                                  'malformed': raw-len(rows)+len(visible)-len(results)}
         return results
 
     async def retrieve_originals(self, urls, expand=False):
@@ -710,7 +744,7 @@ class ApifyPrepaidSearch:
             except (ProviderFailure, ConversationUnavailable, httpx.HTTPError, TimeoutError, ValueError) as error:
                 reason = str(error) if isinstance(error, ProviderFailure) else type(error).__name__
                 return CollectionRows([], raw=0), dict.fromkeys(batch, reason)
-            sources, failures = matched_originals(rows, raw, platform, batch, expand)
+            sources, failures = matched_originals(rows, raw, platform, batch, expand, unfiltered=self.unfiltered)
             sources.receipts = [receipt]
             return sources, failures
 
@@ -771,7 +805,7 @@ def visible_originals(rows):
                    for field in ('body', 'selftext', 'text', 'fullText', 'author', 'authorName')))]
 
 
-def matched_originals(rows, raw, platform, urls, expand):
+def matched_originals(rows, raw, platform, urls, expand, *, unfiltered=False):
     by_key = {original_key(url): url for url in urls}
     visible = visible_originals(rows)
     visible_keys = {original_key(provider_row_url(row)) for row in visible}
@@ -780,7 +814,7 @@ def matched_originals(rows, raw, platform, urls, expand):
                        **({'dataType': 'post'} if platform == 'Reddit'
                           and (key := original_key(provider_row_url(row))) and key[0]=='Reddit comment' else {})}
                       for row in visible]
-    sources = attach_run(normalize(canonical_rows, platform, len(rows)), canonical_rows, raw)
+    sources = attach_run(normalize(canonical_rows, platform, len(rows), unfiltered=unfiltered), canonical_rows, raw)
     roots = {original_key(source['url']): source for source in sources
              if original_key(source['url']) in by_key}
     output = [source for key, source in roots.items() if key[0] != 'Reddit comment']

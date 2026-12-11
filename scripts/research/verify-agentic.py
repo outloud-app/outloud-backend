@@ -94,6 +94,9 @@ async def main(args, api_key, model_name, project, apify_token, evaluator_name=N
     async with httpx.AsyncClient(timeout=16, follow_redirects=False, trust_env=False) as client:
         model = OpenRouterFreeModel(client, api_key, model_name, args.allowance_db, brief_strategy=args.strategy_reasoning == 'off' and not args.probe)
         preflight = await model.preflight()
+        if args.unfiltered and not model.remaining():
+            return {'mode': 'unfiltered_conversations', 'status': 'blocked', 'reason': 'openrouter: local_daily_limit',
+                    'preflight': preflight, 'model_requests': 0, 'provider_searches': 0, 'acquisition_cost_usd': 0}
         if args.probe:
             answer = await model.complete(
                 [{'role': 'user', 'content': 'Call search_reddit about tools for scheduling pottery classes. Use the scope for a global search.'}],
@@ -105,14 +108,27 @@ async def main(args, api_key, model_name, project, apify_token, evaluator_name=N
             return {'mode': 'live_model_probe', 'preflight': preflight, 'arguments': arguments.model_dump(),
                     'model_usage': model.usage, 'provider_searches': 0}
         evaluator = None
-        if evaluator_name and evaluator_name != model_name:
+        if not args.unfiltered and evaluator_name and evaluator_name != model_name:
             evaluator = OpenRouterFreeModel(client, api_key, evaluator_name, args.allowance_db)
             preflight['evaluation_model'] = await evaluator.preflight()
-        native = ApifyPrepaidSearch(client, apify_token, args.apify_prepaid_usd) if args.apify_prepaid_usd else None
+        native = (ApifyPrepaidSearch(client, apify_token, args.apify_prepaid_usd, unfiltered=args.unfiltered)
+                  if args.apify_prepaid_usd else None)
         if native:
             preflight['apify'] = await native.preflight()
-        sources = PublicConversationSources(client, native)
+        sources = PublicConversationSources(client, native, unfiltered=args.unfiltered)
         limits = Limits(duration=args.seconds, model_requests=args.requests)
+        if args.unfiltered:
+            from agentic_unfiltered import UnfilteredResearchSession
+
+            session = UnfilteredResearchSession(project, model, sources, limits,
+                on_progress=lambda event: print(json.dumps(event), file=sys.stderr, flush=True))
+            report = await session.run()
+            if native:
+                reconciled = await native.reconcile()
+                report['provider_usage_after_reconciliation'] = reconciled
+                report['acquisition_cost_usd'] = reconciled['receipt_cost_usd']
+                report['outstanding_reservations_usd'] = reconciled['outstanding_reservations_usd']
+            return {'mode': 'unfiltered_conversations', 'preflight': preflight, **report}
         session = ResearchSession(project, model, sources, limits,
                                   review_on_acquisition=not args.discovery_only, evaluator=evaluator,
                                   intent_driven=True, discovery_only=args.discovery_only,
@@ -139,18 +155,23 @@ def cli():
     mode.add_argument('--diagnose-apify', nargs=2, metavar=('REDDIT_URL', 'X_URL'),
                       help='Run the separately approved prepaid search and one-post controls.')
     mode.add_argument('--recover-corpus', nargs=4, type=Path, metavar=('RUN1', 'ORIGINALS1', 'RUN2', 'ORIGINALS2'))
+    mode.add_argument('--replay-unfiltered', nargs=2, type=Path, metavar=('DISCOVERY', 'ORIGINAL_AUDIT'),
+                      help='Export every saved indexed discovery and join its previously retrieved original.')
     mode.add_argument('--evaluate-sample', type=Path, help='Evaluate labeled saved originals without social acquisition.')
     mode.add_argument('--probe', action='store_true', help='Test one real OpenRouter function call without collection.')
     mode.add_argument('--public-brief', type=Path, help='Run the agent using an explicitly public product brief.')
     mode.add_argument('--cached-baseline', type=Path, help='Run Volume V2 against the same public brief in an empty cache.')
     mode.add_argument('--configure-credentials', action='store_true', help='Enter keys privately into the local provider configuration.')
     parser.add_argument('--output', type=Path)
+    parser.add_argument('--markdown', type=Path, help='Also write a readable unfiltered evidence report.')
     parser.add_argument('--recovery-brief', type=Path)
     parser.add_argument('--allowance-db', type=Path, default=Path.home()/'.config/outloud/openrouter-requests.sqlite3')
     parser.add_argument('--apify-prepaid-usd', type=Decimal, default=Decimal(0),
                         help='Opt into confirmed unused Apify Free-plan capacity, up to $1.')
     parser.add_argument('--discovery-only', action='store_true',
                         help='Run intent-driven keyless Exa discovery without social retrieval.')
+    parser.add_argument('--unfiltered', action='store_true',
+                        help='Expose all eligible Conversations search evidence with automatic original retrieval.')
     parser.add_argument('--review-on-acquisition', action='store_true',
                         help=argparse.SUPPRESS)
     parser.add_argument('--exa-basic', action='store_true', help='Use the basic hosted tool for Exa control comparisons.')
@@ -166,6 +187,22 @@ def cli():
         return 0
     if not args.output:
         parser.error('--output is required for experiment and comparison runs.')
+    if args.unfiltered and (not args.public_brief or args.discovery_only or args.review_on_acquisition):
+        parser.error('--unfiltered requires a public brief and cannot be combined with another controller mode.')
+    if args.markdown and not (args.unfiltered or args.replay_unfiltered):
+        parser.error('--markdown is available for unfiltered live and replay reports.')
+    if args.replay_unfiltered:
+        if args.apify_prepaid_usd:
+            parser.error('--replay-unfiltered runs offline with zero acquisition.')
+        from agentic_unfiltered import evidence_markdown, replay_discovery
+
+        discovery, originals = (json.loads(path.read_text()) for path in args.replay_unfiltered)
+        report = replay_discovery(discovery, originals)
+        write_report(args.output, report)
+        if args.markdown:
+            write_private(args.markdown, evidence_markdown(report))
+        print(args.output)
+        return 0
     prepaid = args.apify_prepaid_usd
     try:
         if not Decimal(0) <= prepaid <= Decimal(1) or prepaid != prepaid.quantize(Decimal('0.000001')):
@@ -260,7 +297,9 @@ def cli():
         return 0
     project = None
     if args.public_brief:
-        project = Project.model_validate_json(args.public_brief.read_text()).model_dump(
+        brief = args.public_brief.read_text()
+        validated = Project.model_validate_json(brief)
+        project = json.loads(brief) if args.unfiltered else validated.model_dump(
             include={'name', 'description', 'url', 'category', 'platform', 'audience', 'features',
                      'problem', 'competitors', 'followed_sources'})
     try:
@@ -271,8 +310,12 @@ def cli():
         print(reason, file=sys.stderr)
         return 2
     write_report(args.output, report)
+    if args.markdown and 'funnel' in report:
+        from agentic_unfiltered import evidence_markdown
+
+        write_private(args.markdown, evidence_markdown(report))
     print(args.output)
-    return 0
+    return 2 if report.get('status') == 'blocked' else 0
 
 
 if __name__ == '__main__':

@@ -912,3 +912,105 @@ def test_original_retrieval_distinguishes_empty_removed_and_mismatched_rows():
     assert matched_originals([removed], 1, 'Reddit', [ROOT], False)[1] == {ROOT: 'deleted_or_removed_original'}
     other = {'permalink': '/r/example/comments/post2/', 'selftext': QUOTE}
     assert matched_originals([other], 1, 'Reddit', [ROOT], False)[1] == {ROOT: 'mismatched_original_identity'}
+
+
+def test_unfiltered_exposes_off_scope_and_promotional_results_with_integrity_accounting(monkeypatch):
+    from agentic_providers import PublicConversationSources
+    from agentic_unfiltered import UnfilteredResearchSession
+
+    monkeypatch.setattr('agentic_providers.reserve_exa_search', lambda: None)
+    x = 'https://x.com/public/status/12345/'
+    stale = 'https://reddit.com/r/example/comments/oldsource/'
+    bad = 'https://reddit.com/r/example/comments/baddate/'
+    changes = 'https://reddit.com/r/example/comments/actualdate/'
+    date = FRESH.isoformat()
+    old = (FRESH-timedelta(days=37)).isoformat()
+
+    def handle(request):
+        if request.url.host == 'mcp.exa.ai':
+            payload = json.loads(request.content)['params']
+            assert payload['name'] == 'web_search_advanced_exa'
+            assert payload['arguments']['includeDomains'] == ['reddit.com']
+            assert payload['arguments']['startPublishedDate'].endswith('Z')
+            results = [
+                {'url': ROOT, 'title': 'Ad', 'publishedDate': date, 'highlights': ['Buy this app']},
+                {'url': ROOT+'new-slug/', 'publishedDate': date},
+                {'url': x, 'title': 'Off-platform result'},
+                {'url': stale, 'publishedDate': old},
+                {'url': bad, 'publishedDate': 'not a date'},
+                {'url': changes, 'publishedDate': date},
+                {'url': 'https://example.com/uncanonical'},
+            ]
+            return httpx.Response(200, json={'result': {'content': [
+                {'type': 'text', 'text': json.dumps({'results': results})}]}})
+        name = 'actualdate' if 'actualdate' in request.url.path else 'post1'
+        stamp = (FRESH-timedelta(days=37) if name=='actualdate' else FRESH).timestamp()
+        return httpx.Response(200, json=[{'data': {'children': [{'kind': 't3', 'data': {
+            'id': name, 'author': 'author', 'created_utc': stamp, 'title': 'Ad',
+            'selftext': 'Buy it', 'permalink': f'/r/example/comments/{name}/'}}]}}, {'data': {'children': []}}])
+
+    def next_search(messages):
+        state = json.loads(messages[-1]['content'])
+        assert state['product']['capabilities'] == ['Track balances']
+        assert any(row['title'] == 'Ad' for row in state['recent_results'])
+        return call('submit_results')
+
+    async def run():
+        model = Model(call('search_web', query='how do I track unpaid invoices', purpose='Find owner workflows',
+                           scope='reddit', limit=2, community='example'), next_search)
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+            session = UnfilteredResearchSession({'capabilities': ['Track balances']}, model,
+                                                PublicConversationSources(client, unfiltered=True))
+            report = await session.run()
+        offered = {item['function']['name'] for item in model.messages[0][1]}
+        assert offered == {'search_web', 'search_reddit', 'explore_reddit_community', 'get_research_state', 'submit_results'}
+        assert report['request_breakdown'].get('evaluation', 0) == 0
+        assert report['funnel']['raw_search_rows'] == 7
+        assert report['funnel']['excluded_search_rows'] == {'duplicates': 1, 'malformed': 2, 'stale': 1}
+        assert report['funnel']['stale_after_original_retrieval'] == 1
+        assert report['funnel']['distinct_acquired'] == 3 and report['funnel']['distinct_results'] == 2
+        assert report['funnel']['retrieved_originals'] == 1
+        reddit, x_result = report['results']
+        assert reddit['original']['summary'] == 'Buy it'
+        assert reddit['indexed']['verified'] is False
+        assert reddit['searches'][0]['query'].startswith('site:reddit.com/r/example')
+        assert x_result['indexed']['freshness_hint'] == 'unknown'
+        assert x_result['original'] is None and x_result['retrieval_status'] == 'original_route_unavailable'
+        assert report['trace'][0]['outcome']['scope_mismatches'] == 1
+
+    asyncio.run(run())
+
+
+def test_unfiltered_result_delivery_has_no_hundred_result_ceiling():
+    from agentic_unfiltered import UnfilteredResearchSession
+
+    class IndexedSources(Sources):
+        async def search_web(self, query, scope, limit, community):
+            leads = [{'url': f'https://x.com/public/status/{query[-2:]}{index:02}/',
+                      'platform': 'X', 'title': 'Unrelated material'} for index in range(limit)]
+            return {'urls': [lead['url'] for lead in leads], 'leads': leads, 'communities': [], 'raw': len(leads)}
+
+    actions = [call('search_web', scope='x', query=f'unique query {index:02}', limit=12) for index in range(10)]
+    model = Model(*actions, call('submit_results'))
+    report = asyncio.run(UnfilteredResearchSession({}, model, IndexedSources()).run())
+    assert len(report['results']) == report['funnel']['distinct_results'] == 120
+    assert all(row['retrieval_status'] == 'original_route_unavailable' for row in report['results'])
+
+
+def test_unfiltered_replay_includes_historical_rejections_and_matches_original_identity():
+    from agentic_unfiltered import replay_discovery
+
+    first = {'id': 'lead-one', 'url': ROOT, 'platform': 'Reddit', 'title': 'Promotion', 'verified': False,
+             'observations': [{'query': 'what do clients owe me'}], 'preliminary_decision': {'disposition': 'irrelevant'}}
+    second = {**first, 'id': 'lead-two', 'url': 'https://reddit.com/r/example/comments/post2/'}
+    discovery = {'indexed_leads': [first, second], 'duration_seconds': 2, 'model_requests': 1, 'model_usage': {},
+                 'communities_discovered': ['example'], 'trace': [{'tool': 'search_web', 'outcome': {'raw': 4, 'returned': 3}}]}
+    native = {**post(), 'url': ROOT+'title-alias/'}
+    audit = {'batches': [{'items': [{'url': first['url'], 'source': native,
+                                    'eligible': True, 'decision': 'promotional'}]}]}
+    report = replay_discovery(discovery, audit)
+    assert report['funnel']['excluded_search_rows'] == {'duplicates': 1, 'unclassified_prior_adapter_exclusions': 1}
+    assert report['new_model_requests'] == report['new_acquisition_requests'] == 0
+    assert report['results'][0]['original'] == native
+    assert report['results'][0]['historical_decisions']['original'] == 'promotional'
+    assert report['results'][1]['retrieval_status'] == 'not_attempted'
