@@ -69,6 +69,7 @@ class CompetitorSite(Arguments):
     url: URL
     relation: Literal['direct', 'substitute']
     purpose: Purpose
+    product_name: Identity | None = Field(default=None, description='Exact product name supported by the observed website.')
 
 
 class PublisherSearch(Arguments):
@@ -103,7 +104,7 @@ TOOLS = {
     'search_products': (IndexSearch, 'Search Exa for product and alternative websites for Competitors.'),
     'verify_competitor': (CompetitorSite, 'Read an observed or customer-supplied site and verify its publisher links.'),
     'publisher_posts': (PublisherSearch, 'Collect recent original posts from an exact verified competitor account.'),
-    'search_media': (MediaSearch, 'Collect originals for For You. TikTok uses phrase. Instagram uses hashtag or keyword.'),
+    'search_media': (MediaSearch, 'Collect originals for For You. TikTok uses phrase. Instagram uses keyword for words or phrases and hashtag for one tag.'),
     'search_media_index': (IndexSearch, 'Use Exa to discover indexed Instagram and TikTok publications for For You.'),
     'retrieve_media': (MediaLookup, 'Retrieve previously observed For You media permalinks. Reuses known originals.'),
     'reuse_for_you': (ReuseMedia, 'Use an existing original with observed engagement for a For You research purpose.'),
@@ -392,7 +393,7 @@ class UnifiedResearchSession(UnfilteredResearchSession):
 
     async def verify_site(self, arguments):
         url = website_url(arguments.url)
-        if not url or (url not in self.product_leads and url not in {website_url(value) for value in self.project.get('competitors',[])}):
+        if not url or not self.observed_product_site(url):
             raise ProviderFailure('publisher_site','unobserved_product_website')
         self.once('verify_competitor',url)
         product = await self.inspect_product(url)
@@ -412,6 +413,9 @@ class UnifiedResearchSession(UnfilteredResearchSession):
 
     async def inspect_product(self,url):
         return await self.sources.publisher_site(url)
+
+    def observed_product_site(self,url):
+        return url in self.product_leads or url in {website_url(value) for value in self.project.get('competitors',[])}
 
     def add_originals(self, name, arguments, originals, raw, receipt, *, publisher=None, requested=None):
         lane = self.lane_for(name)
@@ -445,6 +449,8 @@ class UnifiedResearchSession(UnfilteredResearchSession):
         platform, mode, query = arguments.platform, arguments.mode, arguments.query
         if (platform == 'TikTok' and mode != 'phrase') or (platform == 'Instagram' and mode == 'phrase'):
             raise ProviderFailure('media_search','use_a_supported_search_mode')
+        if platform == 'Instagram' and mode == 'hashtag' and not re.fullmatch(r'#?[\w]+', query):
+            raise ProviderFailure('media_search','instagram_hashtag_requires_one_tag_use_keyword_for_phrases')
         route = 'keyword' if mode == 'keyword' else 'search'
         token = self.depth(query, arguments.limit, 'search_media', (platform, mode))
         result = await self.sources.collect_media(platform,route,query,arguments.limit,'for_you')

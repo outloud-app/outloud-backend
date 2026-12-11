@@ -111,6 +111,11 @@ async def main(args, api_key, model_name, project, apify_token, evaluator_name=N
         if args.unfiltered and not model.remaining():
             return {'mode': 'unfiltered_conversations', 'status': 'blocked', 'reason': 'openrouter: local_daily_limit',
                     'preflight': preflight, 'model_requests': 0, 'provider_searches': 0, 'acquisition_cost_usd': 0}
+        minimum_requests = getattr(args, 'minimum_free_requests', None)
+        if minimum_requests and model.remaining() < minimum_requests:
+            return {'mode':'unified_unfiltered', 'status':'blocked', 'reason':'openrouter: insufficient_free_capacity',
+                    'preflight':preflight, 'minimum_free_requests':minimum_requests, 'model_requests':0,
+                    'provider_searches':0, 'acquisition_cost_usd':0}
         if args.probe:
             answer = await model.complete(
                 [{'role': 'user', 'content': 'Call search_reddit about tools for scheduling pottery classes. Use the scope for a global search.'}],
@@ -129,16 +134,20 @@ async def main(args, api_key, model_name, project, apify_token, evaluator_name=N
                   if args.apify_prepaid_usd else None)
         if native:
             preflight['apify'] = await native.preflight()
+            if args.unified:
+                native.verified_x_adapter = getattr(args, 'verified_x_adapter', None)
+                native.x_search_adapters = [native.verified_x_adapter] if native.verified_x_adapter else []
         exa_options = {'exa_limit':args.exa_searches, 'exa_api_key':exa_api_key if args.exa_credit_usd else None,
                        'exa_credit_cap':args.exa_credit_usd}
         if args.unified:
             from agentic_unified_sources import UnifiedSources
-            from agentic_workers import SpecializedResearchSession
+            from agentic_workers import FiveMinuteLimits, SpecializedResearchSession
 
             sources = UnifiedSources(client,native,**exa_options)
+            limits = FiveMinuteLimits(duration=args.seconds, model_requests=args.requests)
         else:
             sources = PublicConversationSources(client,native,unfiltered=args.unfiltered,**exa_options)
-        limits = Limits(duration=args.seconds, model_requests=args.requests)
+            limits = Limits(duration=args.seconds, model_requests=args.requests)
         if args.unfiltered:
             from agentic_unfiltered import UnfilteredResearchSession
 
@@ -210,9 +219,21 @@ def cli():
                         help=argparse.SUPPRESS)
     parser.add_argument('--exa-basic', action='store_true', help='Use the basic hosted tool for Exa control comparisons.')
     parser.add_argument('--strategy-reasoning', choices=('off', 'low'), default='off')
-    parser.add_argument('--seconds', type=float, default=420)
-    parser.add_argument('--requests', type=int, default=30)
+    parser.add_argument('--seconds', type=float)
+    parser.add_argument('--requests', type=int)
+    parser.add_argument('--minimum-free-requests', type=int, help='Block a combined run before acquisition if local capacity is lower.')
+    parser.add_argument('--verified-x-adapter', choices=('raven','atomus','scrapesmith','xquik'),
+                        help='An Apify X adapter independently verified to deliver real originals on the configured account.')
     args = parser.parse_args()
+    maximum_seconds, maximum_requests = (300, 40) if args.unified else (420, 30)
+    args.seconds = maximum_seconds if args.seconds is None else args.seconds
+    args.requests = maximum_requests if args.requests is None else args.requests
+    if not (0 < args.seconds <= maximum_seconds and 1 <= args.requests <= maximum_requests):
+        parser.error(f'Set seconds between 0 and {maximum_seconds} and requests between 1 and {maximum_requests}.')
+    if args.minimum_free_requests is not None and (not args.unified or not 1 <= args.minimum_free_requests <= args.requests):
+        parser.error('--minimum-free-requests requires --unified and may not exceed the request ceiling.')
+    if args.verified_x_adapter and (not args.unified or not args.apify_prepaid_usd):
+        parser.error('--verified-x-adapter requires a prepaid --unified run.')
     if args.configure_credentials:
         try:
             configure_credentials()

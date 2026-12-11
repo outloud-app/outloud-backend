@@ -189,6 +189,14 @@ class FreeModelAllowance:
         with closing(self._connect()) as db:
             return self._remaining(db, time.time())
 
+    def minute_wait(self):
+        now = time.time()
+        with closing(self._connect()) as db:
+            earliest = db.execute(
+                'SELECT at FROM free_model_requests WHERE account=? AND at>? ORDER BY at DESC LIMIT 1 OFFSET 19',
+                (self.account, now-60)).fetchone()
+        return max(0, earliest[0]+60-now) if earliest else 0
+
     def consume(self):
         now = time.time()
         with closing(self._connect()) as db, db:
@@ -244,6 +252,9 @@ class OpenRouterFreeModel:
 
     def remaining(self):
         return self.allowance.remaining()
+
+    def minute_wait(self):
+        return self.allowance.minute_wait()
 
     async def complete(self, messages, tools, *, forced_tool=None):
         self.allowance.consume()
@@ -396,9 +407,7 @@ class PublicConversationSources:
         hosts = ['x.com', 'twitter.com'] if platform=='X' else ['reddit.com']
         cutoff = datetime.now(timezone.utc)-timedelta(days=30)
         if advanced:
-            if community and self._exa_api_key:
-                hosts = [f'reddit.com/r/{community}']
-            elif community:
+            if community:
                 query = f'site:reddit.com/r/{community} '+query
             payload = {'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call', 'params': {
                 'name': 'web_search_advanced_exa', 'arguments': {
@@ -592,6 +601,7 @@ class ApifyPrepaidSearch:
         self.slots = asyncio.Semaphore(1)
         self.paused = {}
         self.actor_seconds = 32
+        self.deadline = None
         configured = [os.getenv('OUTLOUD_X_COLLECTOR', 'apidojo'),
                       *os.getenv('OUTLOUD_X_FALLBACK_COLLECTORS', '').split(','), 'apidojo']
         self.x_search_adapters = list(dict.fromkeys(name.strip() for name in configured
@@ -677,6 +687,7 @@ class ApifyPrepaidSearch:
 
     async def run_dataset(self, actor, purpose, cap, payload, limit, platform, *, lane='conversations'):
         async with self.slots, asyncio.timeout(NATIVE_TIMEOUT):
+            self.require_start_time()
             if actor in self.paused:
                 raise ProviderFailure('apify', self.paused[actor])
             ceiling = micros(Decimal(str(cap)))
@@ -692,6 +703,7 @@ class ApifyPrepaidSearch:
             delayed = max(0, exposure-actual) if self.unfiltered else outstanding
             if micros(Decimal(str(capacity['account_remaining_usd']))) < ceiling+delayed+self.headroom:
                 raise ProviderFailure('apify', 'prepaid_allowance_unverified_or_insufficient')
+            self.require_start_time()
             with spend_scope(lane=lane, audit_project=self.audit_id):
                 try:
                     reservation = reserve(budget_path(), 'apify-'+purpose, ceiling)
@@ -751,6 +763,10 @@ class ApifyPrepaidSearch:
             return valid, len(rows[:limit]), {'run_id': run_id, 'status': run['status'],
                                               'settled_usd': run.get('usageTotalUsd'),
                                               'reserved_usd': cap}
+
+    def require_start_time(self):
+        if self.deadline is not None and time.monotonic()+self.actor_seconds+14 > self.deadline:
+            raise ProviderFailure('apify','insufficient_time_for_actor')
 
     def x_health(self, prefix, started=None, state=None):
         path = Path(os.environ.get('OUTLOUD_PROVIDER_CACHE', Path(__file__).parent/'.data/provider-media.sqlite3'))

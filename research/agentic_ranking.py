@@ -14,9 +14,10 @@ BATCH_SIZE = 16
 Section = Literal['conversations', 'competitors', 'for_you']
 SHORT_TEXT = Annotated[str, StringConstraints(min_length=1,max_length=220)]
 RUBRICS = {
-    'conversations': 'Rate audience fit, an actual customer problem the product can help address, firsthand '
-                     'workarounds or unmet needs, requests for alternatives, and useful indirect audience intelligence. '
-                     'Purchase intent or a request for software is optional. Avoid superficial occupational labels.',
+    'conversations': 'Prioritize firsthand problems the product can address, failed workarounds, unmet needs, '
+                     'requests for alternatives, and specific questions about the workflow. Rank useful indirect '
+                     'audience evidence below equally specific firsthand experiences. Rank promotions, generic '
+                     'industry commentary and unrelated posts lower. Purchase intent or a software request is optional.',
     'competitors': 'Rate the competitive relationship and how useful this verified publisher publication is '
                    'for understanding marketing, messaging or content formats. A useful substitute can rank highly.',
     'for_you': 'Rate audience fit, the communicable content idea, and observed attention. Compare exposure within '
@@ -57,15 +58,19 @@ def media_attention(original):
 
 def rank_payload(row, section):
     original = row['original']
-    item = {'id':row['id'], 'title':(original.get('title') or '')[:240],
-            'text':(original.get('summary') or '')[:1200],
+    summary = original.get('summary') or ''
+    text = summary if len(summary) <= 850 else summary[:650]+'\n[…]\n'+summary[-190:]
+    item = {'id':row['id'], 'title':(original.get('title') or '')[:180],
+            'text':text,
             'publisher':(original.get('author') or '')[:100], 'platform':row['platform']}
     if section == 'for_you':
         item['observed_attention'] = media_attention(original)
         item['format'] = original.get('kind')
     if section == 'competitors':
-        item['verified_publisher_evidence'] = row.get('sections',{}).get(section,[])[:2]
-        item['competitive_relationships'] = row.get('competitive_relationships',[])
+        item['verified_publisher_evidence'] = list(dict.fromkeys(
+            event['publisher_account'] for event in row.get('sections',{}).get(section,[])
+            if event.get('publisher_account')))[:2]
+        item['competitive_relationships'] = row.get('competitive_relationships',[])[:2]
     return item
 
 

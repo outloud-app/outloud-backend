@@ -157,6 +157,30 @@ def test_worker_failure_leaves_other_sections_intact():
     asyncio.run(exercise())
 
 
+def test_worker_retries_one_transient_strategy_failure_within_the_request_budget():
+    class TransientModel(WorkerModel):
+        failed_once = False
+
+        async def complete(self,messages,tools,*,forced_tool=None):
+            if not forced_tool and json.loads(messages[-1]['content'])['section']=='conversations' and not self.failed_once:
+                self.failed_once = True
+                raise ProviderFailure('openrouter','http_502')
+            return await super().complete(messages,tools,forced_tool=forced_tool)
+
+    async def exercise():
+        sources=TestSources()
+        async def proceed(section):
+            sources.entered.add(section)
+        sources.concurrent=proceed
+        session=SpecializedResearchSession(PRODUCT,TransientModel(),sources,Limits(duration=6,model_requests=12))
+        report=await session.run()
+        assert report['sections']['conversations']['verified_originals']==1
+        assert report['model_requests']<=12
+        assert [t['error'] for t in report['strategy_telemetry'] if 'error' in t]==['openrouter: http_502']
+
+    asyncio.run(exercise())
+
+
 def test_alternative_profile_requires_a_matching_publisher_domain(monkeypatch):
     monkeypatch.setenv('OUTLOUD_MEDIA_START_ALLOWED','1')
     monkeypatch.setenv('OUTLOUD_MEDIA_SEARCH_ALLOWED','1')
@@ -223,7 +247,8 @@ def test_authenticated_exa_uses_a_private_header_and_its_explicit_credit_cap(mon
         assert str(request.url)=='https://api.exa.ai/search'
         assert request.headers['x-api-key']=='synthetic-fixture-value'
         data = json.loads(request.content)
-        assert data['includeDomains']==['reddit.com/r/events']
+        assert data['includeDomains']==['reddit.com']
+        assert data['query']=='site:reddit.com/r/events attendees cancelled on the morning of an event'
         assert data['contents']=={'highlights':True}
         assert data['type']=='auto' and 'startPublishedDate' in data
         return httpx.Response(200,json={'results':[],'costDollars':{'total':.007}})
@@ -240,6 +265,46 @@ def test_authenticated_exa_uses_a_private_header_and_its_explicit_credit_cap(mon
             with pytest.raises(ProviderFailure,match='authenticated_credit_cap'):
                 await sources.search_web('how do you confirm headcount for a dinner','reddit',community='events')
             assert len(calls)==1
+
+    asyncio.run(exercise())
+
+
+def test_empty_social_exa_falls_back_without_disabling_competitor_discovery():
+    async def exercise():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(
+                lambda _: httpx.Response(200,json={'results':[]}))) as client:
+            sources = UnifiedSources(client,exa_limit=10,exa_api_key='synthetic-fixture-value',
+                                     exa_credit_cap=Decimal('.070'))
+            session = SpecializedResearchSession(PRODUCT,WorkerModel(),sources,Limits(duration=6,model_requests=12))
+            for query in ('the organizer cancelled my birthday venue without notice',
+                          'unable to track last minute dinner attendance'):
+                result = await session.execute('search_web',json.dumps({'query':query,'scope':'reddit'}))
+                assert result['raw'] == 0
+            offered = {lane:{item['function']['name'] for item in session.worker_tools(lane)}
+                       for lane in ('conversations','competitors','for_you')}
+            assert 'search_web' not in offered['conversations']
+            assert 'search_reddit' in offered['conversations']
+            assert 'search_products' in offered['competitors']
+            assert 'search_media_index' in offered['for_you']
+            assert sources.exa_searches == 2
+
+    asyncio.run(exercise())
+
+
+def test_exa_media_falls_back_when_only_non_post_urls_are_returned():
+    async def exercise():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(lambda _: httpx.Response(
+                200,json={'results':[{'url':'https://www.instagram.com/creator/', 'title':'Profile'}]}))) as client:
+            sources = UnifiedSources(client,exa_limit=10,exa_api_key='synthetic-fixture-value',
+                                     exa_credit_cap=Decimal('.070'))
+            session = SpecializedResearchSession(PRODUCT,WorkerModel(),sources,Limits(duration=6,model_requests=12))
+            for query,purpose in (
+                    ('birthday party recap ideas','Find formats for recapping events after they happen'),
+                    ('event day reminder videos','Find reminder formats for attendees before arrival')):
+                result = await session.execute('search_media_index',json.dumps({'query':query,'purpose':purpose}))
+                assert result['raw'] == result['exclusions']['malformed'] == 1
+            assert session.exa_unavailable('for_you')
+            assert not session.exa_unavailable('competitors')
 
     asyncio.run(exercise())
 
@@ -261,9 +326,24 @@ def test_competitor_batch_requires_distinct_domains_and_checks_each_independentl
         args = {'candidates':[{'url':url,'relation':'direct','purpose':PURPOSE} for url in urls]}
         result = await session.execute('investigate_competitors',json.dumps(args))
         assert result['returned']==2 and len(session.products)==2
+        trace_length = len(session.trace)
+        result = await session.execute('investigate_competitors',json.dumps(args))
+        assert result['error']=='retry_after_different_research_step'
+        assert len(session.trace)==trace_length+1
         duplicate = {'candidates':[args['candidates'][0],{**args['candidates'][1],
                                                          'url':'https://first.example/compare'}]}
         result = await session.execute('investigate_competitors',json.dumps(duplicate))
         assert result['error']=='use_distinct_product_domains'
+
+    asyncio.run(exercise())
+
+
+def test_competitor_official_homepage_can_be_read_from_an_observed_host():
+    async def exercise():
+        session=SpecializedResearchSession(PRODUCT,WorkerModel(),TestSources(),Limits(duration=6,model_requests=12))
+        session.product_leads['https://www.first.example/blog/roundup']={}
+        assert session.observed_product_site('https://first.example/')
+        assert not session.observed_product_site('https://first.example/other-page')
+        assert not session.observed_product_site('https://first.example.other.example/')
 
     asyncio.run(exercise())

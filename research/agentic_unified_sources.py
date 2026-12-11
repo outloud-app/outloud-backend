@@ -116,7 +116,8 @@ class UnifiedSources(PublicConversationSources):
         if not actual or not metadata.get('title') or not metadata.get('description'):
             raise ProviderFailure('publisher_site', 'product_evidence_unavailable')
         profiles = {}
-        for link in metadata.get('social_links', []):
+        structured = (metadata.get('details') or {}).get('publisher_profiles', [])
+        for link in (*metadata.get('social_links', []), *structured):
             if (identity := profile(link)) and identity[0] in MEDIA_PLATFORMS:
                 profiles.setdefault(identity[0], {})[identity[1]] = link
         return {'website':actual, 'title':metadata['title'], 'description':metadata['description'],

@@ -1,0 +1,60 @@
+{
+  "source_url": "https://tally.so/",
+  "metadata_extraction_seconds": 0.829965,
+  "metadata": {
+    "image": "https://tally.so/images/og.jpg",
+    "profile_image": "",
+    "title": "Tally - Create Beautiful Forms for Free | Unlimited Forms & Submissions",
+    "description": "The simplest way to create beautiful, professional forms in seconds. Unlimited forms, unlimited submissions, forever free. Just start typing - no coding needed.",
+    "url": "https://tally.so/",
+    "social_links": [
+      "https://instagram.com/tallyforms",
+      "https://tiktok.com/@tallyforms",
+      "https://twitter.com/TallyForms",
+      "https://x.com/filipminev"
+    ],
+    "method": "page_metadata",
+    "details": {
+      "subtitle": "Tally Forms",
+      "headings": [
+        "The simplest way to create forms",
+        "A form builder like no other",
+        "Simple but powerful",
+        "Craft intelligent forms",
+        "Make forms uniquely yours",
+        "Share with your audience",
+        "Connect your favorite tools",
+        "Designed for you",
+        "Build stunning forms for free",
+        "Questions & answers"
+      ],
+      "product": {
+        "name": "Tally",
+        "description": "The simplest way to create beautiful, professional forms in seconds. Unlimited forms, unlimited submissions, forever free. Just start typing - no coding needed.",
+        "category": "ProductivityApplication",
+        "operating_system": "Web",
+        "price": "0",
+        "currency": "USD"
+      },
+      "description": "The simplest way to create beautiful, professional forms in seconds. Unlimited forms, unlimited submissions, forever free. Just start typing - no coding needed.",
+      "publisher_profiles": [
+        "https://instagram.com/tallyforms",
+        "https://tiktok.com/@tallyforms",
+        "https://twitter.com/TallyForms"
+      ],
+      "extracted_fields": [
+        "name",
+        "description",
+        "category",
+        "operating_system",
+        "price",
+        "currency"
+      ]
+    },
+    "provenance": {
+      "url": "https://tally.so/",
+      "method": "page_metadata"
+    },
+    "icon": "https://tally.so/tally-square.png"
+  }
+}
