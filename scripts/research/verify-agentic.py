@@ -60,7 +60,7 @@ def configure_credentials():
     if not sys.stdin.isatty():
         raise ValueError('Run credential setup in an interactive terminal.')
     secrets = {
-        'OPENROUTER_API_KEY': (r'sk-or-v1-[A-Za-z0-9_-]{32,}', getpass('Jim OpenRouter key (Enter to skip): ').strip()),
+        'OPENROUTER_API_KEY': (r'sk-or-v1-[A-Za-z0-9_-]{32,}', getpass('OpenRouter research key (Enter to skip): ').strip()),
         'APIFY_TOKEN': (r'apify_api_[A-Za-z0-9_-]{20,}', getpass('Dahir Maalim Apify token (Enter to skip): ').strip()),
     }
     changes = {name: value for name, (pattern, value) in secrets.items() if value and re.fullmatch(pattern, value)}
@@ -139,6 +139,7 @@ def cli():
     mode.add_argument('--diagnose-apify', nargs=2, metavar=('REDDIT_URL', 'X_URL'),
                       help='Run the separately approved prepaid search and one-post controls.')
     mode.add_argument('--recover-corpus', nargs=4, type=Path, metavar=('RUN1', 'ORIGINALS1', 'RUN2', 'ORIGINALS2'))
+    mode.add_argument('--evaluate-sample', type=Path, help='Evaluate labeled saved originals without social acquisition.')
     mode.add_argument('--probe', action='store_true', help='Test one real OpenRouter function call without collection.')
     mode.add_argument('--public-brief', type=Path, help='Run the agent using an explicitly public product brief.')
     mode.add_argument('--cached-baseline', type=Path, help='Run Volume V2 against the same public brief in an empty cache.')
@@ -219,6 +220,29 @@ def cli():
         print(json.dumps(report), file=sys.stderr)
         return 2
     args.allowance_db.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if args.evaluate_sample:
+        if not args.recovery_brief:
+            parser.error('--evaluate-sample requires the frozen --recovery-brief.')
+        from agentic_recovery import evaluate_sample
+
+        async def evaluate_saved():
+            async with httpx.AsyncClient(timeout=16, follow_redirects=False, trust_env=False) as client:
+                evaluator = OpenRouterFreeModel(client, api_key, evaluator_name, args.allowance_db)
+                preflight = await evaluator.preflight()
+                project = Project.model_validate_json(args.recovery_brief.read_text()).model_dump()
+                sample = json.loads(args.evaluate_sample.read_text())
+                return {'preflight': preflight, **await evaluate_sample(project, sample, evaluator)}
+
+        try:
+            report = asyncio.run(evaluate_saved())
+        except (ProviderFailure, httpx.HTTPError, ValueError, KeyError, TypeError) as error:
+            reason = str(error) if isinstance(error, ProviderFailure) else type(error).__name__
+            write_report(args.output, {'status': 'blocked', 'reason': reason})
+            print(reason, file=sys.stderr)
+            return 2
+        write_report(args.output, report)
+        print(args.output)
+        return 0
     if args.recover_corpus:
         if not args.recovery_brief:
             parser.error('--recover-corpus requires the frozen --recovery-brief.')

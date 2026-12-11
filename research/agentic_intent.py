@@ -14,7 +14,7 @@ class IntentArguments(BaseModel):
 class LeadDecision(IntentArguments):
     id: Annotated[str, StringConstraints(pattern=r'^lead-[a-f0-9]{12}$')]
     disposition: Literal['promising', 'uncertain', 'irrelevant', 'other_section']
-    reason: Annotated[str, StringConstraints(strip_whitespace=True, min_length=4, max_length=100)]
+    reason: Purpose | None = None
     section: Literal['competitors', 'for_you'] | None = None
 
 

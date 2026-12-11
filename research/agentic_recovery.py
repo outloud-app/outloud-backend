@@ -8,9 +8,60 @@ import time
 import httpx
 
 from agentic_providers import DEFAULT_MODEL, OpenRouterFreeModel, ProviderFailure
-from agentic_research import Limits, ResearchSession, checked_original, original_key
+from agentic_research import Limits, ResearchSession, StopResearch, checked_original, original_key
 
 ALTERNATIVE = 'nvidia/nemotron-3.5-lightning:free'
+
+
+async def evaluate_sample(project, sample, evaluator):
+    """Rejudge a small labeled set without sharing labels with the model or collecting sources."""
+    if not 1 <= len(sample) <= 20 or any(
+            item['label'] not in ('conversation', 'non_conversation', 'ambiguous') for item in sample):
+        raise ValueError('The evaluator diagnostic needs up to twenty labeled originals.')
+    session = ResearchSession(project, evaluator, None, Limits(model_requests=5))
+    session.collect([item['source'] for item in sample])
+    if len(session.candidates) != len(sample):
+        raise ValueError('The diagnostic requires distinct, fresh originals with verifiable source evidence.')
+    call_log = []
+    candidate_ids = list(session.candidates)
+    for start in range(0, len(candidate_ids), 4):
+        if not evaluator.remaining():
+            break
+        ids = candidate_ids[start:start+4]
+        started = time.monotonic()
+        try:
+            outcome = await session.evaluate(ids)
+        except StopResearch as error:
+            outcome = {'error': str(error)}
+        except (ProviderFailure, httpx.HTTPError) as error:
+            outcome = {'error': str(error) if isinstance(error, ProviderFailure) else type(error).__name__}
+        call_log.append({'ids': ids, 'seconds': round(time.monotonic()-started, 3), **outcome})
+        if 'error' in outcome:
+            break
+    metrics = Counter()
+    rows = []
+    for item in sample:
+        original = item['source']
+        key, label = original['id'], item['label']
+        accepted = session.qualified.get(key)
+        completed = key in session.reviewed
+        if not completed:
+            metrics['incomplete'] += 1
+        elif label == 'conversation':
+            metrics['correct_accept' if accepted else 'false_negative'] += 1
+        elif label == 'non_conversation':
+            metrics['false_positive' if accepted else 'correct_reject'] += 1
+        else:
+            metrics['ambiguous_completed'] += 1
+        quote = accepted['conversation_signal']['quote'] if accepted else None
+        if quote:
+            metrics['accepted_quotes'] += 1
+            metrics['exact_accepted_quotes'] += quote in original['title']+' '+original['summary']
+        rows.append({'id': key, 'sample_id': item.get('sample_id'), 'label': label,
+                     'decision': session.review_states.get(key, 'unattempted'), 'quote': quote})
+    return {'mode': 'balanced_evaluator_diagnostic', 'model': evaluator.name, 'sample_size': len(sample),
+            'results': rows, 'metrics': dict(metrics), 'calls': call_log, 'requests': session.requests,
+            'completed': len(session.reviewed), 'model_usage': evaluator.usage, 'new_social_collection_requests': 0}
 
 
 def saved_corpus(runs):

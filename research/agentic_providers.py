@@ -773,10 +773,13 @@ def visible_originals(rows):
 
 def matched_originals(rows, raw, platform, urls, expand):
     by_key = {original_key(url): url for url in urls}
+    visible = visible_originals(rows)
+    visible_keys = {original_key(provider_row_url(row)) for row in visible}
+    removed_keys = {original_key(provider_row_url(row)) for row in rows} - visible_keys
     canonical_rows = [{**row, 'url': provider_row_url(row),
                        **({'dataType': 'post'} if platform == 'Reddit'
                           and (key := original_key(provider_row_url(row))) and key[0]=='Reddit comment' else {})}
-                      for row in visible_originals(rows)]
+                      for row in visible]
     sources = attach_run(normalize(canonical_rows, platform, len(rows)), canonical_rows, raw)
     roots = {original_key(source['url']): source for source in sources
              if original_key(source['url']) in by_key}
@@ -801,6 +804,19 @@ def matched_originals(rows, raw, platform, urls, expand):
                               thread_context={'url': parent['url'],
                                               'text': (parent['title']+' '+parent['summary'])[:1200]})
                 output.append(source)
-    failures = {url: 'missing_deleted_inaccessible_or_mismatched' for key, url in by_key.items()
-                if key not in roots or roots[key] not in output}
+    failures = {}
+    for key, url in by_key.items():
+        if key in roots and roots[key] in output:
+            continue
+        if key in removed_keys:
+            reason = 'deleted_or_removed_original'
+        elif key in visible_keys:
+            reason = 'unusable_original_evidence'
+        elif not raw:
+            reason = 'empty_original_dataset'
+        elif not expand and len(by_key) == 1 and any(returned and returned[0] == platform for returned in visible_keys):
+            reason = 'mismatched_original_identity'
+        else:
+            reason = 'requested_identity_missing_from_dataset'
+        failures[url] = reason
     return CollectionRows(output, raw=raw), failures

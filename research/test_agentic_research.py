@@ -579,7 +579,7 @@ def test_indexed_links_retrieve_authorized_originals_across_platforms_with_parti
                 {'urls': [reddit, bad, x], 'include_comments': True}))
             assert len(started) == 2
             assert result['retrieved_urls'] == 2 and result['failed_urls'] == {
-                bad: 'missing_deleted_inaccessible_or_mismatched',
+                bad: 'requested_identity_missing_from_dataset',
             }
             assert set(s['kind'] for s in session.candidates.values()) == {'Post', 'Comment', 'Reply'}
             assert all('thread_context' in source for source in session.candidates.values()
@@ -826,13 +826,25 @@ def test_controller_searches_first_and_changes_query_after_empty_discovery():
             if len(self.calls)==1:
                 return {'urls': [], 'communities': [], 'leads': []}
             return {'urls': [ROOT], 'communities': ['example'], 'leads': [
-                {'url': ROOT, 'verified': False, 'title': 'I cannot tell which invoice is unpaid'}]}
+                {'url': ROOT, 'verified': False, 'title': 'I cannot tell which invoice is unpaid',
+                 'community': 'example'}]}
 
     def adapt(messages):
         state = json.loads(messages[-1]['content'])
         assert state['returned'] == 0
-        return call('search_web', query='cannot tell what a client still owes', scope='reddit',
+        return call('search_web', query='cannot tell what a client still owes', scope='reddit', community='example',
                     purpose='Find people describing reconciliation problems in their own language')
+
+    def classify(messages):
+        state = json.loads(messages[-1]['content'])
+        assert state['community_evidence'] == {'example': {'unassessed': 1}}
+        lead = state['unassessed_indexed_leads'][0]
+        return call('assess_indexed_leads', decisions=[{'id': lead['id'], 'disposition': 'promising'}])
+
+    def finish(messages):
+        state = json.loads(messages[-1]['content'])
+        assert state['community_evidence'] == {'example': {'promising': 1}}
+        return call('submit_results', reason='discovery_complete')
 
     class Controller(Model):
         async def complete(self, messages, tools, *, forced_tool=None):
@@ -842,13 +854,14 @@ def test_controller_searches_first_and_changes_query_after_empty_discovery():
             return await super().complete(messages, tools, forced_tool=forced_tool)
 
     controller = Controller(call('search_web', query='invoice tracking tool', scope='reddit'),
-                            adapt, call('submit_results', reason='discovery_complete'))
+                            adapt, classify, finish)
     session = ResearchSession({'description': 'Tracks unpaid invoices for independent consultancies.'},
                               controller, Exa(), discovery_only=True)
     report = asyncio.run(session.run())
     assert report['stop_reason'] == 'discovery_complete'
-    assert report['request_breakdown']['strategy'] == 3
+    assert report['request_breakdown']['strategy'] == 4
     assert report['acquisition_quality']['unique_indexed_leads'] == 1
+    assert report['communities_searched'] == ['example']
 
 
 def test_keyless_advanced_exa_empty_envelope_is_a_successful_zero_hit():
@@ -860,6 +873,26 @@ def test_keyless_advanced_exa_empty_envelope_is_a_successful_zero_hit():
         advanced_indexed_candidates('{"unrecognized": true}', 6, FRESH)
 
 
+def test_balanced_audit_keeps_labels_out_of_evaluator_input():
+    from agentic_recovery import evaluate_sample
+
+    originals = [post(f'sample{index}', text=QUOTE+f' Example {index}.') for index in range(3)]
+
+    def respond(messages):
+        candidates = json.loads(messages[-1]['content'])['originals']
+        assert all('label' not in item and 'sample_id' not in item for item in candidates)
+        return call('record_verdicts', verdicts=[verdict_for(candidates[0]),
+                                                 verdict_for(candidates[1], 'irrelevant')])
+
+    sample = [{'label': label, 'source': source} for label, source in zip(
+        ('conversation', 'non_conversation', 'ambiguous'), originals)]
+    report = asyncio.run(evaluate_sample({}, sample, Model(respond)))
+    assert report['requests'] == 1
+    assert report['completed'] == 2
+    assert report['metrics'] == {'correct_accept': 1, 'correct_reject': 1, 'incomplete': 1,
+                                 'accepted_quotes': 1, 'exact_accepted_quotes': 1}
+
+
 def test_experimental_relevance_input_omits_date_fields_that_force_recent_sort():
     from agentic_providers import reddit_relevance_input
 
@@ -869,3 +902,13 @@ def test_experimental_relevance_input_omits_date_fields_that_force_recent_sort()
     assert current == {'searchTerms': ['first customers indie app'], 'searchSort': 'relevance',
                        'searchTime': 'month', 'withinCommunity': 'example'}
     assert historic['postedAfter'] == '30 days'
+
+
+def test_original_retrieval_distinguishes_empty_removed_and_mismatched_rows():
+    from agentic_providers import matched_originals
+
+    assert matched_originals([], 0, 'Reddit', [ROOT], False)[1] == {ROOT: 'empty_original_dataset'}
+    removed = {'permalink': '/r/example/comments/post1/', 'selftext': '[removed]'}
+    assert matched_originals([removed], 1, 'Reddit', [ROOT], False)[1] == {ROOT: 'deleted_or_removed_original'}
+    other = {'permalink': '/r/example/comments/post2/', 'selftext': QUOTE}
+    assert matched_originals([other], 1, 'Reddit', [ROOT], False)[1] == {ROOT: 'mismatched_original_identity'}
