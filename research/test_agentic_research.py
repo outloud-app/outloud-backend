@@ -49,7 +49,7 @@ class Sources:
         self.rows = rows or (post(),)
         self.calls = []
 
-    async def search_web(self, query, scope):
+    async def search_web(self, query, scope, limit=8, community=None):
         self.calls.append(query)
         if query == 'community failed':
             raise ProviderFailure('exa', 'http_503')
@@ -57,7 +57,7 @@ class Sources:
             return {'urls': [], 'communities': [], 'indexed_excerpt': ''}
         return {'urls': [ROOT], 'communities': ['example'], 'indexed_excerpt': 'Indexed lead only.'}
 
-    async def search_reddit(self, query, community):
+    async def search_reddit(self, query, community, limit=6):
         self.calls.append((query, community))
         return list(self.rows)
 
@@ -151,7 +151,7 @@ def test_request_cap_preserves_partial_verified_evidence():
 
 def test_deadline_cancels_in_flight_tool():
     class SlowSources(Sources):
-        async def search_reddit(self, query, community):
+        async def search_reddit(self, query, community, limit=6):
             try:
                 await asyncio.sleep(3600)
             finally:
@@ -318,29 +318,392 @@ def test_one_truncated_strategy_response_recovers_with_current_evidence():
     assert report['model_requests'] == 5
 
 
-def test_new_originals_are_reviewed_before_the_model_picks_its_next_search():
-    first, second = post('post1'), post('post2')
-    sources = Sources(first, second)
+def verdict_for(original, signal='workflow_friction'):
+    data = {'id': original['id'], 'signal': signal, 'quote': QUOTE}
+    return data
 
-    def review_first_batch(messages):
-        originals = json.loads(messages[-1]['content'])['originals']
-        assert [item['id'] for item in originals] == [first['id'], second['id']]
-        return call('record_verdicts', verdicts=[
-            {'id': first['id'], 'signal': 'workflow_friction', 'quote': QUOTE},
-            {'id': second['id'], 'signal': 'irrelevant', 'quote': ''},
+
+def test_partial_verdicts_preserve_five_and_retry_only_the_missing_original():
+    originals = [post(f'post{index}') for index in range(6)]
+    missing = originals[-1]
+
+    def recover_only_missing(messages):
+        candidates = json.loads(messages[-1]['content'])['originals']
+        assert [source['id'] for source in candidates] == [missing['id']]
+        return call('record_verdicts', verdicts=[verdict_for(missing)])
+
+    model = Model(call('record_verdicts', verdicts=[verdict_for(source) for source in originals[:-1]]),
+                  recover_only_missing)
+    session = ResearchSession({}, model, Sources())
+    session.collect(originals)
+
+    async def check():
+        ids = [source['id'] for source in originals]
+        first = await session.evaluate(ids)
+        assert first['reviewed'] == 5 and first['retry_ids'] == [missing['id']]
+        second = await session.evaluate(ids)
+        assert second['reviewed'] == 1 and len(session.qualified) == 6
+
+    asyncio.run(check())
+
+
+def test_bad_quote_can_retry_with_more_original_text_and_semantic_reasons_are_kept():
+    first, second = post('post1'), post('post2')
+    first['summary'] = 'More context from the original. '*100+QUOTE
+    first['title'] = 'Original workflow frustration'
+
+    def second_pass(messages):
+        evidence = json.loads(messages[-1]['content'])['originals']
+        assert len(evidence) == 1
+        assert QUOTE in evidence[0]['later_text']
+        return call('record_verdicts', verdicts=[verdict_for(first)])
+
+    model = Model(call('record_verdicts', verdicts=[{
+        **verdict_for(first), 'quote': 'This is an unsupported quotation.'
+    }, {**verdict_for(second, 'irrelevant'), 'reason': 'promotional'}]), second_pass)
+    session = ResearchSession({}, model, Sources())
+    session.collect([first, second])
+
+    async def check():
+        result = await session.evaluate([first['id'], second['id']])
+        assert result['rejection_summary'] == {'promotional': 1}
+        assert result['retry_summary'] == {'invalid_quote': 1}
+        assert (await session.evaluate([first['id']]))['accepted_ids'] == [first['id']]
+
+    asyncio.run(check())
+
+
+def test_expandable_search_reviews_while_collecting_and_delivers_fifteen_fixture_originals():
+    async def scenario():
+        originals = [post(f'post{index}') for index in range(16)]
+        review_started = asyncio.Event()
+        next_search = asyncio.Event()
+
+        class ExpandedSources(Sources):
+            async def search_reddit(self, query, community, limit=6):
+                self.calls.append(limit)
+                if limit == 6:
+                    return originals[:6]
+                await review_started.wait()
+                next_search.set()
+                return originals
+
+        class Judge(Model):
+            async def complete(self, messages, tools, *, forced_tool=None):
+                assert forced_tool == 'record_verdicts'
+                review_started.set()
+                await next_search.wait()
+                candidates = json.loads(messages[-1]['content'])['originals']
+                return call('record_verdicts', verdicts=[verdict_for(source) for source in candidates])
+
+        def feedback_or_wait(messages):
+            assert len(messages) == 2
+            state = json.loads(messages[-1]['content'])
+            assert QUOTE not in messages[-1]['content']
+            assert state['capacity']['target'] == 15
+            return call('wait_for_review')
+
+        sources = ExpandedSources()
+        model = Model(call('search_reddit', query='spreadsheet timestamps', limit=6),
+                      call('search_reddit', query='timestamps spreadsheet', limit=20),
+                      *[feedback_or_wait]*12)
+        session = ResearchSession({}, model, sources, review_on_acquisition=True, evaluator=Judge())
+        report = await session.run()
+        assert report['stop_reason'] == 'target_met'
+        assert report['qualified_count'] == 15
+        assert report['unique_originals'] == 16
+        assert report['milestone_seconds'][15] is not None
+        assert report['eligible_by_platform'] == {'Reddit': 16}
+        assert sources.calls == [6, 20]
+        assert report['request_breakdown']['evaluation'] == 4
+        assert all('acquisition_provenance' in result for result in report['results'])
+
+    asyncio.run(scenario())
+
+
+def test_backpressure_preserves_review_capacity_and_drains_after_failed_strategy():
+    async def scenario():
+        originals = [post(f'post{index}') for index in range(13)]
+        class Judge(Model):
+            async def complete(self, messages, tools, *, forced_tool=None):
+                await asyncio.sleep(.005)
+                pending = json.loads(messages[-1]['content'])['originals']
+                return call('record_verdicts', verdicts=[verdict_for(source) for source in pending])
+
+        def failed_after_acquisition(messages):
+            raise ProviderFailure('openrouter', 'http_401')
+
+        class Controller(Model):
+            async def complete(self, messages, tools, *, forced_tool=None):
+                if not self.messages:
+                    return await super().complete(messages, tools, forced_tool=forced_tool)
+                return failed_after_acquisition(messages)
+
+        session = ResearchSession({}, Controller(call('search_reddit', query='workflow delays', limit=20)),
+                                  Sources(*originals), Limits(duration=120), review_on_acquisition=True,
+                                  evaluator=Judge())
+        original_dispatch = session.dispatch
+        async def verify_backpressure(name, arguments):
+            result = await original_dispatch(name, arguments)
+            if name == 'search_reddit':
+                assert session.acquisition_block(name) == 'evaluation_backpressure'
+            return result
+        session.dispatch = verify_backpressure
+
+        report = await session.run()
+        assert report['stop_reason'] == 'strategy_failure'
+        assert report['strategy_error'] == 'openrouter: http_401'
+        assert report['qualified_count'] == 13
+        assert report['state']['unevaluated'] == 0
+
+    asyncio.run(scenario())
+
+
+def test_evaluation_uses_model_timeout_even_when_network_tool_budget_is_short():
+    class Delayed(Model):
+        async def complete(self, messages, tools, *, forced_tool=None):
+            await asyncio.sleep(.03)
+            return await super().complete(messages, tools, forced_tool=forced_tool)
+
+    original = post()
+    model = Delayed(call('record_verdicts', verdicts=[verdict_for(original)]))
+    session = ResearchSession({}, model, Sources(), Limits(tool_seconds=.01, model_seconds=.2))
+    session.collect([original])
+    result = asyncio.run(session.execute('evaluate_candidates', json.dumps({'ids': [original['id']]})))
+    assert result['accepted_ids'] == [original['id']]
+
+
+def test_worker_retries_truncated_reviews_in_smaller_groups_without_resubmitting_accepted_ids():
+    class Judge(Model):
+        def __init__(self):
+            super().__init__()
+            self.sizes = []
+        async def complete(self, messages, tools, *, forced_tool=None):
+            ids = json.loads(messages[-1]['content'])['originals']
+            self.sizes.append(len(ids))
+            if len(ids)==4:
+                raise ProviderFailure('openrouter', 'truncated_response')
+            return call('record_verdicts', verdicts=[verdict_for(source) for source in ids])
+
+    async def check():
+        judge = Judge()
+        model = Model()
+        session = ResearchSession({}, model, Sources(), review_on_acquisition=True, evaluator=judge)
+        session.collect([post(f'post{index}') for index in range(4)])
+        await session.review_task
+        assert judge.sizes == [4, 2, 2]
+        assert len(session.qualified) == 4
+
+    asyncio.run(check())
+
+
+def test_indexed_links_retrieve_authorized_originals_across_platforms_with_partial_failures(monkeypatch):
+    from decimal import Decimal
+    from agentic_providers import ApifyPrepaidSearch, PublicConversationSources
+    import agentic_providers
+    monkeypatch.setattr(agentic_providers, 'reserve_exa_search', lambda: None)
+    reddit = 'https://reddit.com/r/example/comments/post1/the_post/'
+    bad = 'https://reddit.com/r/example/comments/post3/missing/'
+    x = 'https://x.com/fixture/status/12345/'
+    started = []
+
+    def handle(request):
+        path = request.url.path
+        if request.url.host == 'mcp.exa.ai':
+            params = json.loads(request.content)['params']['arguments']
+            assert params['numResults'] == 8 and 'manual workflow' in params['query']
+            return httpx.Response(200, json={'result': {'content': [{'type': 'text', 'text':
+                f'Title: Useful thread\nURL: {reddit}\nPublished Date: 2026-12-01\nText: Indexed excerpt.\n'
+                f'Title: Missing\nURL: {bad}\nText: Only a lead.\n'
+                f'Title: X original\nURL: {x}\nAuthor: Someone\nText: Third indexed lead.'}]}})
+        if path.endswith('/limits'):
+            return httpx.Response(200, json={'data': {'limits': {'maxMonthlyUsageUsd': 5},
+                                                      'current': {'monthlyUsageUsd': 0}}})
+        if request.method == 'POST':
+            payload = json.loads(request.content)
+            if 'harshmaur' in path:
+                assert payload['startUrls'] == [{'url': reddit}, {'url': bad}]
+                assert payload['crawlCommentsPerPost'] and payload['maxCommentsPerPost'] == 3
+                ids = ('redditRun', 'redditData')
+            else:
+                assert payload['scrapeType']=='postDetail' and payload['targets']==[x]
+                assert payload['findEmails'] is False and payload['includeReplies']
+                ids = ('xRun', 'xData')
+            started.append(path)
+            return httpx.Response(201, json={'data': {'id': ids[0], 'defaultDatasetId': ids[1],
+                                                     'status': 'SUCCEEDED', 'usageTotalUsd': .005}})
+        if 'redditData' in path:
+            return httpx.Response(200, json=[
+                {'permalink': '/r/example/comments/post1/the_post/', 'id': 'post1', 'title': 'Original workflow',
+                 'author': 'root_author', 'selftext': QUOTE, 'created_utc': FRESH.timestamp()},
+                {'permalink': '/r/example/comments/post1/the_post/reply1/', 'dataType': 'comment',
+                 'author': 'reply_author', 'body': QUOTE, 'created_utc': FRESH.timestamp()},
+                {'permalink': '/r/example/comments/unrelated/elsewhere/', 'title': 'Unrelated returned row',
+                 'author': 'other_author', 'body': QUOTE, 'created_utc': FRESH.timestamp()},
+            ])
+        assert 'xData' in path
+        return httpx.Response(200, json=[
+            {'id': '12345', 'url': x, 'author': {'username': 'fixture'}, 'text': QUOTE,
+             'createdAt': FRESH.isoformat()},
+            {'id': '12346', 'url': 'https://x.com/reply/status/12346/', 'author': {'username': 'reply'},
+             'text': QUOTE, 'createdAt': FRESH.isoformat(), 'isReply': True, 'conversationId': '12345'},
         ])
 
-    def after_review(messages):
-        result = json.loads(messages[-1]['content'])
-        assert result['deficit'] == 14
-        assert result['review_batches'] == [{
-            'reviewed': 2, 'accepted_ids': [first['id']], 'rejected_ids': [second['id']],
-        }]
-        return call('submit_results', ids=[first['id']])
+    async def check():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+            native = ApifyPrepaidSearch(client, 'test-token', Decimal('.5'))
+            sources = PublicConversationSources(client, native)
+            def qualify(messages):
+                originals = json.loads(messages[-1]['content'])['originals']
+                return call('record_verdicts', verdicts=[verdict_for(item) for item in originals])
+            model = Model(qualify)
+            session = ResearchSession({}, model, sources)
+            found = await session.execute('search_web', json.dumps(
+                {'query': 'manual workflow', 'scope': 'communities'}))
+            assert len(found['leads']) == 3 and found['leads'][0]['verified'] is False
+            assert not session.candidates
+            result = await session.execute('retrieve_originals', json.dumps(
+                {'urls': [reddit, bad, x], 'include_comments': True}))
+            assert len(started) == 2
+            assert result['retrieved_urls'] == 2 and result['failed_urls'] == {
+                bad: 'missing_deleted_inaccessible_or_mismatched',
+            }
+            assert set(s['kind'] for s in session.candidates.values()) == {'Post', 'Comment', 'Reply'}
+            assert all('thread_context' in source for source in session.candidates.values()
+                       if source['kind'] in ('Comment', 'Reply'))
+            judged = await session.evaluate(list(session.candidates))
+            assert judged['reviewed'] == len(judged['accepted_ids']) == 4
+            assert native.usage()['receipt_cost_usd'] == .01
 
-    model = Model(call('search_reddit', query='first pass'), review_first_batch, after_review)
-    report = asyncio.run(ResearchSession({}, model, sources, review_on_acquisition=True).run())
-    assert report['state']['unevaluated'] == 0
-    assert report['qualified_count'] == 1
-    assert report['trace'][1]['trigger'] == 'acquisition'
-    assert report['model_requests'] == 3
+    asyncio.run(check())
+
+
+def test_settlement_reclaims_capacity_but_parallel_starts_cannot_overreserve():
+    from decimal import Decimal
+    from agentic_providers import ApifyPrepaidSearch
+
+    async def check():
+        started = []
+        async def handle(request):
+            path = request.url.path
+            if path.endswith('/limits'):
+                return httpx.Response(200, json={'data': {'limits': {'maxMonthlyUsageUsd': 5},
+                                                          'current': {'monthlyUsageUsd': 0}}})
+            if request.method == 'POST':
+                started.append(path)
+                await asyncio.sleep(.01)
+                number = str(len(started))
+                return httpx.Response(201, json={'data': {'id': 'run'+number, 'defaultDatasetId': 'data'+number,
+                                                         'status': 'SUCCEEDED', 'usageTotalUsd': .02}})
+            return httpx.Response(200, json=[])
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+            adapter = ApifyPrepaidSearch(client, 'test-token', Decimal('.13'))
+            result = await asyncio.gather(*(adapter.run_dataset('fixture', 'fixture', .1, {}, 1, 'Reddit')
+                                            for _ in range(3)), return_exceptions=True)
+            assert len(started) == 2
+            assert isinstance(result[2], ProviderFailure) and result[2].status == 'experiment_reservation_limit'
+            assert adapter.usage()['gross_reserved_usd'] == .20
+            assert adapter.usage()['receipt_cost_usd'] == .04
+            assert adapter.usage()['outstanding_reservations_usd'] == 0
+
+    asyncio.run(check())
+
+
+def test_cancelled_actor_remains_reserved_until_receipt_reconciles():
+    from decimal import Decimal
+    from agentic_providers import ApifyPrepaidSearch
+
+    async def check():
+        polling = asyncio.Event()
+        finished = False
+
+        async def handle(request):
+            if request.url.path.endswith('/limits'):
+                return httpx.Response(200, json={'data': {'limits': {'maxMonthlyUsageUsd': 5},
+                                                          'current': {'monthlyUsageUsd': 0}}})
+            if request.method == 'POST':
+                return httpx.Response(201, json={'data': {'id': 'run1', 'defaultDatasetId': 'dataset1',
+                                                         'status': 'RUNNING'}})
+            if finished:
+                return httpx.Response(200, json={'data': {'id': 'run1', 'status': 'SUCCEEDED',
+                                                         'usageTotalUsd': .015}})
+            polling.set()
+            await asyncio.sleep(3600)
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+            adapter = ApifyPrepaidSearch(client, 'test-token', Decimal('.2'))
+            task = asyncio.create_task(adapter.run_dataset('fixture', 'fixture', .1, {}, 1, 'Reddit'))
+            await polling.wait()
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            assert adapter.usage()['outstanding_reservations_usd'] == .1
+            assert adapter.runs == {'run1': 'RUNNING'}
+            finished = True
+            after = await adapter.reconcile()
+            assert after['outstanding_reservations_usd'] == 0
+            assert after['receipt_cost_usd'] == .015
+
+    asyncio.run(check())
+
+
+def test_research_cannot_submit_early_treating_pending_originals_as_complete():
+    async def check():
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        class Judge(Model):
+            async def complete(self, messages, tools, *, forced_tool=None):
+                started.set()
+                await release.wait()
+                candidates = json.loads(messages[-1]['content'])['originals']
+                return call('record_verdicts', verdicts=[verdict_for(source) for source in candidates])
+
+        session = ResearchSession({}, Model(), Sources(), review_on_acquisition=True, evaluator=Judge())
+        session.collect([post()])
+        await started.wait()
+        refused = await session.execute('submit_results', '{"ids":[],"reason":"acquisition_exhausted"}')
+        assert refused['error'] == 'evaluations_pending'
+        release.set()
+        await session.review_task
+        assert len(session.qualified) == 1
+
+    asyncio.run(check())
+
+
+def test_controller_context_does_not_retransmit_full_evidence_or_reasoning():
+    session = ResearchSession({'name': 'Fixture'}, Model(), Sources())
+    original = post()
+    original['summary'] = 'Old source contents.'*400
+    session.collect([original])
+    for index in range(20):
+        session.trace.append({'tool': 'search_web', 'arguments': {'query': f'workflow {index}'},
+                              'outcome': {'returned': 8, 'source_ids': ['unused-record']*20}})
+    passed = session.context(None)
+    encoded = json.dumps(passed)
+    assert [message['role'] for message in passed] == ['system', 'user']
+    assert 'Old source contents.' not in encoded
+    assert 'unused-record' not in encoded
+    assert 'workflow 19' in encoded and 'workflow 0"' not in encoded
+    assert len(encoded) < 6000
+
+
+def test_worker_reserves_last_model_request_for_qualification():
+    async def check():
+        first = post()
+        class Controller(Model):
+            async def complete(self, messages, tools, *, forced_tool=None):
+                assert forced_tool is None
+                return await super().complete(messages, tools, forced_tool=forced_tool)
+
+        judge = Model(call('record_verdicts', verdicts=[verdict_for(first)]))
+        session = ResearchSession({}, Controller(call('search_reddit', query='workflow delays')),
+                                  Sources(first), Limits(model_requests=2), review_on_acquisition=True,
+                                  evaluator=judge)
+        report = await session.run()
+        assert report['stop_reason'] == 'evaluation_capacity_reserved'
+        assert report['request_breakdown']['strategy'] == 1
+        assert report['request_breakdown']['evaluation'] == 1
+        assert report['qualified_count'] == 1
+
+    asyncio.run(check())

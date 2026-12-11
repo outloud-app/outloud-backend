@@ -90,7 +90,7 @@ def cached_baseline(project):
                 'results': snapshot['conversations'], 'provider_searches': 0}
 
 
-async def main(args, api_key, model_name, project, apify_token):
+async def main(args, api_key, model_name, project, apify_token, evaluator_name=None):
     async with httpx.AsyncClient(timeout=16, follow_redirects=False, trust_env=False) as client:
         model = OpenRouterFreeModel(client, api_key, model_name, args.allowance_db)
         preflight = await model.preflight()
@@ -104,18 +104,25 @@ async def main(args, api_key, model_name, project, apify_token):
             arguments = TOOL_DEFINITIONS['search_reddit'][0].model_validate_json(calls[0]['function']['arguments'])
             return {'mode': 'live_model_probe', 'preflight': preflight, 'arguments': arguments.model_dump(),
                     'model_usage': model.usage, 'provider_searches': 0}
+        evaluator = None
+        if evaluator_name and evaluator_name != model_name:
+            evaluator = OpenRouterFreeModel(client, api_key, evaluator_name, args.allowance_db)
+            preflight['evaluation_model'] = await evaluator.preflight()
         native = ApifyPrepaidSearch(client, apify_token, args.apify_prepaid_usd) if args.apify_prepaid_usd else None
         if native:
             preflight['apify'] = await native.preflight()
         sources = PublicConversationSources(client, native)
         limits = Limits(duration=args.seconds, model_requests=args.requests)
         session = ResearchSession(project, model, sources, limits,
-                                  review_on_acquisition=args.review_on_acquisition,
+                                  review_on_acquisition=True, evaluator=evaluator,
                                   on_progress=lambda event: print(json.dumps(event), file=sys.stderr, flush=True))
         report = await session.run()
+        if native:
+            report['provider_usage_after_reconciliation'] = await native.reconcile()
         if session.candidates:
             originals = args.output.with_name(args.output.stem+'-originals.json')
-            write_report(originals, list(session.candidates.values()))
+            write_report(originals, [{**source, 'acquisition_provenance': session.source_provenance[key]}
+                                     for key, source in session.candidates.items()])
             report['originals_artifact'] = str(originals)
         return {'mode': 'live_conversations', 'preflight': preflight, **report}
 
@@ -123,16 +130,18 @@ async def main(args, api_key, model_name, project, apify_token):
 def cli():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument('--recover-corpus', nargs=4, type=Path, metavar=('RUN1', 'ORIGINALS1', 'RUN2', 'ORIGINALS2'))
     mode.add_argument('--probe', action='store_true', help='Test one real OpenRouter function call without collection.')
     mode.add_argument('--public-brief', type=Path, help='Run the agent using an explicitly public product brief.')
     mode.add_argument('--cached-baseline', type=Path, help='Run Volume V2 against the same public brief in an empty cache.')
     mode.add_argument('--configure-credentials', action='store_true', help='Enter keys privately into the local provider configuration.')
     parser.add_argument('--output', type=Path)
+    parser.add_argument('--recovery-brief', type=Path)
     parser.add_argument('--allowance-db', type=Path, default=Path.home()/'.config/outloud/openrouter-requests.sqlite3')
     parser.add_argument('--apify-prepaid-usd', type=Decimal, default=Decimal(0),
                         help='Opt into confirmed unused Apify Free-plan capacity, up to $1.')
     parser.add_argument('--review-on-acquisition', action='store_true',
-                        help='Independently review each batch of new originals before further research.')
+                        help=argparse.SUPPRESS)
     parser.add_argument('--seconds', type=float, default=420)
     parser.add_argument('--requests', type=int, default=30)
     args = parser.parse_args()
@@ -161,9 +170,10 @@ def cli():
     config = private_config()
     api_key = setting('OPENROUTER_API_KEY', config)
     model_name = setting('OUTLOUD_AGENT_MODEL', config, DEFAULT_MODEL)
+    evaluator_name = setting('OUTLOUD_AGENT_EVALUATION_MODEL', config, model_name)
     apify_token = setting('APIFY_TOKEN', config)
     for key in ('OUTLOUD_REDDIT_COLLECTOR', 'OUTLOUD_BUDGET_DB', 'OUTLOUD_MONTHLY_BUDGET_MICROUSD',
-                'OUTLOUD_MARKET_BUDGET_MICROUSD'):
+                'OUTLOUD_MARKET_BUDGET_MICROUSD', 'OUTLOUD_X_COLLECTOR', 'OUTLOUD_X_FALLBACK_COLLECTORS'):
         value = setting(key, config)
         if value:
             os.environ.setdefault(key, value)
@@ -176,13 +186,28 @@ def cli():
         print(json.dumps(report), file=sys.stderr)
         return 2
     args.allowance_db.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if args.recover_corpus:
+        if not args.recovery_brief:
+            parser.error('--recover-corpus requires the frozen --recovery-brief.')
+        from agentic_recovery import recover
+
+        async def saved_run():
+            async with httpx.AsyncClient(timeout=16, follow_redirects=False, trust_env=False) as client:
+                paths = args.recover_corpus
+                project = Project.model_validate_json(args.recovery_brief.read_text()).model_dump()
+                return await recover(project, (paths[:2], paths[2:]), client, api_key, args.allowance_db)
+
+        report = asyncio.run(saved_run())
+        write_report(args.output, report)
+        print(args.output)
+        return 0
     project = None
     if args.public_brief:
         project = Project.model_validate_json(args.public_brief.read_text()).model_dump(
             include={'name', 'description', 'url', 'category', 'platform', 'audience', 'features',
                      'problem', 'competitors', 'followed_sources'})
     try:
-        report = asyncio.run(main(args, api_key, model_name, project, apify_token))
+        report = asyncio.run(main(args, api_key, model_name, project, apify_token, evaluator_name))
     except (ProviderFailure, httpx.HTTPError, ValueError, KeyError, TypeError) as error:
         reason = str(error) if isinstance(error, ProviderFailure) else type(error).__name__
         write_report(args.output, {'status': 'blocked', 'reason': reason, 'model': model_name})

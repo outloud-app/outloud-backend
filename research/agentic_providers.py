@@ -4,6 +4,8 @@ from contextlib import closing
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 import hashlib
+import os
+from pathlib import Path
 import re
 import sqlite3
 import time
@@ -13,8 +15,11 @@ from urllib.parse import urlsplit
 import httpx
 
 from live_discovery import ENDPOINT, exa_search_payload, exa_search_text, fresh_query, post_identity
-from native_conversations import check_collection, collector, normalize, search_input
-from native_conversations import ConversationUnavailable
+from native_conversations import (
+    X_UPSTREAM_WARNING, CollectionQuotaExceeded, ConversationUnavailable, XUpstreamWarning, adapter_health,
+    check_collection, collector, normalize, record_x_health, search_input,
+)
+from research_providers import CollectionRows
 from provider_budget import (APIFY_TERMINAL, BudgetExceeded, bind_run, budget_path, micros, release,
                              reserve, settle_run, spend_scope)
 
@@ -22,9 +27,63 @@ OPENROUTER = 'https://openrouter.ai/api/v1'
 DEFAULT_MODEL = 'nvidia/nemotron-3.5-super-vl:free'
 REDDIT_ROOT = re.compile(r'/r/[A-Za-z0-9_]{2,40}/comments/(?P<id>[a-z0-9]+)(?:/[A-Za-z0-9_-]+)?/?')
 REDDIT_COMMENT = re.compile(r'/r/[A-Za-z0-9_]{2,40}/comments/(?P<root>[a-z0-9]+)/[A-Za-z0-9_-]+/(?P<id>[a-z0-9]+)/?')
+X_ORIGINAL = re.compile(r'/[A-Za-z0-9_]+/status/(?P<id>[0-9]+)/?')
+NATIVE_TIMEOUT = 64
 REDDIT = 'https://www.reddit.com'
 LINK = re.compile(r'https://[^\s<>"\])}]+')
 COMMUNITY_LINK = re.compile(r'https://(?:www\.)?reddit\.com/r/([A-Za-z0-9_]{2,40})(?=[/?#\s]|$)', re.I)
+
+
+def original_key(url):
+    identity = post_identity(url)
+    if not identity:
+        return None
+    platform, canonical = identity
+    path = urlsplit(canonical).path
+    if platform == 'Reddit':
+        comment = REDDIT_COMMENT.fullmatch(path)
+        if comment:
+            return ('Reddit comment', comment['id'])
+        match = REDDIT_ROOT.fullmatch(path)
+    elif platform == 'X':
+        match = X_ORIGINAL.fullmatch(path)
+    else:
+        return None
+    return (platform, match['id']) if match else None
+
+
+def indexed_candidates(text, limit):
+    """Extract Exa per-result fields without elevating indexed snippets into originals."""
+    chunks = re.split(r'(?m)(?=^(?:Title:\s*|# (?!#)))', text)
+    results = {}
+    for chunk in chunks:
+        uri = re.search(r'(?m)^URL:\s*(https://[^\s)]+)', chunk)
+        if not uri:
+            continue
+        identity = post_identity(uri[1])
+        if not identity or not original_key(identity[1]) or identity[1] in results:
+            continue
+        def field(pattern):
+            value = re.search(pattern, chunk, re.M)
+            return value[1].strip()[:200] if value else None
+        platform, url = identity
+        body = re.sub(r'(?m)^(?:Title|URL|Author|Published(?: Date)?):.*$|^# .*$', '', chunk)
+        results[url] = {'url': url, 'platform': platform,
+                        'community': urlsplit(url).path.split('/')[2] if platform=='Reddit' else None,
+                        'title': field(r'^(?:Title:|#)\s*(.+)$'),
+                        'published_hint': field(r'^Published(?: Date)?:\s*(.+)$'),
+                        'publisher': field(r'^Author:\s*(.+)$'),
+                        'excerpt': re.sub(r'^Text:\s*', '', body.strip())[:360],
+                        'rank': len(results)+1, 'verified': False, 'provider': 'exa'}
+    # Some MCP transports return links inside a plain text result.
+    if not results:
+        for link in LINK.findall(text):
+            identity = post_identity(link.rstrip('.,;'))
+            if identity and original_key(identity[1]) and identity[1] not in results:
+                platform, url = identity
+                results[url] = {'url': url, 'platform': platform, 'rank': len(results)+1,
+                                'verified': False, 'provider': 'exa'}
+    return list(results.values())[:limit]
 
 
 class ProviderFailure(RuntimeError):
@@ -91,6 +150,12 @@ class FreeModelAllowance:
             db.execute('INSERT INTO free_model_requests VALUES(?,?)', (self.account, now))
 
 
+class ModelReply(dict):
+    def __init__(self, message, prompt_tokens):
+        super().__init__(message)
+        self.prompt_tokens = prompt_tokens
+
+
 class OpenRouterFreeModel:
     def __init__(self, client, api_key, model, allowance_path):
         if not re.fullmatch(r'[a-z0-9_.-]+/[a-z0-9_.-]+:free', model):
@@ -129,10 +194,13 @@ class OpenRouterFreeModel:
     async def complete(self, messages, tools, *, forced_tool=None):
         self.allowance.consume()
         choice = {'type': 'function', 'function': {'name': forced_tool}} if forced_tool else 'auto'
+        evaluation = forced_tool == 'record_verdicts'
         response = await bounded_request(self.client, 'POST', OPENROUTER+'/chat/completions',
+                                         timeout=httpx.Timeout(40, connect=8),
                                          headers=self.headers, json={
             'model': self.name, 'messages': messages, 'tools': tools, 'tool_choice': choice,
-            'max_tokens': 3200, 'temperature': 0.2, 'reasoning': {'effort': 'low'},
+            'max_tokens': 2200 if evaluation else 3200, 'temperature': 0.2,
+            'reasoning': {'enabled': False} if evaluation else {'effort': 'low'},
             'provider': {'require_parameters': True, 'max_price': {'prompt': 0, 'completion': 0},
                          'allow_fallbacks': False},
         })
@@ -171,7 +239,7 @@ class OpenRouterFreeModel:
                 raise ValueError
         except (KeyError, IndexError, TypeError, ValueError):
             raise ProviderFailure('openrouter', 'malformed_response') from None
-        return message
+        return ModelReply(message, usage.get('prompt_tokens'))
 
 
 def reserve_exa_search():
@@ -203,7 +271,7 @@ class PublicConversationSources:
         self._reddit_failure = None
         self._exa_failure = None
 
-    async def search_web(self, query, scope):
+    async def search_web(self, query, scope, limit=8, community=None):
         if self._exa_failure:
             raise self._exa_failure
         await asyncio.to_thread(reserve_exa_search)
@@ -214,9 +282,13 @@ class PublicConversationSources:
             query = fresh_query(platform, f'site:{host} {query}', 'conversations')
         else:
             query = 'site:reddit.com '+query
+        if community:
+            query += f' subreddit r/{community}'
+        payload = exa_search_payload(query, objective)
+        payload['params']['arguments']['numResults'] = limit
         response = await bounded_request(self.client, 'POST', ENDPOINT,
                                          headers={'Accept': 'application/json, text/event-stream'},
-                                         json=exa_search_payload(query, objective))
+                                         json=payload)
         try:
             check_status(response, 'exa')
         except ProviderFailure as error:
@@ -224,11 +296,40 @@ class PublicConversationSources:
                 self._exa_failure = error
             raise
         excerpts = exa_search_text(response)
-        urls = list(dict.fromkeys(identity[1] for link in LINK.findall(excerpts)
-                                  if (identity := post_identity(link.rstrip('.,;')))
-                                  and identity[0] in ('Reddit', 'X')))[:8]
+        candidates = indexed_candidates(excerpts, limit)
+        if scope != 'communities':
+            candidates = [item for item in candidates if item['platform'] == platform]
+        if community:
+            candidates = [item for item in candidates if item['platform'] == 'Reddit'
+                          and urlsplit(item['url']).path.split('/')[2].casefold() == community.casefold()]
         communities = list(dict.fromkeys(name.casefold() for name in COMMUNITY_LINK.findall(excerpts)))[:12]
-        return {'urls': urls, 'communities': communities, 'indexed_excerpt': excerpts[:1600]}
+        return {'urls': [item['url'] for item in candidates], 'leads': candidates, 'communities': communities}
+
+    def capabilities(self):
+        return {'exa': {'keyword_search': not self._exa_failure, 'pagination': False,
+                        'max_results': 12, 'verified_dates': False},
+                'reddit_public': {'keyword_search': not self._reddit_failure, 'direct_urls': not self._reddit_failure,
+                                  'comments': not self._reddit_failure, 'max_results': 20,
+                                  'status': self._reddit_failure.status if self._reddit_failure else 'unchecked'},
+                **(self.native.capabilities() if self.native else {})}
+
+    async def retrieve_originals(self, urls, expand=False):
+        if self.native:
+            return await self.native.retrieve_originals(urls, expand)
+        batches = await asyncio.gather(*(self.read_reddit_thread(url, expand) if original_key(url)[0]=='Reddit'
+                                         else self.unavailable_original() for url in urls), return_exceptions=True)
+        rows, errors = [], {}
+        for url, batch in zip(urls, batches):
+            if isinstance(batch, Exception):
+                errors[url] = str(batch) if isinstance(batch, ProviderFailure) else type(batch).__name__
+            elif not batch:
+                errors[url] = 'missing_or_unavailable_original'
+            else:
+                rows.extend(batch)
+        return CollectionRows(rows, raw=len(rows)), errors
+
+    async def unavailable_original(self):
+        raise ProviderFailure('x', 'authorized_original_retrieval_unavailable')
 
     async def _reddit(self, path, params):
         async with self._reddit_slots:
@@ -245,17 +346,28 @@ class PublicConversationSources:
                 raise
             return response.json()
 
-    async def search_reddit(self, query, community):
+    async def search_reddit(self, query, community, limit=6):
         if self.native:
             query = f'subreddit:{community} '+query if community else query
-            return await self.native.search(query, 'Reddit')
+            rows = await self.native.search(query, 'Reddit', limit)
+            if not community:
+                return rows
+            return in_community(rows, community)
         path = f'/r/{community}/search.json' if community else '/search.json'
-        params = {'q': query, 'sort': 'relevance', 't': 'month', 'type': 'link', 'limit': 6,
+        params = {'q': query, 'sort': 'relevance', 't': 'month', 'type': 'link', 'limit': limit,
                   'restrict_sr': 'true' if community else 'false', 'raw_json': 1}
-        return reddit_posts(listing(await self._reddit(path, params)))
+        return reddit_posts(listing(await self._reddit(path, params), limit=limit), limit=limit)
 
-    async def search_x(self, query):
-        return await self.native.search(query, 'X')
+    async def explore_reddit_community(self, community, limit):
+        if not re.fullmatch(r'[A-Za-z0-9_]{2,40}', community) or not 1<=limit<=10:
+            raise ValueError('A bounded subreddit sample is required.')
+        if self.native:
+            return in_community(await self.native.browse_reddit(community, limit), community)
+        listing_data = await self._reddit(f'/r/{community}/new.json', {'limit': limit, 'raw_json': 1})
+        return reddit_posts(listing(listing_data, limit=limit), limit=limit)
+
+    async def search_x(self, query, limit=6):
+        return await self.native.search(query, 'X', limit)
 
     async def read_reddit_thread(self, url, comments):
         path = urlsplit(url).path
@@ -285,24 +397,33 @@ class PublicConversationSources:
         return [*posts, *replies[:6]]
 
 
-def listing(response, kind='t3'):
-    return [row['data'] for row in response['data']['children'][:10]
+def in_community(rows, community):
+    scoped = CollectionRows((source for source in rows if urlsplit(source['url']).path.split('/')[2].casefold()==community.casefold()),
+                            raw=rows.raw, normalized=rows.normalized)
+    scoped.receipts = rows.receipts
+    scoped.effective_limit = rows.effective_limit
+    scoped.scope_mismatches = len(rows)-len(scoped)
+    return scoped
+
+
+def listing(response, kind='t3', limit=10):
+    return [row['data'] for row in response['data']['children'][:limit]
             if isinstance(row, dict) and row.get('kind') == kind and isinstance(row.get('data'), dict)]
 
 
-def reddit_posts(rows):
+def reddit_posts(rows, limit=10):
     eligible = [row for row in rows if row.get('author') not in ('[deleted]', None, '')
                 and row.get('selftext') not in ('[removed]', '[deleted]')
                 and row.get('body') not in ('[removed]', '[deleted]')]
-    sources = normalize(eligible, 'Reddit', limit=10)
+    sources = normalize(eligible, 'Reddit', limit=limit)
     for source in sources:
         source['evidence']['provider'] = 'reddit_public_json'
         source['metrics']['provider'] = 'reddit_public_json'
-    return sources
+    return CollectionRows(sources, raw=len(rows))
 
 
 class ApifyPrepaidSearch:
-    """Opt-in native collection through registered actors and the existing spend ledger."""
+    """Opt-in native collection. Receipts reclaim unused capacity; unknown runs keep reserves."""
     base_url = 'https://api.apify.com/v2'
 
     def __init__(self, client, token, prepaid_usd):
@@ -311,89 +432,298 @@ class ApifyPrepaidSearch:
         self.owner = hashlib.sha256(token.encode()).hexdigest()
         self.limit = micros(prepaid_usd)
         self.audit_id = 'agentic-'+uuid.uuid4().hex
-        self._spent_capacity = 0
+        self.started_run_or_reserved = False
+        self.runs = {}
+        self.slots = asyncio.Semaphore(1)
+        self.paused = {}
+        self.actor_seconds = 32
+        configured = [os.getenv('OUTLOUD_X_COLLECTOR', 'apidojo'),
+                      *os.getenv('OUTLOUD_X_FALLBACK_COLLECTORS', '').split(','), 'apidojo']
+        self.x_search_adapters = list(dict.fromkeys(name.strip() for name in configured
+            if name.strip() in {'apidojo', 'raven', 'atomus', 'scrapesmith', 'xquik'}))
+
+    def capabilities(self):
+        return {'apify': {'reddit_search': True, 'scoped_reddit_search': True,
+                          'x_search_adapters': self.x_search_adapters, 'direct_urls': ['Reddit', 'X'],
+                          'thread_expansion': ['Reddit comments', 'X replies'], 'pagination': False,
+                          'max_search_results': 20, 'batch_urls': 4, 'verified_dates': True,
+                          'apidojo_free_limits': {'maximum_items': 10, 'documented_monthly_runs': 5},
+                          'paused_operations': dict(self.paused)}}
 
     async def preflight(self):
-        response = await bounded_request(self.client, 'GET', self.base_url+'/users/me/limits',
-                                         headers=self.headers)
+        response = await self.request('GET', '/users/me/limits', seconds=6)
         check_status(response, 'apify')
         data = response.json()['data']
         hard_limit = Decimal(str(data['limits']['maxMonthlyUsageUsd']))
         used = Decimal(str(data['current']['monthlyUsageUsd']))
-        if hard_limit != 5 or not used.is_finite() or used < 0 or hard_limit-used < Decimal(self.limit)/1_000_000:
+        if hard_limit != 5 or not used.is_finite() or used < 0 or used >= hard_limit:
             raise ProviderFailure('apify', 'prepaid_allowance_unverified_or_insufficient')
         return {'account_hard_limit_usd': float(hard_limit), 'reported_usage_usd': float(used),
+                'account_remaining_usd': float(hard_limit-used),
                 'authorized_prepaid_usd': self.limit/1_000_000,
                 'cycle_end': data.get('monthlyUsageCycle', {}).get('endAt')}
 
-    def remaining_usd(self):
-        return (self.limit-self._spent_capacity)/1_000_000
-
-    def usage(self):
-        if not self._spent_capacity:
-            return {'receipt_cost_usd': 0, 'outstanding_reservations_usd': 0, 'prepaid_remaining_usd': self.limit/1_000_000}
+    def totals(self):
+        if not self.started_run_or_reserved:
+            return 0, 0, 0
         with closing(sqlite3.connect(budget_path(), timeout=1)) as db:
-            actual, outstanding = db.execute("""
+            return db.execute("""
                 SELECT COALESCE(SUM(CASE WHEN s.settlement_kind='apify_receipt'
                     THEN original.reserved+s.reserved ELSE 0 END),0),
-                       COALESCE(SUM(CASE WHEN s.id IS NULL THEN original.reserved ELSE 0 END),0)
+                       COALESCE(SUM(CASE WHEN s.id IS NULL THEN original.reserved ELSE 0 END),0),
+                       COALESCE(SUM(original.reserved),0)
                 FROM provider_spend original LEFT JOIN provider_spend s ON s.id='settled:'||original.id
                 WHERE original.audit_project=? AND original.settlement_kind IS NULL
                 """, (self.audit_id,)).fetchone()
-        return {'receipt_cost_usd': actual/1_000_000, 'outstanding_reservations_usd': outstanding/1_000_000,
-                'prepaid_remaining_usd': (self.limit-self._spent_capacity)/1_000_000}
 
-    async def search(self, query, platform):
-        # A fixed adapter avoids ever invoking the metered official X API.
-        adapter = 'apidojo' if platform == 'X' else None
-        actor, _, cap = collector(platform, x_adapter=adapter)
-        ceiling = micros(Decimal(str(cap)))
-        payload = search_input(query, 6, platform, x_adapter=adapter)
-        if self._spent_capacity+ceiling > self.limit:
-            raise ProviderFailure('apify', 'experiment_reservation_limit')
-        # Check the same account immediately before dispatch. Its $5 hard
-        # limit protects against other concurrent usage on the Free plan.
-        await self.preflight()
-        with spend_scope(lane='conversations', audit_project=self.audit_id):
-            try:
-                reservation = reserve(budget_path(), 'apify-native-'+platform.lower()+'-search', ceiling)
-            except BudgetExceeded:
-                raise ProviderFailure('apify', 'existing_budget_limit') from None
-        self._spent_capacity += ceiling
-        response = await bounded_request(self.client, 'POST', self.base_url+'/acts/'+actor+'/runs',
-                                         headers=self.headers, params={'maxTotalChargeUsd': cap, 'maxItems': 6,
-                                                                      'timeout': 20}, json=payload)
-        if 400 <= response.status_code < 500 and response.status_code != 408:
-            release(reservation)
-        if response.status_code != 201:
-            check_status(response, 'apify')
-        run = response.json()['data']
-        run_id, dataset_id = run['id'], run['defaultDatasetId']
-        if not all(isinstance(key, str) and re.fullmatch(r'[A-Za-z0-9]+', key) for key in (run_id, dataset_id)):
-            raise ProviderFailure('apify', 'malformed_run')
-        bind_run(reservation, run_id, self.owner)
-        while run['status'] not in APIFY_TERMINAL:
-            response = await bounded_request(self.client, 'GET', self.base_url+'/actor-runs/'+run_id,
-                                             headers=self.headers, params={'waitForFinish': 3})
-            check_status(response, 'apify')
+    def remaining_usd(self):
+        actual, outstanding, _ = self.totals()
+        return max(0, self.limit-actual-outstanding)/1_000_000
+
+    def usage(self):
+        actual, outstanding, gross = self.totals()
+        return {'receipt_cost_usd': actual/1_000_000, 'outstanding_reservations_usd': outstanding/1_000_000,
+                'gross_reserved_usd': gross/1_000_000,
+                'prepaid_remaining_usd': max(0, self.limit-actual-outstanding)/1_000_000,
+                'external_runs': dict(self.runs)}
+
+    async def request(self, method, path, *, seconds, **kwargs):
+        return await bounded_request(self.client, method, self.base_url+path, headers=self.headers,
+                                     timeout=httpx.Timeout(seconds, connect=min(5, seconds)), **kwargs)
+
+    async def run_dataset(self, actor, purpose, cap, payload, limit, platform):
+        async with self.slots, asyncio.timeout(NATIVE_TIMEOUT):
+            if actor in self.paused:
+                raise ProviderFailure('apify', self.paused[actor])
+            ceiling = micros(Decimal(str(cap)))
+            actual, outstanding, _ = self.totals()
+            if actual+outstanding+ceiling > self.limit:
+                raise ProviderFailure('apify', 'experiment_reservation_limit')
+            capacity = await self.preflight()
+            if Decimal(str(capacity['account_remaining_usd'])) < Decimal(str(cap)) + Decimal(outstanding)/1_000_000:
+                raise ProviderFailure('apify', 'prepaid_allowance_unverified_or_insufficient')
+            with spend_scope(lane='conversations', audit_project=self.audit_id):
+                try:
+                    reservation = reserve(budget_path(), 'apify-'+purpose, ceiling)
+                except BudgetExceeded:
+                    raise ProviderFailure('apify', 'existing_budget_limit') from None
+            self.started_run_or_reserved = True
+            # A start timeout is ambiguous. Keep its reserve unless rejected explicitly.
+            response = await self.request('POST', '/acts/'+actor+'/runs', seconds=8,
+                                          params={'maxTotalChargeUsd': cap, 'maxItems': limit,
+                                                  'timeout': self.actor_seconds}, json=payload)
+            if 400 <= response.status_code < 500 and response.status_code != 408:
+                release(reservation)
+            if response.status_code in (401, 403, 429):
+                self.paused[actor] = f'http_{response.status_code}'
+            if response.status_code != 201:
+                check_status(response, 'apify')
             run = response.json()['data']
-            if run['status'] not in APIFY_TERMINAL:
-                await asyncio.sleep(0.5)
-        settle_run(run_id, self.owner, run)
-        if run['status'] not in ('SUCCEEDED', 'TIMED-OUT'):
-            raise ProviderFailure('apify', 'run_'+run['status'].lower())
-        response = await bounded_request(self.client, 'GET', self.base_url+'/datasets/'+dataset_id+'/items',
-                                         headers=self.headers, params={'format': 'json', 'clean': 'true', 'limit': 6})
-        check_status(response, 'apify')
-        rows = response.json()
-        if not isinstance(rows, list):
-            raise ProviderFailure('apify', 'malformed_dataset')
-        rows = [row for row in rows[:6] if isinstance(row, dict)]
+            run_id, dataset_id = run['id'], run['defaultDatasetId']
+            if not all(isinstance(key, str) and re.fullmatch(r'[A-Za-z0-9]+', key) for key in (run_id, dataset_id)):
+                raise ProviderFailure('apify', 'malformed_run')
+            bind_run(reservation, run_id, self.owner)
+            self.runs[run_id] = run['status']
+            async with asyncio.timeout(self.actor_seconds+5):
+                while run['status'] not in APIFY_TERMINAL:
+                    response = await self.request('GET', '/actor-runs/'+run_id, seconds=6,
+                                                  params={'waitForFinish': 3})
+                    check_status(response, 'apify')
+                    run = response.json()['data']
+                    if run.get('id') != run_id:
+                        raise ProviderFailure('apify', 'malformed_run')
+                    self.runs[run_id] = run['status']
+                    if run['status'] not in APIFY_TERMINAL:
+                        await asyncio.sleep(0.25)
+            settle_run(run_id, self.owner, run)
+            if run['status'] not in ('SUCCEEDED', 'TIMED-OUT'):
+                raise ProviderFailure('apify', 'run_'+run['status'].lower())
+            if platform == 'X' and X_UPSTREAM_WARNING.search(str(run.get('statusMessage', ''))):
+                raise XUpstreamWarning('Upstream status reports unavailable X results.')
+            response = await self.request('GET', '/datasets/'+dataset_id+'/items', seconds=6,
+                                          params={'format': 'json', 'clean': 'true', 'limit': limit})
+            check_status(response, 'apify')
+            rows = response.json()
+            if not isinstance(rows, list):
+                raise ProviderFailure('apify', 'malformed_dataset')
+            valid = []
+            for row in rows[:limit]:
+                if isinstance(row, dict):
+                    valid.append({**row, '_agentic_run_id': run_id, '_agentic_status': run['status']})
+            check_collection(valid, platform)
+            if not valid and (run['status'] == 'TIMED-OUT' or run.get('isStatusMessageTerminal') is False
+                              and 'incomplete' in str(run.get('statusMessage', '')).casefold()):
+                raise ProviderFailure('apify', 'incomplete_actor_execution')
+            if not valid and platform == 'X' and purpose.endswith('-search'):
+                log = await self.request('GET', '/actor-runs/'+run_id+'/log', seconds=4, max_bytes=128_000)
+                if log.status_code == 200 and X_UPSTREAM_WARNING.search(log.text):
+                    raise XUpstreamWarning('Upstream logs report unavailable X results.')
+            return valid, len(rows[:limit]), {'run_id': run_id, 'status': run['status'],
+                                              'settled_usd': run.get('usageTotalUsd'),
+                                              'reserved_usd': cap}
+
+    def x_health(self, prefix, started=None, state=None):
+        path = Path(os.environ.get('OUTLOUD_PROVIDER_CACHE', Path(__file__).parent/'.data/provider-media.sqlite3'))
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with closing(sqlite3.connect(path, timeout=1)) as db, db:
+            if state:
+                record_x_health(db, prefix, self.owner, state, started)
+            else:
+                return adapter_health(db, prefix, self.owner)
+
+    async def search(self, query, platform, limit=6):
+        adapters = self.x_search_adapters if platform == 'X' else [None]
+        for adapter in adapters[:2]:
+            actor, prefix, cap = collector(platform, x_adapter=adapter)
+            started = time.time()
+            if adapter and (health := self.x_health(prefix)) and health[2] > started:
+                self.paused[actor] = 'cached_upstream_unavailable'
+                continue
+            try:
+                effective_limit = min(limit, 10) if adapter=='apidojo' else limit
+                payload = search_input(query, effective_limit, platform, x_adapter=adapter)
+                rows, raw, receipt = await self.run_dataset(actor, 'native-'+platform.lower()+'-search',
+                                                            cap, payload, effective_limit, platform)
+            except (XUpstreamWarning, CollectionQuotaExceeded) as error:
+                if not adapter:
+                    raise ProviderFailure('apify', type(error).__name__) from None
+                self.paused[actor] = ('upstream_account_pool_unavailable' if isinstance(error, XUpstreamWarning)
+                                      else 'actor_free_tier_exhausted')
+                self.x_health(prefix, started, 'failed')
+                continue
+            except ConversationUnavailable as error:
+                raise ProviderFailure('apify', type(error).__name__) from None
+            results = attach_run(normalize(visible_originals(rows), platform, limit), rows, raw)
+            results.receipts = [receipt]
+            results.effective_limit = effective_limit
+            if adapter:
+                self.x_health(prefix, started, 'healthy' if results else 'empty')
+            return results
+        raise ProviderFailure('apify', 'x_search_adapters_unavailable')
+
+    async def browse_reddit(self, community, limit):
+        payload = {'startUrls': [{'url': f'{REDDIT}/r/{community}/new/'}],
+                   'maxPostsCount': limit, 'postedAfter': '30 days', 'includeNSFW': False,
+                   'crawlCommentsPerPost': False, 'aiAnalysis': False}
         try:
-            check_collection(rows, platform)
+            rows, raw, receipt = await self.run_dataset('harshmaur~reddit-scraper', 'native-reddit-community',
+                                                       .10, payload, limit, 'Reddit')
         except ConversationUnavailable as error:
             raise ProviderFailure('apify', type(error).__name__) from None
-        sources = normalize(rows, platform, limit=6)
+        results = attach_run(normalize(visible_originals(rows), 'Reddit', limit), rows, raw)
+        results.receipts = [receipt]
+        results.effective_limit = limit
+        return results
+
+    async def retrieve_originals(self, urls, expand=False):
+        groups = {platform: [url for url in urls if original_key(url)[0] == platform]
+                  for platform in ('Reddit', 'X')}
+
+        async def fetch(platform, batch):
+            if platform == 'Reddit':
+                actor, cap = 'harshmaur~reddit-scraper', .10
+                payload = {'startUrls': [{'url': url} for url in batch], 'maxPostsCount': 1,
+                           'includeNSFW': False, 'aiAnalysis': False,
+                           'crawlCommentsPerPost': expand, 'maxCommentsPerPost': 3 if expand else 0,
+                           'searchPosts': False, 'searchComments': False}
+                limit = len(batch)*(4 if expand else 1)
+            else:
+                actor, cap = 'pro100chok~x-twitter-all-in-one-scraper', .01
+                per_post = 4 if expand else 1
+                payload = {'scrapeType': 'postDetail', 'targets': batch, 'includeReplies': expand,
+                           'maxItems': per_post, 'findEmails': False, 'includeAbout': False}
+                limit = len(batch)*per_post
+            try:
+                rows, raw, receipt = await self.run_dataset(actor, 'native-'+platform.lower()+'-original',
+                                                   cap, payload, limit, platform)
+            except (ProviderFailure, ConversationUnavailable, httpx.HTTPError, TimeoutError, ValueError) as error:
+                reason = str(error) if isinstance(error, ProviderFailure) else type(error).__name__
+                return CollectionRows([], raw=0), dict.fromkeys(batch, reason)
+            sources, failures = matched_originals(rows, raw, platform, batch, expand)
+            sources.receipts = [receipt]
+            return sources, failures
+
+        retrieved = await asyncio.gather(*(fetch(platform, batch) for platform, batch in groups.items() if batch))
+        sources = CollectionRows([source for rows, _ in retrieved for source in rows],
+                                 raw=sum(rows.raw for rows, _ in retrieved))
+        sources.receipts = [receipt for rows, _ in retrieved for receipt in getattr(rows, 'receipts', [])]
+        return sources, {url: reason for _, failures in retrieved for url, reason in failures.items()}
+
+    async def reconcile(self):
+        pending_runs = []
+        if self.runs:
+            with closing(sqlite3.connect(budget_path(), timeout=1)) as db:
+                pending_runs = db.execute('''SELECT r.run_id FROM apify_budget_runs r
+                    JOIN provider_spend s ON r.reservation=s.id
+                    WHERE s.audit_project=? AND r.actual IS NULL ORDER BY s.reserved DESC LIMIT 2''',
+                    (self.audit_id,)).fetchall()
+        for run_id, in pending_runs:
+            try:
+                async with asyncio.timeout(3):
+                    response = await self.request('GET', '/actor-runs/'+run_id, seconds=3)
+                    check_status(response, 'apify')
+                    receipt = response.json()['data']
+                    if receipt.get('id') == run_id:
+                        self.runs[run_id] = receipt['status']
+                        settle_run(run_id, self.owner, receipt)
+            except (ProviderFailure, httpx.HTTPError, TimeoutError, KeyError, ValueError):
+                continue
+        return self.usage()
+
+
+def provider_row_url(row):
+    permalink = row.get('permalink')
+    if isinstance(permalink, str) and permalink.startswith('/r/'):
+        return REDDIT+permalink
+    return row.get('postUrl') or row.get('url') or permalink
+
+
+def attach_run(sources, rows, raw):
+    by_key = {original_key(provider_row_url(row)): row for row in rows}
+    for source in sources:
+        row = by_key.get(original_key(source['url']), {})
+        if row.get('_agentic_run_id'):
+            source['evidence'].update(run_id=row['_agentic_run_id'], collection_status=row['_agentic_status'])
+    return CollectionRows(sources, raw=raw)
+
+
+def visible_originals(rows):
+    deleted = {'[removed]', '[deleted]'}
+    return [row for row in rows if not (row.get('isDeleted') is True or row.get('isRemoved') is True
+            or any(isinstance(row.get(field), str) and row[field].strip().casefold() in deleted
+                   for field in ('body', 'selftext', 'text', 'fullText', 'author', 'authorName')))]
+
+
+def matched_originals(rows, raw, platform, urls, expand):
+    by_key = {original_key(url): url for url in urls}
+    canonical_rows = [{**row, 'url': provider_row_url(row),
+                       **({'dataType': 'post'} if platform == 'Reddit'
+                          and (key := original_key(provider_row_url(row))) and key[0]=='Reddit comment' else {})}
+                      for row in visible_originals(rows)]
+    sources = attach_run(normalize(canonical_rows, platform, len(rows)), canonical_rows, raw)
+    roots = {original_key(source['url']): source for source in sources
+             if original_key(source['url']) in by_key}
+    output = [source for key, source in roots.items() if key[0] != 'Reddit comment']
+    if expand:
+        row_by_key = {original_key(provider_row_url(row)): row for row in canonical_rows}
         for source in sources:
-            source['evidence'].update(run_id=run_id, collection_status=run['status'])
-        return sources
+            key = original_key(source['url'])
+            row = row_by_key.get(key)
+            if not row:
+                continue
+            root_key = None
+            if platform == 'Reddit' and key and key[0] == 'Reddit comment':
+                match = REDDIT_COMMENT.fullmatch(urlsplit(source['url']).path)
+                root_key = ('Reddit', match['root'])
+            elif platform == 'X' and key not in roots and row.get('isReply') is True:
+                root_id = row.get('conversationId') or row.get('inReplyToId')
+                root_key = ('X', str(root_id))
+            parent = roots.get(root_key)
+            if parent and key != root_key:
+                source.update(kind='Comment' if platform == 'Reddit' else 'Reply',
+                              thread_context={'url': parent['url'],
+                                              'text': (parent['title']+' '+parent['summary'])[:1200]})
+                output.append(source)
+    failures = {url: 'missing_deleted_inaccessible_or_mismatched' for key, url in by_key.items()
+                if key not in roots or roots[key] not in output}
+    return CollectionRows(output, raw=raw), failures
