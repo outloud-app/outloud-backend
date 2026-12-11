@@ -202,9 +202,10 @@ class FreeModelAllowance:
 
 
 class ModelReply(dict):
-    def __init__(self, message, prompt_tokens):
+    def __init__(self, message, prompt_tokens, request_usage=None):
         super().__init__(message)
         self.prompt_tokens = prompt_tokens
+        self.request_usage = request_usage or {}
 
 
 class OpenRouterFreeModel:
@@ -247,7 +248,7 @@ class OpenRouterFreeModel:
         self.allowance.consume()
         choice = {'type': 'function', 'function': {'name': forced_tool}} if forced_tool else 'auto'
         evaluation = forced_tool == 'record_verdicts'
-        short_call = evaluation or self.brief_strategy
+        short_call = evaluation or forced_tool == 'rank_publications' or self.brief_strategy
         response = await bounded_request(self.client, 'POST', OPENROUTER+'/chat/completions',
                                          timeout=httpx.Timeout(40, connect=8),
                                          headers=self.headers, json={
@@ -292,7 +293,10 @@ class OpenRouterFreeModel:
                 raise ValueError
         except (KeyError, IndexError, TypeError, ValueError):
             raise ProviderFailure('openrouter', 'malformed_response') from None
-        return ModelReply(message, usage.get('prompt_tokens'))
+        return ModelReply(message, usage.get('prompt_tokens'), {
+            key: usage[key] for key in ('prompt_tokens', 'completion_tokens', 'cost')
+            if key in usage
+        })
 
 
 def reserve_exa_search():
@@ -631,8 +635,8 @@ class ApifyPrepaidSearch:
             ceiling = micros(Decimal(str(cap)))
             actual, outstanding, gross = self.totals()
             exposure = max(gross, actual+outstanding) if self.unfiltered else actual+outstanding
-            held = sum(amount for section, amount in self.lane_floors.items()
-                       if section != lane and not self.totals(section)[2])
+            held = sum(max(0, amount-self.totals(section)[2]) for section, amount in self.lane_floors.items()
+                       if section != lane)
             if exposure+ceiling+self.headroom+held > self.limit:
                 raise ProviderFailure('apify', 'experiment_reservation_limit')
             if self.unfiltered:

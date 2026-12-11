@@ -395,7 +395,7 @@ class UnifiedResearchSession(UnfilteredResearchSession):
         if not url or (url not in self.product_leads and url not in {website_url(value) for value in self.project.get('competitors',[])}):
             raise ProviderFailure('publisher_site','unobserved_product_website')
         self.once('verify_competitor',url)
-        product = await self.sources.publisher_site(url)
+        product = await self.inspect_product(url)
         host = urlsplit(product['website']).hostname.removeprefix('www.')
         own = urlsplit(self.project.get('url') or '').hostname
         if own and own.removeprefix('www.') == host:
@@ -409,6 +409,9 @@ class UnifiedResearchSession(UnfilteredResearchSession):
             self.share_verified_publisher(record)
         self.progress('competitors')
         return {'returned':1, 'source_ids':[key], 'provider':'publisher_site'}
+
+    async def inspect_product(self,url):
+        return await self.sources.publisher_site(url)
 
     def add_originals(self, name, arguments, originals, raw, receipt, *, publisher=None, requested=None):
         lane = self.lane_for(name)
@@ -595,4 +598,17 @@ def unified_evidence_markdown(report):
     lines.extend(['## Candidate and verified product websites', '',
                   evidence_block(json.dumps({'candidates':report['product_leads'],'verified':list(products.values())},
                                            ensure_ascii=False,indent=2)), ''])
+    for lane, section in report['sections'].items():
+        if 'ranked_ids' not in section:
+            continue
+        rows = report['results'] if lane == 'conversations' else section['publications']
+        number = {row['id']:index for index,row in enumerate(rows,1)}
+        lines.extend(['## '+lane.replace('_',' ').title()+' display order', '',
+                      '| Evidence entry | Estimated relevance | Reason |', '| ---: | ---: | --- |'])
+        for entry_id in section['ranked_ids']:
+            rank = section['ranking'].get(entry_id)
+            score = f"{rank['score']:.2f}" if rank else 'Unranked'
+            reason = ' '.join(rank['reason'].split()).replace('|', r'\|') if rank else '—'
+            lines.append(f'| {number[entry_id]} | {score} | {reason} |')
+        lines.append('')
     return '\n'.join(lines)

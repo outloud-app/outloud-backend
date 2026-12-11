@@ -130,8 +130,8 @@ async def main(args, api_key, model_name, project, apify_token, evaluator_name=N
         if native:
             preflight['apify'] = await native.preflight()
         if args.unified:
-            from agentic_unified import UnifiedResearchSession
             from agentic_unified_sources import UnifiedSources
+            from agentic_workers import SpecializedResearchSession
 
             sources = UnifiedSources(client, native, exa_limit=args.exa_searches)
         else:
@@ -140,7 +140,7 @@ async def main(args, api_key, model_name, project, apify_token, evaluator_name=N
         if args.unfiltered:
             from agentic_unfiltered import UnfilteredResearchSession
 
-            session_type = UnifiedResearchSession if args.unified else UnfilteredResearchSession
+            session_type = SpecializedResearchSession if args.unified else UnfilteredResearchSession
             session = session_type(project, model, sources, limits,
                 on_progress=lambda event: print(json.dumps(event), file=sys.stderr, flush=True))
             report = await session.run()

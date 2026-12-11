@@ -1,6 +1,7 @@
 """Use the existing social adapters within one experimental provider budget."""
 import asyncio
 from datetime import datetime, timedelta, timezone
+from http.client import HTTPException
 import json
 import os
 import re
@@ -9,7 +10,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from agentic_providers import ProviderFailure, PublicConversationSources, exa_search_text
-from competitor_accounts import actor_input, profile
+from competitor_accounts import actor_input, official_handle, profile
 from live_discovery import post_identity
 from native_conversations import ConversationUnavailable
 from research_providers import (MEDIA_ACTORS, instagram_discovery_input, instagram_keyword_input,
@@ -109,7 +110,7 @@ class UnifiedSources(PublicConversationSources):
 
         try:
             metadata = await asyncio.to_thread(page_metadata, url)
-        except (OSError, ValueError, httpx.HTTPError):
+        except (OSError, ValueError, HTTPException, httpx.HTTPError):
             raise ProviderFailure('publisher_site', 'metadata_unavailable') from None
         actual = website_url(metadata.get('url'))
         if not actual or not metadata.get('title') or not metadata.get('description'):
@@ -122,6 +123,41 @@ class UnifiedSources(PublicConversationSources):
                 'profiles':{platform:[{'handle':handle, 'url':link} for handle,link in handles.items()]
                             for platform,handles in profiles.items() if len(handles) == 1},
                 'verification_basis':'public_publisher_site_outbound_link'}
+
+    async def product_site(self, url):
+        product = await self.publisher_site(url)
+        parsed = urlsplit(product['website'])
+        if parsed.path in ('','/') or len(product['profiles']) == len(MEDIA_PLATFORMS):
+            return product
+        try:
+            homepage = await self.publisher_site(parsed._replace(path='/').geturl())
+        except ProviderFailure:
+            return product
+        if urlsplit(homepage['website']).hostname.removeprefix('www.') == parsed.hostname.removeprefix('www.'):
+            for platform, accounts in homepage['profiles'].items():
+                product['profiles'].setdefault(platform,[{**account,'verification_url':homepage['website']}
+                                                        for account in accounts])
+        return product
+
+    async def find_publisher(self, platform, product, name):
+        availability = self.media_status(platform, 'search')
+        if availability != 'available':
+            raise ProviderFailure('apify', availability)
+        domain = urlsplit(product['website']).hostname.removeprefix('www.')
+        try:
+            rows, raw, receipt = await self.native.run_dataset(
+                MEDIA_ACTORS[platform], 'unified-profile', MEDIA_CAPS[platform],
+                actor_input(platform,name,False),5,platform,lane='competitors')
+        except ConversationUnavailable as error:
+            raise ProviderFailure('apify',type(error).__name__) from None
+        handles = {handle for row in rows if (handle := official_handle(row,name,domain))}
+        accounts = []
+        if len(handles) == 1:
+            handle = handles.pop()
+            url = ('https://www.instagram.com/'+handle+'/' if platform == 'Instagram'
+                   else 'https://www.tiktok.com/@'+handle)
+            accounts.append({'handle':handle,'url':url,'verification_basis':'profile_links_to_official_product_domain'})
+        return accounts,raw,receipt
 
     async def collect_media(self, platform, action, target, limit, lane):
         availability = self.media_status(platform, action)
