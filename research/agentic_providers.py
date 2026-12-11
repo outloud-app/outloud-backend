@@ -327,13 +327,24 @@ class PublicConversationSources:
         self._reddit_failure = None
         self._exa_failure = None
 
-    async def search_web(self, query, scope, limit=8, community=None, *, diagnostics=False, advanced=True):
+    async def exa_request(self, payload, *, advanced=True):
         if self._exa_failure:
             raise self._exa_failure
         if self.exa_limit is not None and self.exa_searches >= self.exa_limit:
             raise ProviderFailure('exa', 'experiment_search_limit')
         self.exa_searches += 1
-        await asyncio.to_thread(reserve_exa_search)
+        try:
+            await asyncio.to_thread(reserve_exa_search)
+            response = await bounded_request(self.client, 'POST', EXA_ADVANCED_ENDPOINT if advanced else ENDPOINT,
+                                             headers={'Accept': 'application/json, text/event-stream'}, json=payload)
+            check_status(response, 'exa')
+        except ProviderFailure as error:
+            if error.status in ('http_429', 'local_daily_limit'):
+                self._exa_failure = error
+            raise
+        return response
+
+    async def search_web(self, query, scope, limit=8, community=None, *, diagnostics=False, advanced=True):
         objective = 'Find original recent audience conversations and relevant public communities.'
         platform = 'X' if scope=='x' else 'Reddit'
         hosts = ['x.com', 'twitter.com'] if platform=='X' else ['reddit.com']
@@ -352,15 +363,7 @@ class PublicConversationSources:
                 query += f' subreddit r/{community}'
             payload = exa_search_payload(query, objective)
             payload['params']['arguments']['numResults'] = limit
-        response = await bounded_request(self.client, 'POST', EXA_ADVANCED_ENDPOINT if advanced else ENDPOINT,
-                                         headers={'Accept': 'application/json, text/event-stream'},
-                                         json=payload)
-        try:
-            check_status(response, 'exa')
-        except ProviderFailure as error:
-            if error.status == 'http_429':
-                self._exa_failure = error
-            raise
+        response = await self.exa_request(payload, advanced=advanced)
         excerpts = exa_search_text(response)
         raw_blocks = len(re.findall(r'(?im)^URL:\s*https://', excerpts))
         stale = 0
@@ -531,6 +534,7 @@ class ApifyPrepaidSearch:
         self.limit = micros(prepaid_usd)
         self.headroom = min(50_000, self.limit//5) if unfiltered else 0
         self.verified_actor_caps = set()
+        self.lane_floors = {}
         self.audit_id = 'agentic-'+uuid.uuid4().hex
         self.started_run_or_reserved = False
         self.runs = {}
@@ -567,7 +571,7 @@ class ApifyPrepaidSearch:
                 'authorized_prepaid_usd': self.limit/1_000_000,
                 'cycle_end': data.get('monthlyUsageCycle', {}).get('endAt')}
 
-    def totals(self):
+    def totals(self, lane=None):
         if not self.started_run_or_reserved:
             return 0, 0, 0
         with closing(sqlite3.connect(budget_path(), timeout=1)) as db:
@@ -578,7 +582,8 @@ class ApifyPrepaidSearch:
                        COALESCE(SUM(original.reserved),0)
                 FROM provider_spend original LEFT JOIN provider_spend s ON s.id='settled:'||original.id
                 WHERE original.audit_project=? AND original.settlement_kind IS NULL
-                """, (self.audit_id,)).fetchone()
+                AND (? IS NULL OR original.lane=?)
+                """, (self.audit_id, lane, lane)).fetchone()
 
     def remaining_usd(self):
         actual, outstanding, gross = self.totals()
@@ -619,14 +624,16 @@ class ApifyPrepaidSearch:
             raise ProviderFailure('apify', self.paused[actor])
         self.verified_actor_caps.add(actor)
 
-    async def run_dataset(self, actor, purpose, cap, payload, limit, platform):
+    async def run_dataset(self, actor, purpose, cap, payload, limit, platform, *, lane='conversations'):
         async with self.slots, asyncio.timeout(NATIVE_TIMEOUT):
             if actor in self.paused:
                 raise ProviderFailure('apify', self.paused[actor])
             ceiling = micros(Decimal(str(cap)))
             actual, outstanding, gross = self.totals()
             exposure = max(gross, actual+outstanding) if self.unfiltered else actual+outstanding
-            if exposure+ceiling+self.headroom > self.limit:
+            held = sum(amount for section, amount in self.lane_floors.items()
+                       if section != lane and not self.totals(section)[2])
+            if exposure+ceiling+self.headroom+held > self.limit:
                 raise ProviderFailure('apify', 'experiment_reservation_limit')
             if self.unfiltered:
                 await self.verify_charge_cap(actor)
@@ -634,7 +641,7 @@ class ApifyPrepaidSearch:
             delayed = max(0, exposure-actual) if self.unfiltered else outstanding
             if micros(Decimal(str(capacity['account_remaining_usd']))) < ceiling+delayed+self.headroom:
                 raise ProviderFailure('apify', 'prepaid_allowance_unverified_or_insufficient')
-            with spend_scope(lane='conversations', audit_project=self.audit_id):
+            with spend_scope(lane=lane, audit_project=self.audit_id):
                 try:
                     reservation = reserve(budget_path(), 'apify-'+purpose, ceiling)
                 except BudgetExceeded:

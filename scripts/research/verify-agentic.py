@@ -129,12 +129,19 @@ async def main(args, api_key, model_name, project, apify_token, evaluator_name=N
                   if args.apify_prepaid_usd else None)
         if native:
             preflight['apify'] = await native.preflight()
-        sources = PublicConversationSources(client, native, unfiltered=args.unfiltered, exa_limit=args.exa_searches)
+        if args.unified:
+            from agentic_unified import UnifiedResearchSession
+            from agentic_unified_sources import UnifiedSources
+
+            sources = UnifiedSources(client, native, exa_limit=args.exa_searches)
+        else:
+            sources = PublicConversationSources(client, native, unfiltered=args.unfiltered, exa_limit=args.exa_searches)
         limits = Limits(duration=args.seconds, model_requests=args.requests)
         if args.unfiltered:
             from agentic_unfiltered import UnfilteredResearchSession
 
-            session = UnfilteredResearchSession(project, model, sources, limits,
+            session_type = UnifiedResearchSession if args.unified else UnfilteredResearchSession
+            session = session_type(project, model, sources, limits,
                 on_progress=lambda event: print(json.dumps(event), file=sys.stderr, flush=True))
             report = await session.run()
             report['exa_searches'] = sources.exa_searches
@@ -143,7 +150,10 @@ async def main(args, api_key, model_name, project, apify_token, evaluator_name=N
                 report['provider_usage_after_reconciliation'] = reconciled
                 report['acquisition_cost_usd'] = reconciled['receipt_cost_usd']
                 report['outstanding_reservations_usd'] = reconciled['outstanding_reservations_usd']
-            return {'mode': 'unfiltered_conversations', 'preflight': preflight, **report}
+                if args.unified:
+                    report['sections'] = session.section_report(report['duration_seconds'], report['stop_reason'])
+            return {'mode': 'unified_unfiltered' if args.unified else 'unfiltered_conversations',
+                    'preflight': preflight, **report}
         session = ResearchSession(project, model, sources, limits,
                                   review_on_acquisition=not args.discovery_only, evaluator=evaluator,
                                   intent_driven=True, discovery_only=args.discovery_only,
@@ -187,6 +197,7 @@ def cli():
                         help='Run intent-driven keyless Exa discovery without social retrieval.')
     parser.add_argument('--unfiltered', action='store_true',
                         help='Expose all eligible Conversations search evidence with automatic original retrieval.')
+    parser.add_argument('--unified', action='store_true', help='Run the experimental three-section controller.')
     parser.add_argument('--desktop-brief', action='store_true', help='Use the macOS ResearchBrief payload and Backend defaults.')
     parser.add_argument('--publisher-metadata', type=Path, help='Use frozen publisher metadata from the desktop extraction path.')
     parser.add_argument('--exa-searches', type=int, help='Cap the number of Exa calls during this experiment.')
@@ -211,6 +222,8 @@ def cli():
         parser.error('Desktop payloads require --unfiltered, and publisher metadata requires --desktop-brief.')
     if args.exa_searches is not None and (not args.unfiltered or not 1 <= args.exa_searches <= 60):
         parser.error('--exa-searches requires an unfiltered run and a cap between 1 and 60.')
+    if args.unified and (not args.desktop_brief or args.exa_searches is None):
+        parser.error('--unified requires a desktop brief and the authorized --exa-searches cap.')
     if args.markdown and not (args.unfiltered or args.replay_unfiltered):
         parser.error('--markdown is available for unfiltered live and replay reports.')
     if args.replay_unfiltered:
@@ -227,8 +240,9 @@ def cli():
         return 0
     prepaid = args.apify_prepaid_usd
     try:
-        if not Decimal(0) <= prepaid <= Decimal(1) or prepaid != prepaid.quantize(Decimal('0.000001')):
-            parser.error('Set --apify-prepaid-usd to a value from 0 to 1 with at most six decimal places.')
+        maximum_prepaid = 5 if args.unified else 1
+        if not Decimal(0) <= prepaid <= Decimal(maximum_prepaid) or prepaid != prepaid.quantize(Decimal('0.000001')):
+            parser.error(f'Set --apify-prepaid-usd between 0 and {maximum_prepaid} with at most six decimal places.')
     except InvalidOperation:
         parser.error('Invalid --apify-prepaid-usd.')
     if args.discovery_only and (not args.public_brief or prepaid):
@@ -249,7 +263,8 @@ def cli():
     evaluator_name = setting('OUTLOUD_AGENT_EVALUATION_MODEL', config, model_name)
     apify_token = setting('APIFY_TOKEN', config)
     for key in ('OUTLOUD_REDDIT_COLLECTOR', 'OUTLOUD_BUDGET_DB', 'OUTLOUD_MONTHLY_BUDGET_MICROUSD',
-                'OUTLOUD_MARKET_BUDGET_MICROUSD', 'OUTLOUD_X_COLLECTOR', 'OUTLOUD_X_FALLBACK_COLLECTORS'):
+                'OUTLOUD_MARKET_BUDGET_MICROUSD', 'OUTLOUD_X_COLLECTOR', 'OUTLOUD_X_FALLBACK_COLLECTORS',
+                'OUTLOUD_MEDIA_SEARCH_ALLOWED', 'OUTLOUD_MEDIA_START_ALLOWED', 'OUTLOUD_TIKTOK_EVALUATION_APPROVED'):
         value = setting(key, config)
         if value:
             os.environ.setdefault(key, value)
@@ -347,9 +362,11 @@ def cli():
             report['onboarding']['end_to_end_seconds'] = round(metadata_seconds+time.monotonic()-context_start, 3)
     write_report(args.output, report)
     if args.markdown and 'funnel' in report:
-        from agentic_unfiltered import evidence_markdown
-
-        write_private(args.markdown, evidence_markdown(report))
+        if args.unified:
+            from agentic_unified import unified_evidence_markdown as render_evidence
+        else:
+            from agentic_unfiltered import evidence_markdown as render_evidence
+        write_private(args.markdown, render_evidence(report))
     print(args.output)
     return 2 if report.get('status') == 'blocked' else 0
 

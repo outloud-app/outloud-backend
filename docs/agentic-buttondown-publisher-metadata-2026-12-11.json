@@ -1,0 +1,50 @@
+{
+  "source_url": "https://buttondown.com/",
+  "metadata_extraction_seconds": 1.365,
+  "metadata": {
+    "image": "https://buttondown.com/opengraph-image",
+    "profile_image": "",
+    "title": "Buttondown — Newsletter software for people like you",
+    "description": "Buttondown is the last email platform you'll migrate to. We're focused on your success, not on bleeding you dry.",
+    "url": "https://buttondown.com/",
+    "social_links": [
+      "https://twitter.com/buttondown"
+    ],
+    "method": "page_metadata",
+    "details": {
+      "subtitle": "Buttondown",
+      "headings": [
+        "Why is running a newsletter so hard?",
+        "Buttondown is the last email platform you'll switch to.",
+        "The last email platform you'll migrate to.",
+        "And we're here to help.",
+        "Busy? Let us handle it."
+      ],
+      "product": {
+        "name": "Buttondown",
+        "description": "Newsletter software for people like you. Everyone from Pulitzer Prize winners and Fortune 500s to study groups and first-time authors love Buttondown.",
+        "category": "BusinessApplication",
+        "operating_system": "Web Browser",
+        "price": "0",
+        "currency": "USD"
+      },
+      "description": "Newsletter software for people like you. Everyone from Pulitzer Prize winners and Fortune 500s to study groups and first-time authors love Buttondown.",
+      "publisher_profiles": [
+        "https://twitter.com/buttondown"
+      ],
+      "extracted_fields": [
+        "name",
+        "description",
+        "category",
+        "operating_system",
+        "price",
+        "currency"
+      ]
+    },
+    "provenance": {
+      "url": "https://buttondown.com/",
+      "method": "page_metadata"
+    },
+    "icon": "https://static-assets.buttondown.com/images/icons/icon-square@144.png"
+  }
+}

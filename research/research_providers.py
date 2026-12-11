@@ -850,16 +850,24 @@ def evaluate_batch(project,sources,*,retry_quotes=True):
     return evaluations
 
 
-def start_media_run(platform,urls):
-    token=os.environ.get('APIFY_TOKEN')
-    if not token:raise ProviderNotConfigured('Apify API access is required for measured social data.')
-    actors={'Instagram':'apify~instagram-scraper','TikTok':'clockworks~tiktok-scraper'}
+MEDIA_ACTORS={'Instagram':'apify~instagram-scraper','TikTok':'clockworks~tiktok-scraper'}
+
+
+def media_lookup_input(platform,urls):
+    actors=MEDIA_ACTORS
     if platform not in actors or not urls or len(urls)>20:raise ValueError('Unsupported media batch.')
     expected='instagram.com' if platform=='Instagram' else 'tiktok.com'
     for url in urls:
         parsed=urlsplit(url)
         if parsed.scheme!='https' or parsed.hostname not in (expected,'www.'+expected) or parsed.username or parsed.password or parsed.port not in (None,443):
             raise ValueError('Media requests require original social post URLs.')
+    return {'directUrls':urls,'resultsType':'posts','resultsLimit':1} if platform=='Instagram' else {'postURLs':urls,'resultsPerPage':len(urls),'shouldDownloadVideos':False,'shouldDownloadCovers':False,'downloadSubtitlesOptions':'NEVER_DOWNLOAD_SUBTITLES'}
+
+
+def start_media_run(platform,urls):
+    token=os.environ.get('APIFY_TOKEN')
+    if not token:raise ProviderNotConfigured('Apify API access is required for measured social data.')
+    payload=media_lookup_input(platform,urls)
     if os.environ.get('OUTLOUD_MEDIA_START_ALLOWED')!='1':
         raise ProviderNotConfigured('Starting additional media collections is paused.')
     # Only these two maintained integrations are allowed. Provider caps apply before start.
@@ -871,9 +879,8 @@ def start_media_run(platform,urls):
     from native_access import require,actor_start
     require()
     reservation = authorize('apify',int(maximum*1_000_000))
-    payload={'directUrls':urls,'resultsType':'posts','resultsLimit':1} if platform=='Instagram' else {'postURLs':urls,'resultsPerPage':len(urls),'shouldDownloadVideos':False,'shouldDownloadCovers':False,'downloadSubtitlesOptions':'NEVER_DOWNLOAD_SUBTITLES'}
     with httpx.Client(timeout=12) as client:
-        data=actor_start(client.post,'https://api.apify.com/v2/acts/'+actors[platform]+'/runs',reservation=reservation,headers={'Authorization':'Bearer '+token},params={'maxTotalChargeUsd':maximum,'maxItems':len(urls),'timeout':60,'restartOnError':'false'},json=payload)
+        data=actor_start(client.post,'https://api.apify.com/v2/acts/'+MEDIA_ACTORS[platform]+'/runs',reservation=reservation,headers={'Authorization':'Bearer '+token},params={'maxTotalChargeUsd':maximum,'maxItems':len(urls),'timeout':60,'restartOnError':'false'},json=payload)
     return {'run_id':data['id'],'dataset_id':data['defaultDatasetId'],'platform':platform,'maximum_charge_usd':maximum}
 
 
@@ -1202,26 +1209,28 @@ def discover_native_media(phrases,limit=15,wait_seconds=0,platform='TikTok',keyw
     return sources
 
 
-def sources_from_media_rows(rows,platform):
+def sources_from_media_rows(rows,platform,*,unfiltered=False):
     """Convert original platform search records; captions are never transcripts."""
     import hashlib
     from live_discovery import post_identity,social_preview
     if platform not in ('Instagram','TikTok'):raise ValueError('Unsupported media platform.')
     sources=[]
-    for row in rows[:20]:
+    for row in (rows if unfiltered else rows[:20]):
         if not isinstance(row,dict) or row.get('error') or row.get('errorDescription'):continue
         identity=post_identity(row.get('url') or row.get('webVideoUrl') or '')
         if not identity or identity[0]!=platform:continue
         measured=normalize_media(row,platform)
-        caption=re.sub(r'\s+',' ',measured['caption']).strip()[:1400]
-        if len(caption)<20:continue
+        caption=measured['caption'] if unfiltered else re.sub(r'\s+',' ',measured['caption']).strip()[:1400]
+        if not unfiltered and len(caption)<20:continue
         original=identity[1]
         author_meta=row.get('authorMeta') if isinstance(row.get('authorMeta'),dict) else {}
         author=row.get('ownerUsername') if platform=='Instagram' else author_meta.get('name')
+        if unfiltered and platform=='TikTok':
+            author=author_meta.get('uniqueId') or author
         kind='Video' if platform=='TikTok' or row.get('type')=='Video' else 'Image'
         source={'id':'live-'+hashlib.sha256(original.encode()).hexdigest()[:20],
             'platform':platform,'kind':kind,'title':caption[:180],'summary':caption,
-            'url':original,'author':str(author or platform+' creator')[:100],
+            'url':original,'author':str(author or ('' if unfiltered else platform+' creator'))[:100],
             'section':'discover','competitor':False,'tone':'cream','matched_terms':[],
             'published_at':measured['published_at'],'metrics':measured['metrics'],
             'evidence':{'type':'original_platform_post','provider':'apify',

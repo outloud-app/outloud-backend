@@ -237,6 +237,9 @@ class StopResearch(Exception):
 
 
 class ResearchSession:
+    parallel_tools = PARALLEL_SEARCHES
+    extended_tools = frozenset()
+
     def __init__(self, project, model, sources, limits=None, *, on_progress=None,
                  review_on_acquisition=False, evaluator=None, intent_driven=False, discovery_only=False):
         self.project = project
@@ -782,7 +785,7 @@ class ResearchSession:
             entry['arguments'] = arguments.model_dump()
             if trigger == 'acquisition':
                 result = await self.evaluate(arguments.ids)
-            elif (name == 'evaluate_candidates' and not self.review_on_acquisition
+            elif (name in self.extended_tools or name == 'evaluate_candidates' and not self.review_on_acquisition
                   or self.native and name in ACQUISITION_TOOLS-{'search_web'}):
                 result = await self.dispatch(name, arguments)
             else:
@@ -919,7 +922,8 @@ class ResearchSession:
                 await self.wait_for_review(3)
                 continue
             try:
-                answer = await self.complete(self.context(instruction), self.names)
+                messages = self.context(instruction)
+                answer = await self.complete(messages, self.strategy_tools())
                 instruction = None
             except ProviderFailure as error:
                 if error.status not in ('truncated_response', 'incomplete_response', 'malformed_response') or self.recoveries:
@@ -940,11 +944,8 @@ class ResearchSession:
                 continue
             empty_turn = False
             functions = [call['function'] for call in calls]
-            if len(functions)>1 and all(function['name'] in PARALLEL_SEARCHES for function in functions):
-                outcomes = []
-                for start in range(0, len(functions), 2):
-                    outcomes.extend(await asyncio.gather(*(self.execute(function['name'], function.get('arguments'))
-                                                           for function in functions[start:start+2])))
+            if len(functions)>1 and all(function['name'] in self.parallel_tools for function in functions):
+                outcomes = await self.execute_parallel(functions)
                 self.last_observation = {'parallel_outcomes': outcomes[-4:]}
                 continue
             for function in functions:
@@ -953,6 +954,16 @@ class ResearchSession:
                 self.last_observation = await self.execute(function['name'], function.get('arguments'))
                 if self.submitted is not None:
                     return 'submitted'
+
+    async def execute_parallel(self, functions):
+        outcomes = []
+        for start in range(0, len(functions), 2):
+            outcomes.extend(await asyncio.gather(*(self.execute(function['name'], function.get('arguments'))
+                                                   for function in functions[start:start+2])))
+        return outcomes
+
+    def strategy_tools(self):
+        return self.names
 
     async def run(self):
         strategy_error = None
