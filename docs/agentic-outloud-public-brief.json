@@ -1,0 +1,15 @@
+{
+  "name": "Outloud",
+  "description": "Outloud is a macOS marketing research and drafting workspace for indie software developers and bootstrapped software businesses. It helps developers understand their audience, discover people discussing relevant needs or workflows, see what comparable products publish on social media, and find examples that can inform their own marketing. It also provides a workspace for drafting marketing content.",
+  "platform": "Mac",
+  "status": "launched",
+  "category": "business",
+  "audience": "Independent software developers and bootstrapped software founders handling their own marketing",
+  "problem": "Finding where likely users discuss relevant problems and learning which marketing content can reach them without spending all day manually searching social platforms.",
+  "features": [
+    "Discover recent relevant audience conversations on Reddit and X",
+    "Find first-party competitors and their social publications",
+    "Find Instagram and TikTok content for marketing inspiration",
+    "Draft marketing content"
+  ]
+}

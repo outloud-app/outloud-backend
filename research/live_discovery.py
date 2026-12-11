@@ -67,10 +67,17 @@ def search_plan(project):
     ],objective
 
 
+def exa_search_payload(query, objective):
+    return {'jsonrpc':'2.0','id':1,'method':'tools/call','params':{'name':'web_search_exa','arguments':{'query':query,'objective':objective,'numResults':8}}}
+
+
 def call_search(query,objective):
-    payload={'jsonrpc':'2.0','id':1,'method':'tools/call','params':{'name':'web_search_exa','arguments':{'query':query,'objective':objective,'numResults':8}}}
     with httpx.Client(timeout=18,follow_redirects=False) as client:
-        response=client.post(ENDPOINT,headers={'Accept':'application/json, text/event-stream'},json=payload)
+        response=client.post(ENDPOINT,headers={'Accept':'application/json, text/event-stream'},json=exa_search_payload(query,objective))
+    return exa_search_text(response)
+
+
+def exa_search_text(response):
     if response.status_code!=200:
         raise ResearchUnavailable('Public search is temporarily unavailable. Please try again shortly.')
     body=response.text

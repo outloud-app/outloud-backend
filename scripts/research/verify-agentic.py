@@ -1,0 +1,198 @@
+#!/usr/bin/env python3
+"""Run the experimental Conversations researcher against a public product brief."""
+import argparse
+import asyncio
+from decimal import Decimal, InvalidOperation
+from getpass import getpass
+import json
+import os
+import re
+from pathlib import Path
+import shlex
+import sys
+from tempfile import NamedTemporaryFile, TemporaryDirectory
+import time
+
+import httpx
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT/'research'))
+
+from agentic_providers import (ApifyPrepaidSearch, DEFAULT_MODEL, OpenRouterFreeModel,
+                               ProviderFailure, PublicConversationSources)
+from agentic_research import Limits, ResearchSession, TOOL_DEFINITIONS, tool
+from app import Project
+
+
+CONFIG = Path.home()/'.config/outloud/research.env'
+
+
+def private_config():
+    path = CONFIG
+    return dict(line.strip().removeprefix('export ').split('=', 1) for line in path.read_text().splitlines()
+                if line.strip() and not line.lstrip().startswith('#') and '=' in line) if path.is_file() else {}
+
+
+def setting(name, configuration, default=''):
+    if name in os.environ:
+        return os.environ[name]
+    values = shlex.split(configuration.get(name, ''), comments=True)
+    return values[0] if values else default
+
+
+def write_private(path, text):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with NamedTemporaryFile('w', dir=path.parent, delete=False) as stream:
+        temporary = Path(stream.name)
+        try:
+            stream.write(text)
+            stream.close()
+            temporary.replace(path)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+def write_report(path, report):
+    write_private(path, json.dumps(report, indent=2, ensure_ascii=False)+'\n')
+
+
+def configure_credentials():
+    if not sys.stdin.isatty():
+        raise ValueError('Run credential setup in an interactive terminal.')
+    secrets = {
+        'OPENROUTER_API_KEY': (r'sk-or-v1-[A-Za-z0-9_-]{32,}', getpass('Jim OpenRouter key (Enter to skip): ').strip()),
+        'APIFY_TOKEN': (r'apify_api_[A-Za-z0-9_-]{20,}', getpass('Dahir Maalim Apify token (Enter to skip): ').strip()),
+    }
+    changes = {name: value for name, (pattern, value) in secrets.items() if value and re.fullmatch(pattern, value)}
+    if len(changes) != sum(bool(value) for _, value in secrets.values()):
+        raise ValueError('The credential format was invalid. No settings were written.')
+    if changes:
+        lines = CONFIG.read_text().splitlines() if CONFIG.is_file() else []
+        kept = [line for line in lines if line.strip().removeprefix('export ').partition('=')[0].strip() not in changes]
+        write_private(CONFIG, '\n'.join([*kept, *(f'{name}={value}' for name, value in changes.items())])+'\n')
+        print('Saved '+', '.join(changes)+' to the private Outloud configuration.')
+
+
+def cached_baseline(project):
+    from live_discovery import research_live
+    with TemporaryDirectory(prefix='outloud-agent-baseline-') as scratch:
+        os.environ.update(
+            OUTLOUD_PROVIDER_CACHE=str(Path(scratch)/'corpus.sqlite3'),
+            OUTLOUD_BUDGET_DB=str(Path(scratch)/'budget.sqlite3'),
+            OUTLOUD_RETRIEVAL_MODE='native', OUTLOUD_RESEARCH_CACHE_ONLY='1',
+            OUTLOUD_PAID_RESEARCH='0', OUTLOUD_CONVERSATION_START_ALLOWED='0',
+            OUTLOUD_MEDIA_START_ALLOWED='0', OUTLOUD_MEDIA_SEARCH_ALLOWED='0',
+        )
+        started = time.monotonic()
+        snapshot = research_live(Project.model_validate(project))
+        return {'mode': 'volume_v2_cold_cache_only', 'conversations': len(snapshot['conversations']),
+                'duration_seconds': round(time.monotonic()-started, 3), 'cost_usd': 0,
+                'results': snapshot['conversations'], 'provider_searches': 0}
+
+
+async def main(args, api_key, model_name, project, apify_token):
+    async with httpx.AsyncClient(timeout=16, follow_redirects=False, trust_env=False) as client:
+        model = OpenRouterFreeModel(client, api_key, model_name, args.allowance_db)
+        preflight = await model.preflight()
+        if args.probe:
+            answer = await model.complete(
+                [{'role': 'user', 'content': 'Call search_reddit about tools for scheduling pottery classes. Use the scope for a global search.'}],
+                [tool('search_reddit', *TOOL_DEFINITIONS['search_reddit'])], forced_tool='search_reddit')
+            calls = answer.get('tool_calls') or []
+            if len(calls) != 1 or calls[0]['function']['name'] != 'search_reddit':
+                raise ProviderFailure('openrouter', 'tool_probe_failed')
+            arguments = TOOL_DEFINITIONS['search_reddit'][0].model_validate_json(calls[0]['function']['arguments'])
+            return {'mode': 'live_model_probe', 'preflight': preflight, 'arguments': arguments.model_dump(),
+                    'model_usage': model.usage, 'provider_searches': 0}
+        native = ApifyPrepaidSearch(client, apify_token, args.apify_prepaid_usd) if args.apify_prepaid_usd else None
+        if native:
+            preflight['apify'] = await native.preflight()
+        sources = PublicConversationSources(client, native)
+        limits = Limits(duration=args.seconds, model_requests=args.requests)
+        session = ResearchSession(project, model, sources, limits,
+                                  review_on_acquisition=args.review_on_acquisition,
+                                  on_progress=lambda event: print(json.dumps(event), file=sys.stderr, flush=True))
+        report = await session.run()
+        if session.candidates:
+            originals = args.output.with_name(args.output.stem+'-originals.json')
+            write_report(originals, list(session.candidates.values()))
+            report['originals_artifact'] = str(originals)
+        return {'mode': 'live_conversations', 'preflight': preflight, **report}
+
+
+def cli():
+    parser = argparse.ArgumentParser(description=__doc__)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument('--probe', action='store_true', help='Test one real OpenRouter function call without collection.')
+    mode.add_argument('--public-brief', type=Path, help='Run the agent using an explicitly public product brief.')
+    mode.add_argument('--cached-baseline', type=Path, help='Run Volume V2 against the same public brief in an empty cache.')
+    mode.add_argument('--configure-credentials', action='store_true', help='Enter keys privately into the local provider configuration.')
+    parser.add_argument('--output', type=Path)
+    parser.add_argument('--allowance-db', type=Path, default=Path.home()/'.config/outloud/openrouter-requests.sqlite3')
+    parser.add_argument('--apify-prepaid-usd', type=Decimal, default=Decimal(0),
+                        help='Opt into confirmed unused Apify Free-plan capacity, up to $1.')
+    parser.add_argument('--review-on-acquisition', action='store_true',
+                        help='Independently review each batch of new originals before further research.')
+    parser.add_argument('--seconds', type=float, default=420)
+    parser.add_argument('--requests', type=int, default=30)
+    args = parser.parse_args()
+    if args.configure_credentials:
+        try:
+            configure_credentials()
+        except ValueError as error:
+            parser.error(str(error))
+        return 0
+    if not args.output:
+        parser.error('--output is required for experiment and comparison runs.')
+    prepaid = args.apify_prepaid_usd
+    try:
+        if not Decimal(0) <= prepaid <= Decimal(1) or prepaid != prepaid.quantize(Decimal('0.000001')):
+            parser.error('Set --apify-prepaid-usd to a value from 0 to 1 with at most six decimal places.')
+    except InvalidOperation:
+        parser.error('Invalid --apify-prepaid-usd.')
+    if prepaid and not args.public_brief:
+        parser.error('--apify-prepaid-usd requires --public-brief.')
+    if args.cached_baseline:
+        project = json.loads(args.cached_baseline.read_text())
+        report = cached_baseline(project)
+        write_report(args.output, report)
+        print(args.output)
+        return 0
+    config = private_config()
+    api_key = setting('OPENROUTER_API_KEY', config)
+    model_name = setting('OUTLOUD_AGENT_MODEL', config, DEFAULT_MODEL)
+    apify_token = setting('APIFY_TOKEN', config)
+    for key in ('OUTLOUD_REDDIT_COLLECTOR', 'OUTLOUD_BUDGET_DB', 'OUTLOUD_MONTHLY_BUDGET_MICROUSD',
+                'OUTLOUD_MARKET_BUDGET_MICROUSD'):
+        value = setting(key, config)
+        if value:
+            os.environ.setdefault(key, value)
+    if prepaid and not apify_token:
+        parser.error('Opting into prepaid acquisition requires a configured Apify token.')
+    if not api_key:
+        report = {'status': 'blocked', 'reason': 'OPENROUTER_API_KEY missing', 'model': model_name,
+                  'model_requests': 0, 'tool_calls': 0, 'provider_searches': 0, 'cost_usd': 0}
+        write_report(args.output, report)
+        print(json.dumps(report), file=sys.stderr)
+        return 2
+    args.allowance_db.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    project = None
+    if args.public_brief:
+        project = Project.model_validate_json(args.public_brief.read_text()).model_dump(
+            include={'name', 'description', 'url', 'category', 'platform', 'audience', 'features',
+                     'problem', 'competitors', 'followed_sources'})
+    try:
+        report = asyncio.run(main(args, api_key, model_name, project, apify_token))
+    except (ProviderFailure, httpx.HTTPError, ValueError, KeyError, TypeError) as error:
+        reason = str(error) if isinstance(error, ProviderFailure) else type(error).__name__
+        write_report(args.output, {'status': 'blocked', 'reason': reason, 'model': model_name})
+        print(reason, file=sys.stderr)
+        return 2
+    write_report(args.output, report)
+    print(args.output)
+    return 0
+
+
+if __name__ == '__main__':
+    os.umask(0o077)
+    sys.exit(cli())
