@@ -1,0 +1,26 @@
+{
+  "source_url": "https://partiful.com/",
+  "metadata_extraction_seconds": 1.005,
+  "metadata": {
+    "image": "https://framerusercontent.com/images/nmEtO7Or6QjCxmQSTLDrLUZ9A.png",
+    "profile_image": "",
+    "title": "Partiful - Free Online Invitations with RSVP Tracking",
+    "description": "Plan events in seconds with fun, free event pages. Invite guests with a link, track RSVPs, send Text Blasts, and sell tickets.",
+    "url": "https://partiful.com/",
+    "social_links": [],
+    "method": "page_metadata",
+    "details": {
+      "subtitle": "",
+      "headings": [],
+      "product": {},
+      "description": "",
+      "publisher_profiles": [],
+      "extracted_fields": []
+    },
+    "provenance": {
+      "url": "https://partiful.com/",
+      "method": "page_metadata"
+    },
+    "icon": "https://framerusercontent.com/images/hm9x7J4Xluc9yaJq8Mqc0croFk.png"
+  }
+}

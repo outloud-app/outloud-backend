@@ -104,7 +104,7 @@ def cached_baseline(project):
                 'results': snapshot['conversations'], 'provider_searches': 0}
 
 
-async def main(args, api_key, model_name, project, apify_token, evaluator_name=None):
+async def main(args, api_key, model_name, project, apify_token, evaluator_name=None, *, exa_api_key=None):
     async with httpx.AsyncClient(timeout=16, follow_redirects=False, trust_env=False) as client:
         model = OpenRouterFreeModel(client, api_key, model_name, args.allowance_db, brief_strategy=args.strategy_reasoning == 'off' and not args.probe)
         preflight = await model.preflight()
@@ -129,13 +129,15 @@ async def main(args, api_key, model_name, project, apify_token, evaluator_name=N
                   if args.apify_prepaid_usd else None)
         if native:
             preflight['apify'] = await native.preflight()
+        exa_options = {'exa_limit':args.exa_searches, 'exa_api_key':exa_api_key if args.exa_credit_usd else None,
+                       'exa_credit_cap':args.exa_credit_usd}
         if args.unified:
             from agentic_unified_sources import UnifiedSources
             from agentic_workers import SpecializedResearchSession
 
-            sources = UnifiedSources(client, native, exa_limit=args.exa_searches)
+            sources = UnifiedSources(client,native,**exa_options)
         else:
-            sources = PublicConversationSources(client, native, unfiltered=args.unfiltered, exa_limit=args.exa_searches)
+            sources = PublicConversationSources(client,native,unfiltered=args.unfiltered,**exa_options)
         limits = Limits(duration=args.seconds, model_requests=args.requests)
         if args.unfiltered:
             from agentic_unfiltered import UnfilteredResearchSession
@@ -145,6 +147,7 @@ async def main(args, api_key, model_name, project, apify_token, evaluator_name=N
                 on_progress=lambda event: print(json.dumps(event), file=sys.stderr, flush=True))
             report = await session.run()
             report['exa_searches'] = sources.exa_searches
+            report['exa_usage'] = sources.exa_usage()
             if native:
                 reconciled = await native.reconcile()
                 report['provider_usage_after_reconciliation'] = reconciled
@@ -201,6 +204,8 @@ def cli():
     parser.add_argument('--desktop-brief', action='store_true', help='Use the macOS ResearchBrief payload and Backend defaults.')
     parser.add_argument('--publisher-metadata', type=Path, help='Use frozen publisher metadata from the desktop extraction path.')
     parser.add_argument('--exa-searches', type=int, help='Cap the number of Exa calls during this experiment.')
+    parser.add_argument('--exa-credit-usd', type=Decimal, default=Decimal(0),
+                        help='Separately authorized prepaid credits for authenticated Exa search.')
     parser.add_argument('--review-on-acquisition', action='store_true',
                         help=argparse.SUPPRESS)
     parser.add_argument('--exa-basic', action='store_true', help='Use the basic hosted tool for Exa control comparisons.')
@@ -222,6 +227,10 @@ def cli():
         parser.error('Desktop payloads require --unfiltered, and publisher metadata requires --desktop-brief.')
     if args.exa_searches is not None and (not args.unfiltered or not 1 <= args.exa_searches <= 60):
         parser.error('--exa-searches requires an unfiltered run and a cap between 1 and 60.')
+    if not args.exa_credit_usd.is_finite() or args.exa_credit_usd < 0:
+        parser.error('--exa-credit-usd requires a nonnegative finite dollar amount.')
+    if args.exa_credit_usd and (not args.unfiltered or args.exa_searches is None):
+        parser.error('--exa-credit-usd requires a live unfiltered run and an explicit --exa-searches cap.')
     if args.unified and (not args.desktop_brief or args.exa_searches is None):
         parser.error('--unified requires a desktop brief and the authorized --exa-searches cap.')
     if args.markdown and not (args.unfiltered or args.replay_unfiltered):
@@ -259,6 +268,7 @@ def cli():
         return 0
     config = private_config()
     api_key = setting('OPENROUTER_API_KEY', config)
+    exa_api_key = setting('EXA_API_KEY',config)
     model_name = setting('OUTLOUD_AGENT_MODEL', config, DEFAULT_MODEL)
     evaluator_name = setting('OUTLOUD_AGENT_EVALUATION_MODEL', config, model_name)
     apify_token = setting('APIFY_TOKEN', config)
@@ -270,6 +280,8 @@ def cli():
             os.environ.setdefault(key, value)
     if prepaid and not apify_token:
         parser.error('Opting into prepaid acquisition requires a configured Apify token.')
+    if args.exa_credit_usd and not exa_api_key:
+        parser.error('Authenticated Exa credit usage requires a configured EXA_API_KEY.')
     if args.diagnose_exa or args.diagnose_apify:
         from agentic_providers import original_key
         from agentic_provider_diagnostics import diagnose_apify, diagnose_exa
@@ -347,7 +359,8 @@ def cli():
                          'problem', 'competitors', 'followed_sources'})
     context_seconds = time.monotonic()-context_start
     try:
-        report = asyncio.run(main(args, api_key, model_name, project, apify_token, evaluator_name))
+        report = asyncio.run(main(args,api_key,model_name,project,apify_token,evaluator_name,
+                                  exa_api_key=exa_api_key or None))
     except (ProviderFailure, httpx.HTTPError, ValueError, KeyError, TypeError) as error:
         reason = str(error) if isinstance(error, ProviderFailure) else type(error).__name__
         write_report(args.output, {'status': 'blocked', 'reason': reason, 'model': model_name})

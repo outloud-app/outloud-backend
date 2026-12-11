@@ -6,12 +6,13 @@ import re
 from urllib.parse import urlsplit
 
 import httpx
+from pydantic import Field
 
 from agentic_providers import ProviderFailure
-from agentic_ranking import BATCH_SIZE, rank_batch, ranked_ids, rank_payload, with_competitive_relationships
+from agentic_ranking import BATCH_SIZE, media_attention, rank_batch, ranked_ids, rank_payload, with_competitive_relationships
 from agentic_research import Arguments, StopResearch, tool
 from agentic_unfiltered import SEARCH_INSTRUCTIONS
-from agentic_unified import (SECTIONS, Identity, MediaLookup,
+from agentic_unified import (SECTIONS, CompetitorSite, Identity, MediaLookup,
                             Platform, PublisherSearch, UnifiedResearchSession)
 from agentic_unified_sources import MEDIA_CAPS, media_key, website_url
 
@@ -19,14 +20,17 @@ OBJECTIVES = {
     'conversations': SEARCH_INSTRUCTIONS,
     'competitors': ('Find comparable products and meaningful substitutes using the project brief. Read candidate '
                     'site facts, then establish relevant product relationships as direct or substitute. Verify '
-                    'publisher identity and collect original recent marketing posts across multiple competitors.'),
+                    'publisher identity and collect original recent marketing posts across multiple competitors. '
+                    'When the evidence supports several businesses, investigate different domains together and '
+                    'expand to the next business before deepening an already covered account.'),
     'for_you': ('Find attention-winning social content for this audience. Explore different topics, problems '
                 'and formats. Search native Instagram or TikTok when available, and use original posts, '
-                'publisher identity, media and observed engagement. A caption or index snippet does not establish '
-                'video analysis or successful engagement.'),
+                'publisher identity, media and observed engagement. Use exposure and interactions together and '
+                'compare within the same platform and measurement basis. Search for formats or hooks the audience '
+                'actually engages with. Captions alone do not establish video analysis or strong attention.'),
 }
 EXTRA = {
-    'competitors': {'search_products','verify_competitor','find_publisher','publisher_posts'},
+    'competitors': {'search_products','verify_competitor','investigate_competitors','find_publisher','publisher_posts'},
     'for_you': {'search_media','search_media_index','retrieve_media','reuse_for_you'},
     'conversations': {'search_web','search_reddit','explore_reddit_community'},
 }
@@ -38,6 +42,10 @@ class FindPublisher(Arguments):
     competitor_id: Identity
     platform: Platform
     product_name: Identity
+
+
+class InvestigateCompetitors(Arguments):
+    candidates: list[CompetitorSite] = Field(min_length=2,max_length=4)
 
 
 class InferenceBudget:
@@ -69,12 +77,16 @@ class InferenceBudget:
 
 
 class SpecializedResearchSession(UnifiedResearchSession):
-    extended_tools = UnifiedResearchSession.extended_tools | {'find_publisher'}
+    extended_tools = UnifiedResearchSession.extended_tools | {
+        'find_publisher','investigate_competitors','verify_competitor','search_media_index'}
 
     def __init__(self, project, model, sources, limits=None, *, on_progress=None):
         super().__init__(project, model, sources, limits, on_progress=on_progress)
         self.definitions['find_publisher'] = (FindPublisher,'Find an official social profile by its verified product name and domain.')
         self.names.append(tool('find_publisher',*self.definitions['find_publisher']))
+        self.definitions['investigate_competitors'] = (InvestigateCompetitors,
+            'Investigate two to four observed comparable businesses and collect from attributable official publishers.')
+        self.names.append(tool('investigate_competitors',*self.definitions['investigate_competitors']))
         self.by_name = {definition['function']['name']:definition for definition in self.names}
         available = self.limits.model_requests if model is None else min(self.limits.model_requests,model.remaining())
         self.inference = InferenceBudget(available)
@@ -101,7 +113,7 @@ class SpecializedResearchSession(UnifiedResearchSession):
 
     @staticmethod
     def lane_for(name):
-        if name == 'find_publisher':
+        if name in {'find_publisher','investigate_competitors'}:
             return 'competitors'
         return UnifiedResearchSession.lane_for(name)
 
@@ -202,6 +214,18 @@ class SpecializedResearchSession(UnifiedResearchSession):
                               if name!='media' or lane!='conversations'}
         if lane == 'conversations':
             state['observed_communities'] = sorted(self.communities)[:22]
+        elif lane == 'for_you':
+            measurements = {}
+            for row in rows:
+                if row['original']:
+                    signals = media_attention(row['original'])
+                    if basis := signals['exposure_basis']:
+                        group = measurements.setdefault((row['platform'],basis),[])
+                        group.append({'id':row['id'],'title':row['original'].get('title','')[:120],**signals})
+            state['observed_attention'] = [
+                {'platform':platform,'basis':basis,'sample_size':len(items),
+                 'examples':sorted(items,key=lambda i:-i['counts'][basis])[:2]}
+                for (platform,basis),items in measurements.items()]
         elif lane == 'competitors':
             sites = []
             for url,row in list(self.product_leads.items())[-12:]:
@@ -236,7 +260,7 @@ class SpecializedResearchSession(UnifiedResearchSession):
                 choices.discard('reuse_for_you')
         elif lane=='competitors':
             if not self.product_leads and not any(website_url(value) for value in self.project.get('competitors',[])):
-                choices.discard('verify_competitor')
+                choices -= {'verify_competitor','investigate_competitors'}
             if not self.products:
                 choices -= {'publisher_posts','find_publisher'}
         alternatives = (choices-{'search_web','search_products','search_media_index','search_reddit'})
@@ -306,6 +330,18 @@ class SpecializedResearchSession(UnifiedResearchSession):
         return result
 
     async def dispatch_section(self,name,arguments):
+        if name=='investigate_competitors':
+            distinct = {}
+            for candidate in arguments.candidates:
+                if url := website_url(candidate.url):
+                    domain = urlsplit(url).hostname.removeprefix('www.')
+                    distinct.setdefault(domain,candidate)
+            if len(distinct)<2:
+                return {'error':'use_distinct_product_domains'}
+            results = await asyncio.gather(*(self.execute('verify_competitor',candidate.model_dump_json())
+                                             for candidate in distinct.values()))
+            return {'returned':sum(result.get('returned',0) for result in results),
+                    'source_ids':[key for result in results for key in result.get('source_ids',[])]}
         if name=='find_publisher':
             product = self.products.get(arguments.competitor_id)
             if not product:

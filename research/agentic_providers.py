@@ -26,6 +26,7 @@ from provider_budget import (APIFY_TERMINAL, BudgetExceeded, bind_run, budget_pa
 
 OPENROUTER = 'https://openrouter.ai/api/v1'
 EXA_ADVANCED_ENDPOINT = ENDPOINT+'?tools=web_search_advanced_exa'
+EXA_AUTHENTICATED_ENDPOINT = 'https://api.exa.ai/search'
 DEFAULT_MODEL = 'nvidia/nemotron-3.5-super-vl:free'
 REDDIT_ROOT = re.compile(r'/r/[A-Za-z0-9_]{2,40}/comments/(?P<id>[a-z0-9]+)(?:/[A-Za-z0-9_-]+)?/?')
 REDDIT_COMMENT = re.compile(r'/r/[A-Za-z0-9_]{2,40}/comments/(?P<root>[a-z0-9]+)/[A-Za-z0-9_-]+/(?P<id>[a-z0-9]+)/?')
@@ -316,12 +317,18 @@ class PublicConversationSources:
     unavailable = {'X original retrieval': 'No authorized original X adapter in this run.',
                    'Apify and Gemini': 'Metered calls are disabled for the zero-spend experiment.'}
 
-    def __init__(self, client, native=None, *, unfiltered=False, exa_limit=None):
+    def __init__(self, client, native=None, *, unfiltered=False, exa_limit=None, exa_api_key=None,
+                 exa_credit_cap=Decimal(0)):
         self.client = client
         self.native = native
         self.unfiltered = unfiltered
         self.exa_limit = exa_limit
         self.exa_searches = 0
+        self._exa_api_key = exa_api_key
+        self.exa_credit_cap = exa_credit_cap
+        self.exa_reserved = Decimal(0)
+        self.exa_reported_cost = Decimal(0)
+        self.exa_unsettled = Decimal(0)
         self.unavailable = dict(self.unavailable)
         if native:
             self.unavailable.pop('X original retrieval')
@@ -336,17 +343,52 @@ class PublicConversationSources:
             raise self._exa_failure
         if self.exa_limit is not None and self.exa_searches >= self.exa_limit:
             raise ProviderFailure('exa', 'experiment_search_limit')
+        authenticated = bool(self._exa_api_key and advanced)
+        if authenticated:
+            parameters = dict(payload['params']['arguments'])
+            parameters.pop('enableHighlights',None)
+            # Published auto-search pricing includes ten hits and charges for each additional hit.
+            reserve = Decimal('0.007')+Decimal('0.001')*max(0,parameters['numResults']-10)
+            if self.exa_reserved+reserve > self.exa_credit_cap:
+                raise ProviderFailure('exa','authenticated_credit_cap')
+            self.exa_reserved += reserve
+            self.exa_unsettled += reserve
+            parameters.update(type='auto',contents={'highlights':True})
         self.exa_searches += 1
         try:
-            await asyncio.to_thread(reserve_exa_search)
-            response = await bounded_request(self.client, 'POST', EXA_ADVANCED_ENDPOINT if advanced else ENDPOINT,
-                                             headers={'Accept': 'application/json, text/event-stream'}, json=payload)
+            if authenticated:
+                response = await bounded_request(self.client,'POST',EXA_AUTHENTICATED_ENDPOINT,
+                    headers={'x-api-key':self._exa_api_key,'Accept':'application/json'},json=parameters)
+            else:
+                await asyncio.to_thread(reserve_exa_search)
+                response = await bounded_request(self.client, 'POST', EXA_ADVANCED_ENDPOINT if advanced else ENDPOINT,
+                                                 headers={'Accept': 'application/json, text/event-stream'}, json=payload)
             check_status(response, 'exa')
+            if authenticated:
+                try:
+                    cost = Decimal(str(response.json()['costDollars']['total']))
+                except (KeyError, TypeError, ValueError, InvalidOperation):
+                    cost = None
+                if cost is not None and cost.is_finite() and cost >= 0:
+                    self.exa_reported_cost += cost
+                    self.exa_unsettled -= reserve
+                    if cost > reserve:
+                        raise ProviderFailure('exa','price_exceeds_reserved_amount')
         except ProviderFailure as error:
-            if error.status in ('http_429', 'local_daily_limit'):
+            if error.status in ('http_429','local_daily_limit') or (authenticated and error.status in
+                    ('http_401','http_402','http_403','price_exceeds_reserved_amount')):
                 self._exa_failure = error
             raise
         return response
+
+    def exa_output(self,response,*,advanced=True):
+        return response.text if self._exa_api_key and advanced else exa_search_text(response)
+
+    def exa_usage(self):
+        return {'transport':'authenticated_api' if self._exa_api_key else 'keyless_mcp',
+                'authorized_credit_usd':float(self.exa_credit_cap),
+                'gross_reserved_usd':float(self.exa_reserved),'reported_cost_usd':float(self.exa_reported_cost),
+                'unconfirmed_reservations_usd':float(self.exa_unsettled)}
 
     async def search_web(self, query, scope, limit=8, community=None, *, diagnostics=False, advanced=True):
         objective = 'Find original recent audience conversations and relevant public communities.'
@@ -354,7 +396,9 @@ class PublicConversationSources:
         hosts = ['x.com', 'twitter.com'] if platform=='X' else ['reddit.com']
         cutoff = datetime.now(timezone.utc)-timedelta(days=30)
         if advanced:
-            if community:
+            if community and self._exa_api_key:
+                hosts = [f'reddit.com/r/{community}']
+            elif community:
                 query = f'site:reddit.com/r/{community} '+query
             payload = {'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call', 'params': {
                 'name': 'web_search_advanced_exa', 'arguments': {
@@ -368,7 +412,7 @@ class PublicConversationSources:
             payload = exa_search_payload(query, objective)
             payload['params']['arguments']['numResults'] = limit
         response = await self.exa_request(payload, advanced=advanced)
-        excerpts = exa_search_text(response)
+        excerpts = self.exa_output(response,advanced=advanced)
         raw_blocks = len(re.findall(r'(?im)^URL:\s*https://', excerpts))
         stale = 0
         if advanced:
@@ -394,7 +438,10 @@ class PublicConversationSources:
         return result
 
     def capabilities(self):
-        return {'exa': {'keyword_search': not self._exa_failure, 'pagination': False,
+        exa_room = self.exa_credit_cap-self.exa_reserved
+        return {'exa': {'keyword_search': not self._exa_failure and (not self._exa_api_key or exa_room>=Decimal('.007')),
+                        'transport':'authenticated_api' if self._exa_api_key else 'keyless_mcp',
+                        'credit_remaining_usd':float(exa_room) if self._exa_api_key else None, 'pagination': False,
                         'max_results': 12, 'indexed_date_filter': True, 'verified_dates': False,
                         'session_searches_remaining': None if self.exa_limit is None else
                         max(0, self.exa_limit-self.exa_searches)},

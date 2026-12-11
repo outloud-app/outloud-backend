@@ -6,7 +6,7 @@ from decimal import Decimal
 import httpx
 import pytest
 from agentic_providers import ApifyPrepaidSearch, ModelReply, ProviderFailure
-from agentic_ranking import rank_arguments, rank_saved, ranked_ids
+from agentic_ranking import media_attention, rank_arguments, rank_saved, ranked_ids
 from agentic_research import Limits
 from agentic_workers import InferenceBudget, SpecializedResearchSession
 from test_agentic_research import call, post
@@ -208,5 +208,62 @@ def test_financial_floor_holds_the_followup_even_after_the_first_actor_settles()
             await native.run_dataset('fixture','search',.06,{},1,'Reddit')
             assert native.totals()==(30_000,0,220_000)
             assert launches==3
+
+    asyncio.run(exercise())
+
+
+def test_authenticated_exa_uses_a_private_header_and_its_explicit_credit_cap(monkeypatch):
+    def reject_keyless():
+        raise AssertionError('The keyless allowance must not be touched by authenticated requests.')
+    monkeypatch.setattr('agentic_providers.reserve_exa_search',reject_keyless)
+    calls = []
+
+    def handle(request):
+        calls.append(request)
+        assert str(request.url)=='https://api.exa.ai/search'
+        assert request.headers['x-api-key']=='synthetic-fixture-value'
+        data = json.loads(request.content)
+        assert data['includeDomains']==['reddit.com/r/events']
+        assert data['contents']=={'highlights':True}
+        assert data['type']=='auto' and 'startPublishedDate' in data
+        return httpx.Response(200,json={'results':[],'costDollars':{'total':.007}})
+
+    async def exercise():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+            sources = UnifiedSources(client,exa_limit=2,exa_api_key='synthetic-fixture-value',
+                                     exa_credit_cap=Decimal('.007'))
+            outcome = await sources.search_web('attendees cancelled on the morning of an event','reddit',limit=8,
+                                               community='events')
+            assert outcome['raw']==0
+            assert sources.exa_usage()['reported_cost_usd']==.007
+            assert not sources.capabilities()['exa']['keyword_search']
+            with pytest.raises(ProviderFailure,match='authenticated_credit_cap'):
+                await sources.search_web('how do you confirm headcount for a dinner','reddit',community='events')
+            assert len(calls)==1
+
+    asyncio.run(exercise())
+
+
+def test_media_attention_keeps_measurement_basis_and_missing_counts():
+    assert media_attention({'metrics':{'plays':500,'likes':20,'comments':0,'shares':None}})=={
+        'counts':{'plays':500,'likes':20,'comments':0},
+        'exposure_basis':'plays','per_1000_exposures':{'likes':40.0,'comments':0.0}}
+    assert media_attention({'metrics':{'views':0,'likes':2,'shares':True}})['per_1000_exposures']=={}
+
+
+def test_competitor_batch_requires_distinct_domains_and_checks_each_independently():
+    async def exercise():
+        sources = TestSources()
+        session = SpecializedResearchSession(PRODUCT,WorkerModel(),sources,Limits(duration=6,model_requests=12))
+        urls = ['https://first.example/','https://second.example/']
+        for url in urls:
+            session.product_leads[url] = {'title':'Comparison product','url':url}
+        args = {'candidates':[{'url':url,'relation':'direct','purpose':PURPOSE} for url in urls]}
+        result = await session.execute('investigate_competitors',json.dumps(args))
+        assert result['returned']==2 and len(session.products)==2
+        duplicate = {'candidates':[args['candidates'][0],{**args['candidates'][1],
+                                                         'url':'https://first.example/compare'}]}
+        result = await session.execute('investigate_competitors',json.dumps(duplicate))
+        assert result['error']=='use_distinct_product_domains'
 
     asyncio.run(exercise())

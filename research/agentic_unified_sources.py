@@ -9,7 +9,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from agentic_providers import ProviderFailure, PublicConversationSources, exa_search_text
+from agentic_providers import ProviderFailure, PublicConversationSources
 from competitor_accounts import actor_input, official_handle, profile
 from live_discovery import post_identity
 from native_conversations import ConversationUnavailable
@@ -50,8 +50,8 @@ def website_url(url):
 
 
 class UnifiedSources(PublicConversationSources):
-    def __init__(self, client, native=None, *, exa_limit=None):
-        super().__init__(client, native, unfiltered=True, exa_limit=exa_limit)
+    def __init__(self, client, native=None, *, exa_limit=None, **exa_credentials):
+        super().__init__(client, native, unfiltered=True, exa_limit=exa_limit, **exa_credentials)
         self.media_start_allowed = os.environ.get('OUTLOUD_MEDIA_START_ALLOWED') == '1'
         self.media_search_allowed = os.environ.get('OUTLOUD_MEDIA_SEARCH_ALLOWED') == '1'
         self.tiktok_approved = os.environ.get('OUTLOUD_TIKTOK_EVALUATION_APPROVED') == '1'
@@ -95,7 +95,7 @@ class UnifiedSources(PublicConversationSources):
                    'params':{'name':'web_search_advanced_exa','arguments':arguments}}
         response = await self.exa_request(payload)
         try:
-            envelope = json.loads(exa_search_text(response))
+            envelope = json.loads(self.exa_output(response))
             rows = envelope.get('results')
             if rows is None and 'results' not in envelope and isinstance(envelope.get('requestId'), str):
                 rows = []

@@ -19,8 +19,10 @@ RUBRICS = {
                      'Purchase intent or a request for software is optional. Avoid superficial occupational labels.',
     'competitors': 'Rate the competitive relationship and how useful this verified publisher publication is '
                    'for understanding marketing, messaging or content formats. A useful substitute can rank highly.',
-    'for_you': 'Rate audience fit and usefulness as a marketing reference. Use only observed engagement as a '
-               'supporting signal. Missing metrics are unknown. Metadata alone cannot establish video analysis.',
+    'for_you': 'Rate audience fit, the communicable content idea, and observed attention. Compare exposure within '
+               'the same platform and measurement basis. Observed interaction rates give context to reach. Missing '
+               'counts are unknown, and a high rate from very few exposures is weak evidence. A raw view count alone '
+               'does not establish virality. Metadata alone cannot establish video analysis.',
 }
 
 
@@ -43,14 +45,24 @@ class RankingBatch(Arguments):
 RANK_TOOL = tool('rank_publications',RankingBatch,'Return one relevance estimate for each supplied original.')
 
 
+def media_attention(original):
+    metrics = original.get('metrics') or {}
+    observed = {name:value for name in ('views','plays','likes','comments','shares')
+                if type(value := metrics.get(name)) is int and value >= 0}
+    basis = next((field for field in ('views','plays') if observed.get(field,0)>0),None)
+    rates = {field:round(1000*observed[field]/observed[basis],2)
+             for field in ('likes','comments','shares') if basis and field in observed}
+    return {'counts':observed,'exposure_basis':basis,'per_1000_exposures':rates}
+
+
 def rank_payload(row, section):
     original = row['original']
     item = {'id':row['id'], 'title':(original.get('title') or '')[:240],
             'text':(original.get('summary') or '')[:1200],
             'publisher':(original.get('author') or '')[:100], 'platform':row['platform']}
     if section == 'for_you':
-        item['observed_engagement'] = {key:value for key,value in original.get('metrics',{}).items()
-                                       if key in {'views','likes','comments','shares','plays'} and type(value) is int}
+        item['observed_attention'] = media_attention(original)
+        item['format'] = original.get('kind')
     if section == 'competitors':
         item['verified_publisher_evidence'] = row.get('sections',{}).get(section,[])[:2]
         item['competitive_relationships'] = row.get('competitive_relationships',[])
