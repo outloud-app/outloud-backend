@@ -137,14 +137,24 @@ async def main(args, api_key, model_name, project, apify_token, evaluator_name=N
             if args.unified:
                 native.verified_x_adapter = getattr(args, 'verified_x_adapter', None)
                 native.x_search_adapters = [native.verified_x_adapter] if native.verified_x_adapter else []
+                native.experimental_x_only = True
+                native.slots = asyncio.Semaphore(2)
+                native.reddit_actor_seconds = 40
         exa_options = {'exa_limit':args.exa_searches, 'exa_api_key':exa_api_key if args.exa_credit_usd else None,
                        'exa_credit_cap':args.exa_credit_usd}
         if args.unified:
+            from agentic_providers import hosted_exa_remaining
             from agentic_unified_sources import UnifiedSources
             from agentic_workers import FiveMinuteLimits, SpecializedResearchSession
 
             sources = UnifiedSources(client,native,**exa_options)
-            limits = FiveMinuteLimits(duration=args.seconds, model_requests=args.requests)
+            if not args.exa_credit_usd:
+                preflight['exa_hosted_local_remaining'] = await asyncio.to_thread(hosted_exa_remaining)
+            deadline = args.session_deadline
+            research_time = deadline-time.monotonic()-8
+            if research_time <= 0:
+                raise ProviderFailure('experiment','insufficient_time_after_onboarding')
+            limits = FiveMinuteLimits(duration=research_time, model_requests=args.requests)
         else:
             sources = PublicConversationSources(client,native,unfiltered=args.unfiltered,**exa_options)
             limits = Limits(duration=args.seconds, model_requests=args.requests)
@@ -158,7 +168,15 @@ async def main(args, api_key, model_name, project, apify_token, evaluator_name=N
             report['exa_searches'] = sources.exa_searches
             report['exa_usage'] = sources.exa_usage()
             if native:
-                reconciled = await native.reconcile()
+                if args.unified:
+                    try:
+                        async with asyncio.timeout_at(asyncio.get_running_loop().time()+
+                                                      max(0,deadline-time.monotonic())):
+                            reconciled = await native.reconcile()
+                    except TimeoutError:
+                        reconciled = {**native.usage(),'reconciliation_interrupted':True}
+                else:
+                    reconciled = await native.reconcile()
                 report['provider_usage_after_reconciliation'] = reconciled
                 report['acquisition_cost_usd'] = reconciled['receipt_cost_usd']
                 report['outstanding_reservations_usd'] = reconciled['outstanding_reservations_usd']
@@ -214,7 +232,7 @@ def cli():
     parser.add_argument('--publisher-metadata', type=Path, help='Use frozen publisher metadata from the desktop extraction path.')
     parser.add_argument('--exa-searches', type=int, help='Cap the number of Exa calls during this experiment.')
     parser.add_argument('--exa-credit-usd', type=Decimal, default=Decimal(0),
-                        help='Separately authorized prepaid credits for authenticated Exa search.')
+                        help='Opt into authenticated REST with authorized credits. The default is keyless hosted MCP.')
     parser.add_argument('--review-on-acquisition', action='store_true',
                         help=argparse.SUPPRESS)
     parser.add_argument('--exa-basic', action='store_true', help='Use the basic hosted tool for Exa control comparisons.')
@@ -222,7 +240,7 @@ def cli():
     parser.add_argument('--seconds', type=float)
     parser.add_argument('--requests', type=int)
     parser.add_argument('--minimum-free-requests', type=int, help='Block a combined run before acquisition if local capacity is lower.')
-    parser.add_argument('--verified-x-adapter', choices=('raven','atomus','scrapesmith','xquik'),
+    parser.add_argument('--verified-x-adapter', choices=('memo23','raven','atomus','scrapesmith','xquik'),
                         help='An Apify X adapter independently verified to deliver real originals on the configured account.')
     args = parser.parse_args()
     maximum_seconds, maximum_requests = (300, 40) if args.unified else (420, 30)
@@ -379,6 +397,8 @@ def cli():
                 include={'name', 'description', 'url', 'category', 'platform', 'audience', 'features',
                          'problem', 'competitors', 'followed_sources'})
     context_seconds = time.monotonic()-context_start
+    metadata_seconds = (publisher or {}).get('metadata_extraction_seconds', 0)
+    args.session_deadline = context_start+args.seconds-metadata_seconds
     try:
         report = asyncio.run(main(args,api_key,model_name,project,apify_token,evaluator_name,
                                   exa_api_key=exa_api_key or None))
@@ -388,7 +408,6 @@ def cli():
         print(reason, file=sys.stderr)
         return 2
     if args.desktop_brief:
-        metadata_seconds = (publisher or {}).get('metadata_extraction_seconds', 0)
         report['onboarding'] = {'metadata_extraction_seconds': metadata_seconds,
                                 'context_preparation_seconds': round(context_seconds, 6),
                                 'research_context': project}

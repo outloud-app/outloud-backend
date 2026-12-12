@@ -5,7 +5,7 @@ from decimal import Decimal
 
 import httpx
 import pytest
-from agentic_providers import ApifyPrepaidSearch, ModelReply, ProviderFailure
+from agentic_providers import ApifyPrepaidSearch, ModelReply, ProviderFailure, memo23_post_row
 from agentic_ranking import media_attention, rank_arguments, rank_saved, ranked_ids
 from agentic_research import Limits
 from agentic_workers import InferenceBudget, SpecializedResearchSession
@@ -347,3 +347,132 @@ def test_competitor_official_homepage_can_be_read_from_an_observed_host():
         assert not session.observed_product_site('https://first.example.other.example/')
 
     asyncio.run(exercise())
+
+
+@pytest.mark.parametrize('automatic',[False,True])
+def test_resolve_competitor_uses_the_cited_name_and_collects_from_the_verified_brand(automatic):
+    article = 'https://directory.example/alternatives/stockroom'
+    vendor = 'https://inventorykit.example/'
+    guessed = 'https://unsubstantiated.example/'
+
+    class ResolutionSources(TestSources):
+        async def product_site(self,url):
+            assert url!=guessed
+            if url==article:
+                return {'website':url,'title':'Inventory tools compared','description':'InventoryKit is one option.',
+                        'site_role':'discovery_source','profiles':{'Instagram':[{'handle':'directory'}]}}
+            return {'website':url,'title':'InventoryKit – Stock counts','description':'Software to track shared stock counts.',
+                    'site_role':'product_site','product_name':'InventoryKit',
+                    'profiles':{'Instagram':[{'handle':'verifiedbrand','url':'https://instagram.com/verifiedbrand/'}]}}
+
+        async def search_index(self,query,limit,*,products=False):
+            assert query=='"InventoryKit" official product website' and products
+            return [{'url':vendor+'pricing','title':'InventoryKit pricing'}]
+
+    async def exercise():
+        sources=ResolutionSources()
+        session=SpecializedResearchSession(PRODUCT,WorkerModel(),sources,Limits(duration=6,model_requests=12))
+        session.product_leads[article]={'title':'Inventory tools compared','excerpt':'InventoryKit is one option.'}
+        attempted = await session.execute('verify_competitor',json.dumps({
+            'url':article,'relation':'direct','purpose':PURPOSE}))
+        assert attempted['error']=='discovery_source_resolve_the_named_product'
+        assert not session.products and not sources.paid
+        path = {'url':guessed} if automatic else {'evidence_url':article}
+        tool_name = 'verify_competitor' if automatic else 'resolve_competitor'
+        resolved = await session.execute(tool_name,json.dumps({
+            **path,'product_name':'InventoryKit','relation':'direct','purpose':PURPOSE}))
+        product = session.products[resolved['source_ids'][0]]
+        assert product['website']==vendor
+        assert product['identity_evidence']['name_source']==article
+        assert product['identity_evidence']['search_result']==vendor+'pricing'
+        assert sources.paid=={('publisher','competitors'):1}
+        invalid = await session.execute('resolve_competitor',json.dumps({
+            'evidence_url':article,'product_name':'Unmentioned brand','relation':'direct','purpose':PURPOSE}))
+        assert invalid['error']=='product_name_missing_from_cited_evidence'
+
+    asyncio.run(exercise())
+
+
+def test_hosted_exa_retains_the_historical_advanced_contract(monkeypatch):
+    reserved=[]
+    monkeypatch.setattr('agentic_providers.reserve_exa_search',lambda: reserved.append(True))
+
+    def request(request):
+        assert str(request.url)=='https://mcp.exa.ai/mcp?tools=web_search_advanced_exa'
+        assert request.headers.get('x-api-key') is None and request.headers.get('authorization') is None
+        assert request.headers['accept']=='application/json, text/event-stream'
+        sent=json.loads(request.content)
+        assert sent['method']=='tools/call' and sent['params']['name']=='web_search_advanced_exa'
+        args=sent['params']['arguments']
+        assert args['query']=='site:reddit.com/r/events looking for RSVP help'
+        assert args['includeDomains']==['reddit.com']
+        assert args['enableHighlights'] is True and args['startPublishedDate'].endswith('Z')
+        assert 'type' not in args and 'contents' not in args and 'category' not in args
+        envelope={'results':[{'url':'https://www.reddit.com/r/events/comments/first/how_do_i_track_rsvps/',
+                              'title':'How do I track RSVPs?', 'highlights':['I tried a spreadsheet.']},
+                             {'url':'https://www.reddit.com/r/events/','title':'Community directory'}]}
+        rpc={'jsonrpc':'2.0','id':1,'result':{'content':[{'type':'text','text':json.dumps(envelope)}]}}
+        return httpx.Response(200,text='event: message\ndata: '+json.dumps(rpc)+'\n\n')
+
+    async def exercise():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(request)) as client:
+            result = await UnifiedSources(client).search_web('looking for RSVP help','reddit',community='events')
+            assert result['raw']==2 and result['exclusions']['malformed']==1
+            assert result['leads'][0]['excerpt']=='I tried a spreadsheet.'
+            assert reserved==[True]
+    asyncio.run(exercise())
+
+
+def test_independent_apify_runs_overlap_without_exceeding_the_combined_cap(monkeypatch,tmp_path):
+    monkeypatch.setenv('OUTLOUD_BUDGET_DB',str(tmp_path/'budget.sqlite3'))
+
+    async def exercise():
+        both_started = asyncio.Event()
+        started = []
+
+        async def handle(request):
+            path=request.url.path
+            if path.endswith('/users/me/limits'):
+                return httpx.Response(200,json={'data':{'limits':{'maxMonthlyUsageUsd':5},
+                                                        'current':{'monthlyUsageUsd':0}}})
+            if request.method=='POST':
+                index=len(started)+1
+                name=f'run{index}'
+                started.append(name)
+                if index==2:
+                    both_started.set()
+                return httpx.Response(201,json={'data':{'id':name,'status':'RUNNING','defaultDatasetId':f'data{index}'}})
+            if '/actor-runs/' in path:
+                await asyncio.wait_for(both_started.wait(),1)
+                return httpx.Response(200,json={'data':{'id':path.rsplit('/',1)[-1],'status':'SUCCEEDED',
+                                                        'usageTotalUsd':.002}})
+            return httpx.Response(200,json=[])
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+            native=ApifyPrepaidSearch(client,'synthetic-fixture-value',Decimal('.15'),unfiltered=True)
+            native.slots=asyncio.Semaphore(2)
+            native.verified_actor_caps.add('verified-actor')
+            launches=await asyncio.gather(*(
+                native.run_dataset('verified-actor','fixture',.05,{},4,'Reddit',lane=lane)
+                for lane in ('conversations','for_you','competitors')),return_exceptions=True)
+            assert len(started)==2
+            assert isinstance(launches[2],ProviderFailure)
+            assert launches[2].status=='experiment_reservation_limit'
+            assert native.totals()==(4000,0,100000)
+
+    asyncio.run(exercise())
+
+
+def test_memo23_keeps_observed_engagement_and_rejects_inconsistent_identity():
+    row={'tweetId':'1234567890','url':'https://x.com/Example/status/1234567890',
+         'authorHandle':'example','text':'Firsthand workflow question',
+         'createdAt':datetime.now(timezone.utc).isoformat(),
+         'views':63,'likes':0,'replies':2,'retweets':1,'quotes':0,'bookmarks':3}
+    assert memo23_post_row({**row,'tweetId':'9'}) is None
+    assert memo23_post_row({**row,'authorHandle':'different_person'}) is None
+    native=ApifyPrepaidSearch(None,'synthetic-fixture-value',Decimal('.12'),unfiltered=True)
+    original=native.search_rows([memo23_post_row(row)],1,'X',10)[0]
+    assert original['author']=='example'
+    assert original['evidence']['engagement_verified']
+    assert {key:original['metrics'][key] for key in ('views','likes','comments','shares','quotes','bookmarks')}=={
+        'views':63,'likes':0,'comments':2,'shares':1,'quotes':0,'bookmarks':3}

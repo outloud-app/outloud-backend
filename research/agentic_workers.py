@@ -3,18 +3,21 @@ import asyncio
 from collections import Counter, deque
 import json
 import re
+from typing import Literal
 from urllib.parse import urlsplit
 
 import httpx
 from pydantic import Field
 
-from agentic_providers import ProviderFailure
+from agentic_providers import MEMO23_ACTOR, ProviderFailure
 from agentic_ranking import BATCH_SIZE, media_attention, rank_batch, ranked_ids, rank_payload, with_competitive_relationships
 from agentic_research import Arguments, Limits, StopResearch, tool
 from agentic_unfiltered import SEARCH_INSTRUCTIONS
 from agentic_unified import (SECTIONS, CompetitorSite, Identity, MediaLookup,
-                            Platform, PublisherSearch, UnifiedResearchSession)
-from agentic_unified_sources import MEDIA_CAPS, media_key, website_url
+                            Platform, PublisherSearch, UnifiedResearchSession, URL)
+from agentic_unified_sources import MEDIA_CAPS, media_key, product_name_matches, website_url
+from agentic_intent import Purpose
+from competitor_accounts import brand
 
 OBJECTIVES = {
     'conversations': SEARCH_INSTRUCTIONS,
@@ -23,16 +26,18 @@ OBJECTIVES = {
                     'publisher identity and collect original recent marketing posts across multiple competitors. '
                     'When the evidence supports several businesses, investigate different domains together and '
                     'expand to the next business before deepening an already covered account. Use roundups and '
-                    'directories to identify products and search for those products’ official sites.'),
+                    'directories to identify products, then resolve the named product from the citing source. '
+                    'Prioritize an uncollected verified publisher over another broad alternatives search.'),
     'for_you': ('Find attention-winning social content for this audience. Explore different topics, problems '
                 'and formats. Search native Instagram or TikTok when available, and use original posts, '
                 'publisher identity, media and observed engagement. Use exposure and interactions together and '
                 'compare within the same platform and measurement basis. Search for formats or hooks the audience '
-                'actually engages with. Use Instagram keyword mode for ordinary words or phrases and hashtag '
+                'actually engages with. Search audience topics and creative formats beyond the customer product’s name. '
+                'Use Instagram keyword mode for ordinary words or phrases and hashtag '
                 'mode for one real tag. Captions alone do not establish video analysis or strong attention.'),
 }
 EXTRA = {
-    'competitors': {'search_products','verify_competitor','investigate_competitors','find_publisher','publisher_posts'},
+    'competitors': {'search_products','verify_competitor','investigate_competitors','resolve_competitor','find_publisher','publisher_posts'},
     'for_you': {'search_media','search_media_index','retrieve_media','reuse_for_you'},
     'conversations': {'search_web','search_reddit','explore_reddit_community'},
 }
@@ -57,6 +62,13 @@ class InvestigateCompetitors(Arguments):
     candidates: list[CompetitorSite] = Field(min_length=2,max_length=4)
 
 
+class ResolveCompetitor(Arguments):
+    product_name: Identity
+    evidence_url: URL
+    relation: Literal['direct','substitute']
+    purpose: Purpose
+
+
 class InferenceBudget:
     """Protect the first investigation and follow-up turns before sharing spare requests."""
 
@@ -64,6 +76,7 @@ class InferenceBudget:
         self.maximum = maximum
         self.ranking_reserve = min(8, maximum//4, max(0, maximum-3*len(SECTIONS)))
         self.initial_turns = min(3, (maximum-self.ranking_reserve)//len(SECTIONS))
+        self.priority_turns = self.initial_turns
         self.calls = Counter()
         self.active = set(SECTIONS)
         self.changed = asyncio.Event()
@@ -77,7 +90,8 @@ class InferenceBudget:
         hold = max(0,self.ranking_reserve-self.calls['ranking'])
         if remaining <= hold:
             return False
-        others = sum(max(0,self.initial_turns-self.calls[section]) for section in self.active-{lane})
+        others = sum(max(0,(self.priority_turns if section=='conversations' else self.initial_turns)-self.calls[section])
+                     for section in self.active-{lane})
         return None if remaining-hold <= others else True
 
     def finish(self, lane):
@@ -87,7 +101,7 @@ class InferenceBudget:
 
 class SpecializedResearchSession(UnifiedResearchSession):
     extended_tools = UnifiedResearchSession.extended_tools | {
-        'find_publisher','investigate_competitors','verify_competitor','search_media_index'}
+        'find_publisher','investigate_competitors','resolve_competitor','verify_competitor','search_media_index'}
 
     def __init__(self, project, model, sources, limits=None, *, on_progress=None):
         super().__init__(project, model, sources, limits, on_progress=on_progress)
@@ -96,9 +110,14 @@ class SpecializedResearchSession(UnifiedResearchSession):
         self.definitions['investigate_competitors'] = (InvestigateCompetitors,
             'Investigate two to four observed comparable businesses and collect from attributable official publishers.')
         self.names.append(tool('investigate_competitors',*self.definitions['investigate_competitors']))
+        self.definitions['resolve_competitor'] = (ResolveCompetitor,
+            'Resolve a product named in observed evidence to its official site. Cite the observed page or publication URL.')
+        self.names.append(tool('resolve_competitor',*self.definitions['resolve_competitor']))
         self.by_name = {definition['function']['name']:definition for definition in self.names}
         available = self.limits.model_requests if model is None else min(self.limits.model_requests,model.remaining())
         self.inference = InferenceBudget(available)
+        if isinstance(self.limits,FiveMinuteLimits) and available>=35:
+            self.inference.priority_turns = 5
         self.model_slots = asyncio.Semaphore(2)
         self.worker_usage = {lane:Counter() for lane in (*SECTIONS,'ranking')}
         self.worker_state = {}
@@ -114,10 +133,11 @@ class SpecializedResearchSession(UnifiedResearchSession):
         self.rank_batches = []
         self.ranking_revision = Counter()
         self.automatic_media_batches = 0
-        self.automatic_publisher_attempts = set()
+        self.publisher_outcomes = {}
         self.media_reuse = set()
         self.unusable_social_searches = Counter()
         self.publisher_profile_probes = set()
+        self.resolved_official_sites = set()
         if self.native:
             if isinstance(self.limits, FiveMinuteLimits):
                 self.native.deadline = self.started+self.limits.duration
@@ -126,7 +146,7 @@ class SpecializedResearchSession(UnifiedResearchSession):
 
     @staticmethod
     def lane_for(name):
-        if name in {'find_publisher','investigate_competitors'}:
+        if name in {'find_publisher','investigate_competitors','resolve_competitor'}:
             return 'competitors'
         return UnifiedResearchSession.lane_for(name)
 
@@ -237,9 +257,12 @@ class SpecializedResearchSession(UnifiedResearchSession):
         state['providers'] = {name:value for name,value in capabilities.items()
                               if name!='media' or lane!='conversations'}
         if self.unusable_social_searches[lane] >= 2:
-            state['social_index_feedback'] = 'Two Exa searches returned no social post URLs. Use available native search and explore a different circumstance.'
+            state['social_index_feedback'] = 'Two Exa searches returned no usable social post URLs. Use available native search and explore a different circumstance.'
         if lane == 'conversations':
             state['observed_communities'] = sorted(self.communities)[:22]
+            state['native_search_feedback'] = ('Use short Reddit queries with the strongest terms describing the '
+                                               'problem. A successful crawl can still return loosely matched posts. '
+                                               'Use the observed titles to change the circumstance or scope.')
         elif lane == 'for_you':
             measurements = {}
             for row in rows:
@@ -254,17 +277,21 @@ class SpecializedResearchSession(UnifiedResearchSession):
                 for (platform,basis),items in measurements.items()]
         elif lane == 'competitors':
             sites = []
-            for url,row in list(self.product_leads.items())[-12:]:
+            for url,row in list(self.product_leads.items())[-10:]:
                 task = self.site_reads.get(url)
                 site = None
                 if task and task.done() and not task.cancelled() and task.exception() is None:
                     site = task.result()
                 sites.append({'url':url,'title':(site or row)['title'][:190],
                               'description':(site or row).get('description',row.get('excerpt',''))[:300],
+                              'site_role':(site or {}).get('site_role','unchecked'),
+                              'related_homepage':(site or {}).get('related_homepage'),
+                              'discovery_excerpt':row.get('excerpt','')[:300],
                               'publisher_accounts':(site or {}).get('profiles',{}),'site_error':self.site_errors.get(url),
                               'verification_attempted':('verify_competitor',url) in self.operations})
             state['candidate_sites'] = sites
-            state['verified_competitors'] = [{**p,'description':p['description'][:240]}
+            state['verified_competitors'] = [{**p,'description':p['description'][:150],
+                                               'publisher_collections':list(self.publisher_outcomes.get(p['id'],{}).values())}
                                               for p in list(self.products.values())[-8:]]
         instructions = (OBJECTIVES[lane]+' Work only on this section. Choose tools from your available routes. '
                         'If a search repeats or contributes no new evidence, investigate a materially different '
@@ -277,10 +304,11 @@ class SpecializedResearchSession(UnifiedResearchSession):
 
     def worker_tools(self,lane):
         choices = EXTRA[lane] & self.by_name.keys()
-        if lane == 'conversations' and getattr(self.native,'verified_x_adapter',None) and 'search_x' in self.by_name:
+        if (lane=='conversations' and getattr(self.native,'verified_x_adapter',None) and 'search_x' in self.by_name
+                and MEMO23_ACTOR not in self.native.paused):
             choices.add('search_x')
         if self.exa_unavailable(lane):
-            choices -= {'search_web','search_products','search_media_index'}
+            choices -= {'search_web','search_products','search_media_index','resolve_competitor'}
         media = self.sources.capabilities().get('media',{})
         if lane=='for_you':
             if not any(route.get('search')=='available' or route.get('keyword')=='available' for route in media.values()):
@@ -290,10 +318,22 @@ class SpecializedResearchSession(UnifiedResearchSession):
             if not any(row['original'] for row in self.media_records.values()):
                 choices.discard('reuse_for_you')
         elif lane=='competitors':
-            if not self.product_leads and not any(website_url(value) for value in self.project.get('competitors',[])):
+            candidates = set(self.product_leads)-self.site_errors.keys()
+            for task in self.site_reads.values():
+                if task.done() and not task.cancelled() and task.exception() is None:
+                    if homepage := task.result().get('related_homepage'):
+                        candidates.add(homepage)
+            pending = {url for url in candidates if ('verify_competitor',url) not in self.operations}
+            if not pending and not any(website_url(value) for value in self.project.get('competitors',[])):
                 choices -= {'verify_competitor','investigate_competitors'}
-            if not self.products:
-                choices -= {'publisher_posts','find_publisher'}
+            if not (self.product_leads or self.routed[lane]):
+                choices.discard('resolve_competitor')
+            if not any(self.available_publisher_posts(product) for product in self.products.values()):
+                choices.discard('publisher_posts')
+            if not any(platform not in product['profiles'] and
+                       (product['id'],platform) not in self.publisher_profile_probes and media[platform]['search']=='available'
+                       for product in self.products.values() for platform in media):
+                choices.discard('find_publisher')
         elif not self.communities:
             choices.discard('explore_reddit_community')
         alternatives = (choices-{'search_web','search_products','search_media_index','search_reddit'})
@@ -314,13 +354,27 @@ class SpecializedResearchSession(UnifiedResearchSession):
         return remaining is not None and lane in self.exa_requested_lanes and remaining <= held
 
     async def execute(self,name,raw_arguments,*,trigger=None):
+        lane = self.lane_for(name)
+        if lane in SECTIONS and self.operations_reserved_for_others(lane):
+            return {'error':'operations_reserved_for_other_workers'}
         outcome = await super().execute(name,raw_arguments,trigger=trigger)
-        if name in SOCIAL_INDEX_TOOLS and outcome.get('provider') == 'exa':
+        if name in SOCIAL_INDEX_TOOLS and outcome.get('error')=='exa: malformed_structured_results':
+            self.unusable_social_searches[self.lane_for(name)] += 1
+        elif name in SOCIAL_INDEX_TOOLS and outcome.get('provider') == 'exa':
             lane = self.lane_for(name)
             raw = outcome.get('raw')
             unusable = raw == 0 or raw == outcome.get('exclusions',{}).get('malformed',0)
             self.unusable_social_searches[lane] = self.unusable_social_searches[lane]+1 if unusable else 0
         return outcome
+
+    def operations_reserved_for_others(self,lane):
+        charged = Counter(self.lane_for(item['tool']) for item in self.trace
+                          if item.get('outcome',{}).get('error') not in REPEAT_ERRORS)
+        minimum = min(5,self.limits.tool_calls//len(SECTIONS))
+        priority = min(8,self.limits.tool_calls//len(SECTIONS))
+        held = sum(max(0,(priority if other=='conversations' else minimum)-charged[other])
+                   for other in self.inference.active-{lane})
+        return bool(held) and self.tool_calls_used()+held>=self.limits.tool_calls
 
     async def discover(self,name,arguments):
         existing = set(self.product_leads) if name=='search_products' else set(self.lane_posts['for_you'])
@@ -351,44 +405,154 @@ class SpecializedResearchSession(UnifiedResearchSession):
                 self.media_reuse.add(key)
         return await super().retrieve_media(arguments)
 
-    async def follow_publisher(self,product_id,purpose):
-        if product_id in self.automatic_publisher_attempts:
-            return
-        product = self.products[product_id]
+    def available_publisher_posts(self,product):
+        available = []
         for platform in sorted(MEDIA_CAPS,key=MEDIA_CAPS.get):
-            accounts = product['profiles'].get(platform,[])
             if self.sources.media_status(platform,'publisher')!='available':
                 continue
-            for account in accounts:
-                operation = ('publisher_posts',product_id,platform,account['handle'])
-                if operation in self.operations:
-                    continue
-                args = PublisherSearch(competitor_id=product_id,platform=platform,handle=account['handle'],purpose=purpose)
-                self.automatic_publisher_attempts.add(product_id)
-                await self.execute('publisher_posts',args.model_dump_json())
+            for account in product['profiles'].get(platform,[]):
+                if ('publisher_posts',product['id'],platform,account['handle']) not in self.operations:
+                    available.append((platform,account))
+        return available
+
+    async def follow_publisher(self,product_id,purpose):
+        for platform,account in self.available_publisher_posts(self.products[product_id]):
+            args = PublisherSearch(competitor_id=product_id,platform=platform,handle=account['handle'],purpose=purpose)
+            result = await self.execute('publisher_posts',args.model_dump_json())
+            if result.get('unique_added') or result.get('error') in {'tool_call_limit','apify: experiment_reservation_limit'}:
                 return
 
     async def verify_site(self,arguments):
+        url = website_url(arguments.url)
+        if url and not self.observed_product_site(url) and arguments.product_name:
+            target = self.cited_competitor_site(arguments.product_name)
+            if target:
+                self.once('verify_competitor',url)
+                return await self.follow_competitor_name(arguments,target)
+        if url and self.observed_product_site(url):
+            if ('verify_competitor',url) in self.operations:
+                raise ValueError('duplicate_operation')
+            try:
+                inspected = await self.inspect_product(url)
+            except (ProviderFailure,httpx.HTTPError,TimeoutError) as error:
+                self.once('verify_competitor',url)
+                self.site_errors[url] = str(error) if isinstance(error,ProviderFailure) else type(error).__name__
+                raise
+            if inspected.get('site_role')=='discovery_source':
+                self.once('verify_competitor',url)
+                if arguments.product_name and (target := inspected.get('related_homepage')) and target!=url:
+                    try:
+                        homepage = await self.inspect_product(target)
+                    except (ProviderFailure,httpx.HTTPError,TimeoutError):
+                        homepage = None
+                    if homepage and product_name_matches(arguments.product_name,homepage):
+                        self.resolved_official_sites.add(target)
+                        check = arguments.model_copy(update={'url':target})
+                        result = await self.execute('verify_competitor',check.model_dump_json())
+                        for product_id in result.get('source_ids',[]):
+                            self.products[product_id]['identity_evidence'] = {'name_source':url,'related_homepage':target}
+                        return result
+                return {'error':'discovery_source_resolve_the_named_product',
+                        'related_homepage':inspected.get('related_homepage')}
+            if arguments.product_name and not product_name_matches(arguments.product_name,inspected):
+                self.once('verify_competitor',url)
+                return {'error':'product_name_not_supported_by_site'}
         result = await super().verify_site(arguments)
         for product_id in result['source_ids']:
             product = self.products[product_id]
             await self.follow_publisher(product_id,arguments.purpose)
-            if (arguments.product_name and not product['profiles'] and not self.publisher_profile_probes
+            if (arguments.product_name and not product['profiles'] and len(self.publisher_profile_probes)<2
                     and self.sources.media_status('Instagram','search') == 'available'
                     and (self.capacity() or 0) >= 2*MEDIA_CAPS['Instagram']):
-                self.publisher_profile_probes.add(product_id)
                 lookup = FindPublisher(competitor_id=product_id,platform='Instagram',product_name=arguments.product_name)
                 await self.execute('find_publisher',lookup.model_dump_json())
         return result
 
     def observed_product_site(self,url):
-        if super().observed_product_site(url):
+        if url in self.resolved_official_sites or super().observed_product_site(url):
             return True
         parsed = urlsplit(url)
         return parsed.path in ('','/') and parsed.hostname.removeprefix('www.') in {
             urlsplit(lead).hostname.removeprefix('www.') for lead in self.product_leads}
 
+    def cited_competitor_site(self,product_name,evidence_url=None):
+        name = brand(product_name)
+        if len(name)<3:
+            return None
+        candidates = dict(self.product_leads)
+        for section in ('conversations','for_you'):
+            for record in self.rows_for(section):
+                candidates[record['url']] = record['original'] or record['indexed']
+        for url,item in candidates.items():
+            if evidence_url is not None and url not in (evidence_url,website_url(evidence_url)):
+                continue
+            if any(name in brand(text) for field in ('title','summary','excerpt') if isinstance(text:=item.get(field),str)):
+                return url
+        return None
+
+    async def follow_competitor_name(self,arguments,evidence_url):
+        resolve = ResolveCompetitor(product_name=arguments.product_name,evidence_url=evidence_url,
+                                    relation=arguments.relation,purpose=arguments.purpose)
+        result = await self.execute('resolve_competitor',resolve.model_dump_json())
+        return {key:result[key] for key in ('error','source_ids','returned') if key in result}
+
+    async def resolve_competitor(self,arguments):
+        if not self.cited_competitor_site(arguments.product_name,arguments.evidence_url):
+            return {'error':'product_name_missing_from_cited_evidence'}
+        if any(product_name_matches(arguments.product_name, product) for product in self.products.values()):
+            return {'error':'duplicate_operation'}
+        if self.exa_unavailable('competitors'):
+            return {'error':'exa: provider_capacity_unavailable'}
+        self.once('resolve_competitor',brand(arguments.product_name))
+        self.exa_requested_lanes.add('competitors')
+        query = f'"{arguments.product_name}" official product website'
+        rows = await self.sources.search_index(query,6,products=True)
+        outcome = {'provider':'exa','executed_query':query,'raw':len(rows),'unique_added':0}
+        candidates = {}
+        for row in rows:
+            if not isinstance(row,dict) or not (url := website_url(row.get('url'))):
+                continue
+            parsed = urlsplit(url)
+            target = url if parsed.hostname in {'apps.apple.com','play.google.com'} else parsed._replace(path='/').geturl()
+            candidates.setdefault(target,url)
+            if len(candidates)==4:
+                break
+        await self.prepare_sites(candidates)
+        for url,source_url in candidates.items():
+            task = self.site_reads[url]
+            if task.cancelled() or task.exception() is not None:
+                continue
+            product = task.result()
+            if product.get('site_role')!='discovery_source' and product_name_matches(arguments.product_name,product):
+                if urlsplit(url).hostname.removeprefix('www.') != urlsplit(product['website']).hostname.removeprefix('www.'):
+                    continue
+                self.resolved_official_sites.add(url)
+                checked = CompetitorSite(url=url,relation=arguments.relation,purpose=arguments.purpose,
+                                         product_name=arguments.product_name)
+                result = await self.execute('verify_competitor',checked.model_dump_json())
+                for product_id in result.get('source_ids',[]):
+                    self.products[product_id]['identity_evidence'] = {
+                        'name_source':arguments.evidence_url,'search_result':source_url,'query':query}
+                returned = result.get('returned',0)
+                return {**outcome,'source_ids':result.get('source_ids',[]),'returned':returned,
+                        'unique_added':returned,**({'error':result['error']} if 'error' in result else {})}
+        return {**outcome,'error':'official_product_site_not_corroborated'}
+
     async def dispatch_section(self,name,arguments):
+        if name=='resolve_competitor':
+            return await self.resolve_competitor(arguments)
+        if name=='publisher_posts':
+            product = self.products.get(arguments.competitor_id,{})
+            account = (arguments.platform,arguments.handle.casefold().removeprefix('@'))
+            try:
+                result = await super().dispatch_section(name,arguments)
+            except ProviderFailure as error:
+                result = {'error':str(error)}
+            if product and ('publisher_posts',arguments.competitor_id,*account) in self.operations:
+                self.publisher_outcomes.setdefault(arguments.competitor_id,{})[account] = {
+                    'platform':account[0],'handle':account[1],
+                    'new_originals':result.get('unique_added',0),'error':result.get('error')}
+            return result
         if name=='investigate_competitors':
             distinct = {}
             for candidate in arguments.candidates:
@@ -411,8 +575,10 @@ class SpecializedResearchSession(UnifiedResearchSession):
                 return {'error':'unverified_competitor'}
             if product['profiles'].get(arguments.platform):
                 return {'error':'official_publisher_already_available'}
-            self.once(name,arguments.competitor_id,arguments.platform,
-                      ' '.join(re.findall(r'\w+',arguments.product_name.casefold())))
+            if not product_name_matches(arguments.product_name,product):
+                return {'error':'product_name_not_supported_by_site'}
+            self.once(name,arguments.competitor_id,arguments.platform)
+            self.publisher_profile_probes.add((arguments.competitor_id,arguments.platform))
             accounts, raw, receipt = await self.sources.find_publisher(arguments.platform,product,arguments.product_name)
             if accounts:
                 product['profiles'][arguments.platform] = accounts
@@ -429,6 +595,8 @@ class SpecializedResearchSession(UnifiedResearchSession):
             while not self.fatal:
                 if self.tool_calls_used() >= self.limits.tool_calls:
                     return 'project_tool_limit'
+                if self.operations_reserved_for_others(lane):
+                    return 'operations_reserved_for_other_workers'
                 tools = self.worker_tools(lane)
                 if len(tools)==1:
                     return 'no_available_tools'

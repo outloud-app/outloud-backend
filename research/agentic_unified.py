@@ -397,11 +397,15 @@ class UnifiedResearchSession(UnfilteredResearchSession):
             raise ProviderFailure('publisher_site','unobserved_product_website')
         self.once('verify_competitor',url)
         product = await self.inspect_product(url)
-        host = urlsplit(product['website']).hostname.removeprefix('www.')
-        own = urlsplit(self.project.get('url') or '').hostname
-        if own and own.removeprefix('www.') == host:
+        from agentic_unified_sources import store_product_id
+
+        parsed = urlsplit(product['website'])
+        host = parsed.hostname.removeprefix('www.')
+        own = urlsplit(self.project.get('url') or '')
+        listing = store_product_id(parsed)
+        if own.hostname and own.hostname.removeprefix('www.') == host and (not listing or listing==store_product_id(own)):
             raise ProviderFailure('publisher_site','same_as_customer_product')
-        key = lead_identifier(('product',host))
+        key = lead_identifier(('product',host,listing) if listing else ('product',host))
         if key in self.products:
             raise ValueError('duplicate_operation')
         self.products[key] = {'id':key, 'discovered_url':url, **product, 'relationship':arguments.relation,

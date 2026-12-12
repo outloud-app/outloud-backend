@@ -1,0 +1,26 @@
+{
+  "source_url": "https://macrofactor.com/macrofactor/",
+  "metadata_extraction_seconds": 1.465461,
+  "metadata": {
+    "image": "https://macrofactor.com/wp-content/uploads/2025/09/Website-Featured-Image.png",
+    "profile_image": "",
+    "title": "MacroFactor app – Smart Macro Tracker & Diet Coach",
+    "description": "Reach your diet goals with MacroFactor, the smartest macro tracker and diet coach app. Download and try it free now.",
+    "url": "https://macrofactor.com/macrofactor/",
+    "social_links": [],
+    "method": "page_metadata",
+    "details": {
+      "subtitle": "MacroFactor",
+      "headings": [],
+      "product": {},
+      "description": "",
+      "publisher_profiles": [],
+      "extracted_fields": []
+    },
+    "provenance": {
+      "url": "https://macrofactor.com/macrofactor/",
+      "method": "page_metadata"
+    },
+    "icon": "https://macrofactor.com/favicon.ico"
+  }
+}
