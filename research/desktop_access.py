@@ -24,6 +24,7 @@ def desktop_identity(request: Request):
     if local_development_request(request):
         identity = 'desktop:local-development'
         request.state.desktop_owner = identity
+        request.state.desktop_plan = 'Local development'
         return identity
     authorization = request.headers.get('authorization', '')
     if not authorization.startswith('Bearer '):
@@ -63,4 +64,6 @@ def desktop_identity(request: Request):
     # Stable across device-token rotation. Tokens and license keys are never persisted.
     identity = 'desktop:'+subject
     request.state.desktop_owner = identity
+    request.state.desktop_plan = 'Founding access' if entitlement.get('founding_number') else 'Outloud license'
+    request.state.desktop_access_ends_at = entitlement['access_ends_at']
     return identity

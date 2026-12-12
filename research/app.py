@@ -682,6 +682,24 @@ def desktop_research_models(identity: str = Depends(desktop_identity)):
     from desktop_research import model_registry
     return model_registry()
 
+@app.get("/desktop/research/usage")
+def desktop_research_usage(request: Request, identity: str = Depends(desktop_identity)):
+    from datetime import datetime, timezone
+    from desktop_research import table
+
+    now = datetime.now(timezone.utc)
+    month = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    with connect() as db:
+        table(db)
+        recorded = db.execute("""SELECT count(*) AS attempts
+            FROM desktop_research_usage WHERE owner=? AND started>=?""", (identity, month.timestamp())).fetchone()
+        recent = db.execute("""SELECT model FROM desktop_research_usage WHERE owner=?
+            ORDER BY started DESC LIMIT 1""", (identity,)).fetchone()
+    return {'plan': getattr(request.state, 'desktop_plan', None),
+            'access_ends_at': getattr(request.state, 'desktop_access_ends_at', None),
+            'period_start': month.isoformat(), 'recorded_sessions': recorded['attempts'],
+            'last_model': recent['model'] if recent else None}
+
 
 @app.post("/desktop/projects/{project_id}/stream")
 def start_desktop_stream(project_id: str,request: Request,body: DesktopResearchStart | None = None,

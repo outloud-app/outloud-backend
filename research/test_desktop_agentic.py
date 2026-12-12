@@ -213,6 +213,25 @@ def test_desktop_source_icon_caches_metadata_without_onboarding_usage(client, mo
         assert db.execute("SELECT key FROM limits WHERE key LIKE 'metadata-attempt:%'").fetchone() is None
 
 
+def test_usage_counts_accepted_attempt_once_and_stays_private(client, monkeypatch):
+    reply(monkeypatch, founding_number=12)
+
+    async def complete(data, metadata, model, deadline, update):
+        update(dict.fromkeys(desktop.MILESTONES, 'complete'), fixture_delivery(), 'complete')
+
+    monkeypatch.setattr(desktop, 'run_engine', complete)
+    project = client.post('/desktop/research', headers=HEADERS, json=BRIEF).json()['id']
+    stream = f'/desktop/projects/{project}/stream'
+    client.post(stream, headers=HEADERS, json={'request_id': ATTEMPT})
+    get_when(client, stream, lambda r: r['status'] == 'complete')
+    client.post(stream, headers=HEADERS, json={'request_id': ATTEMPT, 'retry': True})
+    path = '/desktop/research/usage'
+    usage = client.get(path, headers=HEADERS).json()
+    assert (usage['recorded_sessions'], usage['plan'], usage['last_model']) == (1, 'Founding access', desktop.DEFAULT_MODEL)
+    reply(monkeypatch, license_subject='c'*64)
+    assert client.get(path, headers=HEADERS).json()['recorded_sessions'] == 0
+
+
 def test_landing_icon_prefers_highest_resolution_publisher_asset():
     parser = app.MetadataParser()
     parser.feed('<link rel="icon" href="/icon32.png" sizes="32x32">'

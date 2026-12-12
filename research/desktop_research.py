@@ -38,6 +38,11 @@ def table(db):
         status TEXT NOT NULL, revision INTEGER NOT NULL, progress TEXT NOT NULL, model TEXT NOT NULL,
         delivery TEXT, previous TEXT, error TEXT
     )""")
+    db.execute("""CREATE TABLE IF NOT EXISTS desktop_research_usage (
+        owner TEXT NOT NULL, project_id TEXT NOT NULL, attempt TEXT NOT NULL,
+        started REAL NOT NULL, model TEXT NOT NULL, PRIMARY KEY(owner,project_id,attempt)
+    )""")
+    db.execute("CREATE INDEX IF NOT EXISTS desktop_research_usage_owner_date ON desktop_research_usage(owner,started)")
 
 
 def read(db, project_id):
@@ -129,13 +134,16 @@ def start(project, model, retry, seconds, request_id):
                       (time.time(),)).fetchone():
             raise HTTPException(429, 'Another workspace is being prepared. Your project is saved. Try again shortly.')
         attempt = request_id or secrets.token_urlsafe(16)
-        deadline = time.time()+seconds
+        started = time.time()
+        deadline = started+seconds
         progress = dict.fromkeys(MILESTONES, 'pending') | {'product':'active'}
         revision = (previous['revision'] if previous else 0)+1
         prior = available_delivery(previous) if previous else None
         db.execute('INSERT OR REPLACE INTO desktop_research_jobs VALUES (?,?,?,?,?,?,?,?,?,?)',
                    (project_id, attempt, deadline, 'running', revision, json.dumps(progress), model,
                     None, json.dumps(prior) if prior else None, None))
+        db.execute('INSERT OR IGNORE INTO desktop_research_usage VALUES (?,?,?,?,?)',
+                   (project['owner'], project_id, attempt, started, model))
         initial = response(project, read(db, project_id))
 
     def run():
