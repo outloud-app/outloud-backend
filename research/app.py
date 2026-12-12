@@ -670,13 +670,35 @@ def desktop_projects(request: Request, identity: str = Depends(desktop_identity)
     return [{"id":row["id"],**json.loads(row["data"])} for row in rows]
 
 
+class DesktopResearchStart(BaseModel):
+    model: str | None = Field(default=None, max_length=120)
+    retry: bool = False
+    seconds_remaining: float = Field(default=300, gt=0, le=300)
+    request_id: str | None = Field(default=None, pattern=r'^[0-9a-fA-F-]{36}$')
+
+
+@app.get("/desktop/research/models")
+def desktop_research_models(identity: str = Depends(desktop_identity)):
+    from desktop_research import model_registry
+    return model_registry()
+
+
 @app.post("/desktop/projects/{project_id}/stream")
-def start_desktop_stream(project_id: str,request: Request,identity: str = Depends(desktop_identity)):
+def start_desktop_stream(project_id: str,request: Request,body: DesktopResearchStart | None = None,
+                         identity: str = Depends(desktop_identity)):
+    if request.headers.get('X-Outloud-Research-Contract') == '1':
+        from desktop_research import start
+        options = body or DesktopResearchStart()
+        return start(owned(request,project_id), options.model, options.retry,
+                     options.seconds_remaining, options.request_id)
     return _start_project_stream(project_id,request,desktop=True)
 
 
 @app.get("/desktop/projects/{project_id}/stream")
 def desktop_stream(project_id: str,request: Request,identity: str = Depends(desktop_identity)):
+    if request.headers.get('X-Outloud-Research-Contract') == '1':
+        from desktop_research import status
+        return status(owned(request,project_id))
     return project_stream(project_id,request)
 
 
@@ -711,7 +733,7 @@ class MetadataParser(HTMLParser):
         self.title = ""
         self.description = ""
         self.icon = ""
-        self.icon_priority = 0
+        self.icon_priority = (0, 0)
         self.in_title = False
         self.page_title = ""
         self.headings = []
@@ -736,8 +758,11 @@ class MetadataParser(HTMLParser):
                 self.social_links.add(href)
         if tag == "link":
             rel = attrs.get("rel", "").lower().split()
-            priority = 2 if "apple-touch-icon" in rel else 1 if "icon" in rel else 0
-            if priority > self.icon_priority and attrs.get("href"):
+            kind = 2 if any(value.startswith("apple-touch-icon") for value in rel) else 1 if "icon" in rel else 0
+            sizes = [int(width) for width, height in re.findall(r"(\d{1,4})x(\d{1,4})", attrs.get("sizes", ""))
+                     if width == height]
+            priority = (max(sizes, default=180 if kind == 2 else 16), kind)
+            if kind and priority > self.icon_priority and attrs.get("href"):
                 self.icon, self.icon_priority = attrs["href"], priority
         if tag == "meta":
             key = attrs.get("property", attrs.get("name", "")).lower()
@@ -897,7 +922,7 @@ def page_metadata(url):
             parser = MetadataParser()
             # Play places its metadata after roughly 1 MB of inline styling.
             # Keep a hard response bound while allowing its publisher facts to be reached.
-            html_limit = 2097152 if parsed.hostname == "play.google.com" else 262144
+            html_limit = 2097152 if parsed.hostname == "play.google.com" else 524288
             parser.feed(response.read(html_limit).decode("utf-8", errors="ignore"))
             cover = urljoin(url, parser.image) if parser.image else ""
             if cover:
@@ -1150,7 +1175,20 @@ def get_source_preview(request, url, include_video=False, *, desktop=False):
     # Only retrieve previews for posts already returned to this visitor.
     with connect() as db:
         rows=db.execute('SELECT results FROM projects WHERE owner=?',(identity,)).fetchall()
-    if not any(s.get('url')==url for row in rows for s in (json.loads(row['results']).get('discover',[])+json.loads(row['results']).get('conversations',[]))):
+        versioned = None
+        if desktop:
+            from desktop_research import table
+            table(db)
+            versioned = db.execute("""SELECT 1 FROM desktop_research_jobs job
+                JOIN projects project ON project.id=job.project_id
+                JOIN json_each(COALESCE(job.delivery,'{}'),'$.publications') publication
+                WHERE project.owner=? AND json_extract(publication.value,'$.url')=?
+                UNION ALL
+                SELECT 1 FROM desktop_research_jobs job JOIN projects project ON project.id=job.project_id
+                JOIN json_each(COALESCE(job.previous,'{}'),'$.publications') publication
+                WHERE project.owner=? AND json_extract(publication.value,'$.url')=? LIMIT 1
+                """,(identity,url,identity,url)).fetchone()
+    if not versioned and not any(s.get('url')==url for row in rows for s in (json.loads(row['results']).get('discover',[])+json.loads(row['results']).get('conversations',[]))):
         raise HTTPException(404,'Reference not found in your projects.')
     key=('media-preview:' if include_video else 'thumbnail:')+(TIKTOK_COVER_CACHE if post[0]=='TikTok' else '')+url
     with THUMBNAIL_LOCK:

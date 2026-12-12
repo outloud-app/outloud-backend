@@ -1025,8 +1025,7 @@ class SpecializedResearchSession(UnifiedResearchSession):
                                   unranked=len(rows)-len(self.ranking[lane]))
         return sections
 
-    async def run(self):
-        result = await super().run()
+    def competitor_target_report(self):
         targets=[]
         linked_by_input={target.get('competitor_id') for target in self.competitor_targets.values() if 'input' in target}
         for stored in self.competitor_targets.values():
@@ -1043,9 +1042,14 @@ class SpecializedResearchSession(UnifiedResearchSession):
                     'resolved' if product else 'pending')
             targets.append({**target,'status':status,'verified_originals':count,'publisher_collections':outcomes,
                             'coverage_note':None if count else 'no_attributable_originals_delivered'})
+        return targets
+
+    async def run(self):
+        result = await super().run()
         return {**result,'ranking_requests':self.inference.calls['ranking'],
                 'ranking_usage':dict(self.worker_usage['ranking']),'ranking_batches':self.rank_batches,
                 'automatic_media_batches':self.automatic_media_batches,
                 'shared_direct_lookups_avoided':len(self.media_reuse|self.competitor_reused),
-                'competitor_targets':targets,'competitor_publication_leads':list(self.competitor_post_leads.values()),
+                'competitor_targets':self.competitor_target_report(),
+                'competitor_publication_leads':list(self.competitor_post_leads.values()),
                 'recovery':self.recovery}

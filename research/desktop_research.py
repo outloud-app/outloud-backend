@@ -1,0 +1,298 @@
+"""Durable delivery of the specialized research engine to authenticated desktop clients."""
+import asyncio
+from contextlib import closing
+from decimal import Decimal, InvalidOperation
+import json
+import logging
+import os
+from pathlib import Path
+import secrets
+import sqlite3
+import threading
+import time
+
+from fastapi import HTTPException
+import httpx
+
+from agentic_providers import (DEFAULT_MODEL, ApifyPrepaidSearch, OpenRouterFreeModel, ProviderFailure,
+                               hosted_exa_remaining)
+from agentic_unified import SECTIONS, experimental_delivery_snapshot
+from agentic_unified_sources import UnifiedSources
+from agentic_workers import FiveMinuteLimits, SpecializedResearchSession
+from product_profile import research_project
+from provider_budget import (BudgetExceeded, budget_path, check_capacity, micros, monthly_limit, setup)
+
+MODELS = {DEFAULT_MODEL: {'id': DEFAULT_MODEL, 'label': 'Nemotron 3.5 Super VL', 'free': True}}
+FAILURE = 'Research was interrupted. Your project and available results are saved.'
+DEADLINE = 'Initial research reached five minutes. Your available results are saved.'
+MILESTONES = ('product', 'audience', *SECTIONS, 'organization')
+
+
+def model_registry():
+    return {'default_model': DEFAULT_MODEL, 'models': list(MODELS.values())}
+
+
+def table(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS desktop_research_jobs (
+        project_id TEXT PRIMARY KEY, attempt TEXT NOT NULL, deadline REAL NOT NULL,
+        status TEXT NOT NULL, revision INTEGER NOT NULL, progress TEXT NOT NULL, model TEXT NOT NULL,
+        delivery TEXT, previous TEXT, error TEXT
+    )""")
+
+
+def read(db, project_id):
+    return db.execute('SELECT * FROM desktop_research_jobs WHERE project_id=?', (project_id,)).fetchone()
+
+
+def closed_progress(progress):
+    return {name: 'partial' if state in ('pending', 'active') else state for name, state in progress.items()}
+
+
+def close_sections(delivery):
+    if delivery:
+        for state in delivery['sections'].values():
+            if state['status'] in ('pending', 'active'):
+                state['status'] = 'partial'
+    return delivery
+
+
+def expire(db, job):
+    if job and job['status']=='running' and job['deadline']<=time.time():
+        progress = closed_progress(json.loads(job['progress']))
+        delivery = close_sections(json.loads(job['delivery'] or 'null'))
+        db.execute("""UPDATE desktop_research_jobs SET status='partial', revision=revision+1, progress=?, delivery=?, error=?
+            WHERE project_id=?""", (
+                                     json.dumps(progress), json.dumps(delivery) if delivery else None,
+                                     DEADLINE, job['project_id']))
+        return read(db, job['project_id'])
+    return job
+
+
+def available_delivery(job):
+    delivery = json.loads(job['delivery'] or 'null')
+    if job['previous'] and job['status']!='complete':
+        previous = json.loads(job['previous'])
+        if delivery is None:
+            return previous
+        for ident, publication in previous['publications'].items():
+            if ident not in delivery['publications']:
+                delivery['publications'][ident] = publication
+                continue
+            current = delivery['publications'][ident]
+            current['original'] = current['original'] or publication['original']
+            current['indexed'] = current['indexed'] or publication['indexed']
+            current['sections'] = {**publication['sections'], **current['sections']}
+        for lane, older in previous['sections'].items():
+            if lane not in delivery['sections']:
+                delivery['sections'][lane] = older
+                continue
+            section = delivery['sections'][lane]
+            section['publication_ids'] = list(dict.fromkeys(section['publication_ids']+older['publication_ids']))
+        delivery['competitors'] = {**previous.get('competitors', {}), **delivery.get('competitors', {})}
+    return delivery
+
+
+def response(project, job):
+    if not job:
+        return {'status':'not_started', 'revision':0, 'milestones':{name:'pending' for name in MILESTONES}}
+    delivery = available_delivery(job)
+    workspace = None
+    if delivery:
+        workspace = {'id':project['id'], 'project':json.loads(project['data']),
+                     'results': {'delivery':delivery, 'notice':job['error']}}
+    return {'status':job['status'], 'revision':job['revision'], 'milestones':json.loads(job['progress']),
+            'model':job['model'], 'workspace':workspace, 'error':job['error']}
+
+
+def status(project):
+    from app import connect
+    with connect() as db:
+        table(db)
+        db.execute('BEGIN IMMEDIATE')
+        return response(project, expire(db, read(db, project['id'])))
+
+
+def start(project, model, retry, seconds, request_id):
+    from app import connect
+    model = model or DEFAULT_MODEL
+    if model not in MODELS:
+        raise HTTPException(422, 'That research model is unavailable. Choose an approved model in Settings.')
+    project_id = project['id']
+    with connect() as db:
+        table(db)
+        db.execute('BEGIN IMMEDIATE')
+        previous = expire(db, read(db, project_id))
+        if previous and (previous['status']=='running' or previous['attempt']==request_id or not retry):
+            return response(project, previous)
+        # SQLite, rather than an in-process mutex, deduplicates starts across server workers.
+        if db.execute("SELECT 1 FROM desktop_research_jobs WHERE status='running' AND deadline>? LIMIT 1",
+                      (time.time(),)).fetchone():
+            raise HTTPException(429, 'Another workspace is being prepared. Your project is saved. Try again shortly.')
+        attempt = request_id or secrets.token_urlsafe(16)
+        deadline = time.time()+seconds
+        progress = dict.fromkeys(MILESTONES, 'pending') | {'product':'active'}
+        revision = (previous['revision'] if previous else 0)+1
+        prior = available_delivery(previous) if previous else None
+        db.execute('INSERT OR REPLACE INTO desktop_research_jobs VALUES (?,?,?,?,?,?,?,?,?,?)',
+                   (project_id, attempt, deadline, 'running', revision, json.dumps(progress), model,
+                    None, json.dumps(prior) if prior else None, None))
+        initial = response(project, read(db, project_id))
+
+    def run():
+        def update(milestones, delivery=None, state='running', error=None):
+            with connect() as db:
+                db.execute("""UPDATE desktop_research_jobs SET revision=revision+1, progress=?,
+                    delivery=COALESCE(?,delivery), status=?, error=?
+                    WHERE project_id=? AND attempt=? AND status='running'""",
+                    (json.dumps(milestones), json.dumps(delivery) if delivery is not None else None,
+                     state, error, project_id, attempt))
+
+        try:
+            with connect() as db:
+                data=json.loads(project['data'])
+                row=db.execute('SELECT data FROM metadata_cache WHERE url=? AND created>?',
+                               (data.get('url'), time.time()-21600)).fetchone()
+            asyncio.run(run_engine(data, json.loads(row['data']) if row else {}, model, deadline, update))
+        except Exception as error:
+            logging.getLogger(__name__).warning('Desktop research ended early (%s)', type(error).__name__)
+            with connect() as db:
+                current=read(db, project_id)
+                payload=close_sections(json.loads(current['delivery'] or 'null'))
+                remaining=closed_progress(json.loads(current['progress']))
+            update(remaining, payload, state='partial' if payload and payload['publications'] else 'failed', error=FAILURE)
+
+    threading.Thread(target=run, name='outloud-desktop-agentic', daemon=True).start()
+    return initial
+
+
+def snapshot(session, *, final=None):
+    elapsed = session.seconds()
+    report = {'results':session.rows_for('conversations'),
+              'sections':session.section_report(elapsed, 'in_progress'),
+              'verified_competitors':list(session.products.values()),
+              'competitor_targets':session.competitor_target_report()}
+    if final:
+        report.update(final)
+    for lane, state in report['sections'].items():
+        if final is None and lane not in session.worker_state:
+            state.update(status='active', completion_seconds=None)
+        elif state['status']=='finished' and not state['verified_originals']:
+            state['status']='partial'
+    return experimental_delivery_snapshot(report)
+
+
+def states(delivery):
+    milestones = {}
+    for lane, entry in delivery['sections'].items():
+        current = entry['status']
+        milestones[lane] = {'finished':'complete', 'active':'active', 'pending':'pending',
+                            'blocked':'failed'}.get(current, 'partial')
+    return milestones
+
+
+def approved_cap():
+    try:
+        cap = Decimal(os.environ.get('OUTLOUD_DESKTOP_APIFY_PREPAID_USD', '0'))
+        return cap if cap.is_finite() and 0 < cap <= 5 else None
+    except InvalidOperation:
+        return None
+
+
+def within_budget(cap):
+    path = Path(budget_path())
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with closing(sqlite3.connect(path, timeout=2)) as connection, connection:
+        setup(connection)
+        # This check is read-only with respect to provider obligations. Every
+        # subsequent Actor start still reserves atomically against the same ledger.
+        check_capacity(connection, micros(cap), 'unassigned', monthly_limit())
+
+
+async def run_engine(data, metadata, model_id, deadline, update):
+    from app import project_from_record
+
+    progress = dict.fromkeys(MILESTONES, 'pending')
+    project = research_project(project_from_record(data), metadata).model_dump(mode='json')
+    progress.update(product='complete', audience='complete')
+    update(progress)
+    cap = approved_cap()
+    model_key, token = os.getenv('OPENROUTER_API_KEY'), os.getenv('APIFY_TOKEN')
+    allowed = os.getenv('OUTLOUD_DESKTOP_AGENTIC_LIVE') == '1'
+    if not (allowed and cap and model_key and token):
+        update(closed_progress(progress), state='failed',
+               error='Live research is unavailable in this build. You can open your saved workspace.')
+        return
+    try:
+        await asyncio.to_thread(within_budget, cap)
+    except BudgetExceeded:
+        update(closed_progress(progress), state='failed',
+               error='This month’s research allowance is reserved or spent. Your project is saved.')
+        return
+
+    loop = asyncio.get_running_loop()
+    cutoff = loop.time()+max(0, deadline-time.time())
+    allowance = Path(os.environ.get('OUTLOUD_OPENROUTER_ALLOWANCE_DB',
+                                    Path.home()/'.config/outloud/openrouter-requests.sqlite3'))
+    allowance.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    async with httpx.AsyncClient(timeout=16, follow_redirects=False, trust_env=False) as client:
+        model = OpenRouterFreeModel(client, model_key, model_id, allowance, brief_strategy=True)
+        native = ApifyPrepaidSearch(client, token, cap, unfiltered=True)
+        native.verified_x_adapter = 'memo23'
+        native.x_search_adapters = ['memo23']
+        native.experimental_x_only = True
+        native.slots = asyncio.Semaphore(2)
+        native.reddit_actor_seconds = 40
+        try:
+            async with asyncio.timeout_at(min(cutoff-8, loop.time()+20)):
+                inference, acquisition, _ = await asyncio.gather(
+                    model.preflight(), native.preflight(), asyncio.to_thread(hosted_exa_remaining))
+        except (ProviderFailure, httpx.HTTPError, ValueError, TimeoutError):
+            update(closed_progress(progress), state='failed',
+                   error='Research providers are temporarily unavailable. Your project is saved.')
+            return
+        requests = min(inference['local_daily_remaining'], 40)
+        if requests < 12 or acquisition['account_remaining_usd'] < float(cap):
+            update(closed_progress(progress), state='failed',
+                   error='There isn’t enough provider capacity for all three research sections. Your project is saved.')
+            return
+        seconds = cutoff-loop.time()-8
+        if seconds <= 0:
+            update(closed_progress(progress), state='failed', error=DEADLINE)
+            return
+        sources = UnifiedSources(client, native, exa_limit=16)
+        last = 0.0
+
+        def publish(event):
+            nonlocal last, progress
+            if not event.get('ranking_revision') and loop.time()-last<.35 and event.get('record'):
+                return
+            last = loop.time()
+            delivery = snapshot(session)
+            progress = {**progress, **states(delivery)}
+            update(progress, delivery)
+
+        session = SpecializedResearchSession(project, model, sources,
+                    FiveMinuteLimits(duration=seconds, model_requests=requests), on_progress=publish)
+        progress.update({lane:'active' for lane in SECTIONS})
+        update(progress)
+        report = await session.run()
+        delivery = snapshot(session, final=report)
+        progress = {**progress, **states(delivery), 'organization':'active'}
+        update(progress, delivery)
+        try:
+            async with asyncio.timeout_at(cutoff):
+                await native.reconcile()
+        except (TimeoutError, ProviderFailure, httpx.HTTPError):
+            logging.getLogger(__name__).info('Provider reconciliation deferred to the existing ledger')
+        finally:
+            usage = native.usage()
+            logging.getLogger(__name__).info('Desktop research cost %s USD, outstanding %s USD',
+                        usage['receipt_cost_usd'], usage['outstanding_reservations_usd'])
+        originals = any(row.get('original') for row in delivery['publications'].values())
+        complete = originals and all(progress.get(lane)=='complete' for lane in SECTIONS)
+        result = 'complete' if complete else 'partial' if originals or report['stop_reason']=='deadline' else 'failed'
+        notice = None if complete else DEADLINE if report['stop_reason']=='deadline' else (
+            'Some research sections are incomplete. The workspace contains the results available so far.'
+            if originals else 'Research didn’t find any original posts this time. Your project is saved.')
+        progress['organization'] = 'complete' if result!='failed' else 'partial'
+        update(progress, delivery, state=result, error=notice)
