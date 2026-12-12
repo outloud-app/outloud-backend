@@ -373,15 +373,17 @@ def search_input(query, limit=20, platform='X',*,x_adapter=None):
             'maxItems':limit,'language':'en'}
 
 
+def x_cdn_url(value, host):
+    try:
+        parsed=urlsplit(value)
+        return value if (parsed.scheme=='https' and parsed.hostname==host and not parsed.username
+                         and not parsed.password and parsed.port in (None,443)) else ''
+    except (ValueError,TypeError,AttributeError):
+        return ''
+
+
 def x_post_media(row):
     """Admit only native media URLs on X's image and video hosts."""
-    def cdn(value, host):
-        try:
-            parsed=urlsplit(value)
-            return value if (parsed.scheme=='https' and parsed.hostname==host and not parsed.username
-                             and not parsed.password and parsed.port in (None,443)) else ''
-        except (ValueError,TypeError,AttributeError):
-            return ''
     extended=row.get('extendedEntities') or row.get('extended_entities') or {}
     media=extended.get('media') if isinstance(extended,dict) else None
     media=media or row.get('media')
@@ -389,13 +391,13 @@ def x_post_media(row):
     for item in media:
         if not isinstance(item,dict):continue
         poster=next((url for field in ('media_url_https','mediaUrl','media_url','url','thumbnailUrl','previewImageUrl')
-                     if (url:=cdn(item.get(field),'pbs.twimg.com'))), '')
+                     if (url:=x_cdn_url(item.get(field),'pbs.twimg.com'))), '')
         if not poster:continue
         if item.get('type') in ('video','animated_gif'):
             info=item.get('video_info') or item.get('videoInfo') or {}
             variants=info.get('variants',[]) if isinstance(info,dict) else []
             video=next((url for entry in variants if isinstance(entry,dict)
-                        and (url:=cdn(entry.get('url'),'video.twimg.com'))), '')
+                        and (url:=x_cdn_url(entry.get('url'),'video.twimg.com'))), '')
             return {'type':'video','poster':poster,'url':video}
         if item.get('type') in ('photo','image'):
             return {'type':'image','poster':poster,'url':poster}

@@ -165,6 +165,54 @@ def test_preview_of_versioned_original_requires_same_desktop_owner(client, monke
     assert client.post(preview,headers=HEADERS,json={'url':source,'include_video':True}).status_code==404
 
 
+def test_x_preview_reuses_captured_media_without_acquisition(client, monkeypatch):
+    import live_discovery
+
+    reply(monkeypatch)
+    delivery = fixture_delivery()
+    first = delivery['publications']['competitors-0']
+    later = delivery['publications']['competitors-1']
+    poster = 'https://pbs.twimg.com/media/original.jpg'
+    clip = 'https://video.twimg.com/movie.mp4'
+    later['original']['media'] = {'type': 'video', 'poster': poster, 'url': clip}
+
+    async def complete(data, metadata, model, deadline, update):
+        update(dict.fromkeys(desktop.MILESTONES, 'complete'), delivery, 'complete')
+
+    def unexpected_fetch(_):
+        raise AssertionError('A captured X attachment must never trigger acquisition')
+
+    monkeypatch.setattr(desktop, 'run_engine', complete)
+    monkeypatch.setattr(live_discovery, 'fetch_post_preview', unexpected_fetch)
+    project = client.post('/desktop/research', headers=HEADERS, json=BRIEF).json()['id']
+    stream = f'/desktop/projects/{project}/stream'
+    client.post(stream, headers=HEADERS, json={})
+    get_when(client, stream, lambda r: r['status'] == 'complete')
+    path = '/desktop/sources/thumbnail'
+    check = {'url': first['url']}
+    assert client.post(path, headers=HEADERS, json=check).json() == {'thumbnail': poster, 'media_type': 'video'}
+    assert client.post(path, headers=HEADERS, json={**check, 'include_video': True}).json()['video'] == clip
+    alias = 'https://twitter.com/Product_Founder/status/2000000000000000011?s=20'
+    assert client.post(path, headers=HEADERS, json={'url': alias}).json()['thumbnail'] == poster
+    assert client.post(path, headers=HEADERS, json={'url': alias.replace('0011', '00110')}).status_code == 404
+    reply(monkeypatch, license_subject='c'*64)
+    assert client.post(path, headers=HEADERS, json=check).status_code == 404
+
+
+def test_desktop_source_icon_caches_metadata_without_onboarding_usage(client, monkeypatch):
+    reply(monkeypatch)
+    calls = []
+    icon = 'https://example.com/source-icon.png'
+    monkeypatch.setattr(app, 'page_metadata', lambda url: calls.append(url) or {'icon': icon})
+    request = {'url': 'https://example.com/product'}
+    path = '/desktop/sources/icon'
+    for _ in range(2):
+        assert client.post(path, headers=HEADERS, json=request).json() == {'icon': icon}
+    assert calls == [request['url']]
+    with app.connect() as db:
+        assert db.execute("SELECT key FROM limits WHERE key LIKE 'metadata-attempt:%'").fetchone() is None
+
+
 def test_landing_icon_prefers_highest_resolution_publisher_asset():
     parser = app.MetadataParser()
     parser.feed('<link rel="icon" href="/icon32.png" sizes="32x32">'

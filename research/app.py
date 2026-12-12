@@ -988,6 +988,31 @@ def desktop_metadata(body: MetadataRequest, request: Request, identity: str = De
     return metadata(body,request)
 
 
+@app.post('/desktop/sources/icon')
+def desktop_source_icon(body: MetadataRequest, identity: str = Depends(desktop_identity)):
+    # The Sources panel can show many logos at once. Keep its reads separate from onboarding.
+    key = 'source-icon:' + body.url
+    with research_lock(key):
+        with connect() as db:
+            cached = db.execute('SELECT data FROM metadata_cache WHERE url=? AND created>?',
+                                (body.url, time.time()-21600)).fetchone()
+            if cached:
+                return {'icon': json.loads(cached['data']).get('icon', '')}
+            cached = db.execute('SELECT data FROM research_cache WHERE key=? AND created>?',
+                                (key, time.time()-21600)).fetchone()
+            if cached:
+                return json.loads(cached['data'])
+            consume(db, 'desktop-source-icon:' + identity + ':' + time.strftime('%Y-%m-%d', time.gmtime()), 75)
+        try:
+            icon = page_metadata(body.url).get('icon', '')
+        except (ValueError, OSError, UnicodeError, http.client.HTTPException):
+            icon = ''
+        result = {'icon': safe_asset(icon) if icon else ''}
+        with connect() as db:
+            db.execute('INSERT OR REPLACE INTO research_cache VALUES(?,?,?)', (key, json.dumps(result), time.time()))
+        return result
+
+
 @app.post("/projects/{project_id}/preview")
 def preview(project_id: str, body: Publication, request: Request):
     owned(request, project_id)
@@ -1144,7 +1169,7 @@ async def local_commerce_proxy(action: str, request: Request):
         raise HTTPException(503,"Checkout is temporarily unavailable. Please try again.")
 
 
-THUMBNAIL_LOCK = threading.Lock()
+THUMBNAIL_SLOTS = threading.BoundedSemaphore(4)
 
 TIKTOK_COVER_CACHE = 'tiktok-cover-v3:'
 
@@ -1172,26 +1197,65 @@ def get_source_preview(request, url, include_video=False, *, desktop=False):
     identity=owner(request)
     post=post_identity(url)
     if not post:raise HTTPException(400,'Unsupported source.')
+
+    def x_status(post):
+        path = urlsplit(post[1]).path if post and post[0] == 'X' else ''
+        match = re.fullmatch(r'/[A-Za-z0-9_]+/status/(\d+)/', path)
+        return match[1] if match else ''
+
+    status_id = x_status(post)
+
+    def matches(candidate):
+        return candidate == url or (status_id and x_status(post_identity(candidate)) == status_id)
+
     # Only retrieve previews for posts already returned to this visitor.
     with connect() as db:
-        rows=db.execute('SELECT results FROM projects WHERE owner=?',(identity,)).fetchall()
-        versioned = None
+        rows=db.execute('SELECT results FROM projects WHERE owner=? ORDER BY created DESC',(identity,)).fetchall()
+        versioned = []
         if desktop:
             from desktop_research import table
             table(db)
-            versioned = db.execute("""SELECT 1 FROM desktop_research_jobs job
+            candidates = db.execute("""WITH captured AS (
+                SELECT publication.value AS item FROM desktop_research_jobs job
                 JOIN projects project ON project.id=job.project_id
-                JOIN json_each(COALESCE(job.delivery,'{}'),'$.publications') publication
-                WHERE project.owner=? AND json_extract(publication.value,'$.url')=?
+                JOIN json_each(COALESCE(job.delivery,'{}'),'$.publications') publication WHERE project.owner=?
                 UNION ALL
-                SELECT 1 FROM desktop_research_jobs job JOIN projects project ON project.id=job.project_id
-                JOIN json_each(COALESCE(job.previous,'{}'),'$.publications') publication
-                WHERE project.owner=? AND json_extract(publication.value,'$.url')=? LIMIT 1
-                """,(identity,url,identity,url)).fetchone()
-    if not versioned and not any(s.get('url')==url for row in rows for s in (json.loads(row['results']).get('discover',[])+json.loads(row['results']).get('conversations',[]))):
+                SELECT publication.value FROM desktop_research_jobs job
+                JOIN projects project ON project.id=job.project_id
+                JOIN json_each(COALESCE(job.previous,'{}'),'$.publications') publication WHERE project.owner=?
+                ) SELECT json_extract(item,'$.url') AS url, json_extract(item,'$.original.media') AS media
+                FROM captured WHERE url=? OR (?!='' AND instr(url,?)>0)
+                """,(identity,identity,url,status_id,status_id)).fetchall()
+            versioned = [row for row in candidates if matches(row['url'])]
+    legacy = []
+    if not versioned or post[0] == 'X':
+        for row in rows:
+            results = json.loads(row['results'])
+            legacy.extend(source for section in ('discover', 'conversations')
+                          for source in results.get(section, []) if matches(source.get('url')))
+    if not versioned and not legacy:
         raise HTTPException(404,'Reference not found in your projects.')
+    if post[0] == 'X':
+        # Reuse captured media. A missing attachment never triggers another collection.
+        from native_conversations import x_cdn_url
+        media_records = [json.loads(row['media']) for row in versioned if row['media']]
+        media_records.extend(source.get('media') for source in legacy)
+        for media in media_records:
+            if not isinstance(media, dict):
+                continue
+            poster = x_cdn_url(media.get('poster'), 'pbs.twimg.com')
+            if not poster and media.get('type') == 'image':
+                poster = x_cdn_url(media.get('url'), 'pbs.twimg.com')
+            video = x_cdn_url(media.get('url'), 'video.twimg.com') if media.get('type') == 'video' else ''
+            if poster or video:
+                result = {'thumbnail': poster, 'media_type': 'video' if media.get('type') == 'video' else 'image'}
+                if include_video and video:
+                    result['video'] = video
+                return result
+        return {'thumbnail': ''}
     key=('media-preview:' if include_video else 'thumbnail:')+(TIKTOK_COVER_CACHE if post[0]=='TikTok' else '')+url
-    with THUMBNAIL_LOCK:
+    # Coalesce the same post while permitting different visible covers to load together.
+    with research_lock('preview:'+key):
         with connect() as db:
             cached=db.execute('SELECT data FROM research_cache WHERE key=? AND created>?',(key,time.time()-1800)).fetchone()
             if cached:return json.loads(cached['data'])
@@ -1200,7 +1264,8 @@ def get_source_preview(request, url, include_video=False, *, desktop=False):
                 consume(db,'desktop-thumbnail:'+identity+':'+time.strftime('%Y-%m-%dT%H',time.gmtime()),100)
             else:
                 consume(db,'thumbnail:'+identity+':'+time.strftime('%Y-%m-%d',time.gmtime()),100)
-        result=fetch_post_preview(url) if include_video or post[0]=='TikTok' else {'thumbnail':fetch_thumbnail(url)}
+        with THUMBNAIL_SLOTS:
+            result=fetch_post_preview(url) if include_video or post[0]=='TikTok' else {'thumbnail':fetch_thumbnail(url)}
         with connect() as db:db.execute('INSERT OR REPLACE INTO research_cache VALUES(?,?,?)',(key,json.dumps(result),time.time()))
     return result
 
