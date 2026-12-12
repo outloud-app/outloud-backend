@@ -9,17 +9,18 @@ from urllib.parse import urlsplit
 
 from pydantic import Field, StringConstraints, model_validator
 
+from agentic_competitors import publisher_marketing, video_original
 from agentic_intent import Purpose, lead_identifier
 from agentic_providers import ProviderFailure, original_key
 from agentic_research import Arguments, PARALLEL_SEARCHES, Query, RedditSearch, tool
 from agentic_unfiltered import SEARCH_INSTRUCTIONS, UnfilteredResearchSession, evidence_block, evidence_markdown, freshness
 from agentic_unified_sources import MEDIA_CAPS, MEDIA_DAYS, media_key, website_url
-from competitor_accounts import source_handle
 from live_discovery import post_identity
 from research_quality import publication_is_verified
 
 Section = Literal['conversations', 'competitors', 'for_you']
 Platform = Literal['Instagram', 'TikTok']
+PublisherPlatform = Literal['Reddit', 'X', 'Instagram', 'TikTok']
 Identity = Annotated[str, StringConstraints(min_length=3, max_length=120)]
 URL = Annotated[str, StringConstraints(min_length=8, max_length=500)]
 SECTIONS = ('conversations', 'competitors', 'for_you')
@@ -74,7 +75,7 @@ class CompetitorSite(Arguments):
 
 class PublisherSearch(Arguments):
     competitor_id: Identity
-    platform: Platform
+    platform: PublisherPlatform
     handle: Identity
     purpose: Purpose
     limit: int = Field(default=12, ge=1, le=20)
@@ -132,6 +133,7 @@ class UnifiedResearchSession(UnfilteredResearchSession):
         self.products = {}
         self.media_by_url = {}
         self.attempted_media = set()
+        self.competitor_reused = set()
         self.section_finished = {}
         self.started_sections = set()
         self.lane_first = {}
@@ -206,12 +208,32 @@ class UnifiedResearchSession(UnfilteredResearchSession):
     def record_search_row(self, source, event, exclusions, *, indexed):
         entry_id = super().record_search_row(source, event, exclusions, indexed=indexed)
         if entry_id and indexed:
-            self.progress('conversations', self.entries[original_key(source['url'])])
+            key = original_key(source['url'])
+            entry = self.entries[key]
+            existing = self.media_records.get(key,{}).get('original')
+            if existing and not entry['original'] and publication_is_verified(existing.get('published_at'),days=30):
+                super().attach_original(entry,existing,'shared_original')
+                self.competitor_reused.add(key)
+            self.progress('conversations', entry)
         return entry_id
 
     def attach_original(self, entry, original, status):
         super().attach_original(entry, original, status)
         self.progress('conversations', entry)
+        self.share_original_with_competitors(original)
+
+    def share_original_with_competitors(self,original,*,collection=None):
+        key = media_key(original['url']) or original_key(original['url'])
+        if not key:
+            return
+        for competitor in self.products.values():
+            for account in competitor['profiles'].get(original['platform'], []):
+                if publisher_marketing(original,competitor,account) and publication_is_verified(
+                        original.get('published_at'),days=MEDIA_DAYS['competitors']):
+                    event = self.attribution(collection or 'shared_original',competitor,account)
+                    self.record_media('competitors',original['url'],event,original=original)
+                    if not collection:
+                        self.competitor_reused.add(key)
 
     def section_state(self, lane):
         rows = (self.entries.values() if lane == 'conversations'
@@ -298,10 +320,10 @@ class UnifiedResearchSession(UnfilteredResearchSession):
         if event not in evidence:
             evidence.append(event)
             row['sections'][lane] = evidence
-        self.progress(lane, row)
+            self.progress(lane, row)
 
     def record_media(self, lane, url, event, *, indexed=None, original=None):
-        key = media_key(url)
+        key = media_key(url) or original_key(url)
         row = self.media_records.setdefault(key, {'id':lead_identifier(key), 'url':url, 'platform':key[0],
                                                   'sections':{}, 'indexed':None, 'original':None,
                                                   'retrieval_status':'indexed_only'})
@@ -317,13 +339,22 @@ class UnifiedResearchSession(UnfilteredResearchSession):
     def share_verified_publisher(self, key):
         row = self.media_records[key]
         original = row['original']
-        if not original:
-            return
-        for competitor in self.products.values():
-            for account in competitor['profiles'].get(row['platform'], []):
-                if account['handle'] == source_handle(original):
-                    self.link_media('competitors',key,{'tool':'shared_original','competitor_id':competitor['id'],
-                                                       'publisher_account':account['url']})
+        if original and key in self.lane_posts['for_you']:
+            self.share_original_with_competitors(original)
+
+    @staticmethod
+    def attribution(tool_name,product,account):
+        return {'tool':tool_name,'competitor_id':product['id'],'publisher_account':account['url'],
+                'publisher_role':account.get('role','brand'),
+                'attribution_evidence':account.get('evidence',account.get('evidence_url',product.get('website'))),
+                'attribution_basis':account.get('verification_basis',product.get('verification_basis'))}
+
+    def reuse_competitor_originals(self):
+        for key in list(self.media_records):
+            self.share_verified_publisher(key)
+        for entry in self.entries.values():
+            if entry['original']:
+                self.share_original_with_competitors(entry['original'])
 
     async def discover(self, name, arguments):
         lane = self.lane_for(name)
@@ -410,8 +441,7 @@ class UnifiedResearchSession(UnfilteredResearchSession):
             raise ValueError('duplicate_operation')
         self.products[key] = {'id':key, 'discovered_url':url, **product, 'relationship':arguments.relation,
                               'relationship_basis':arguments.purpose}
-        for record in self.media_records:
-            self.share_verified_publisher(record)
+        self.reuse_competitor_originals()
         self.progress('competitors')
         return {'returned':1, 'source_ids':[key], 'provider':'publisher_site'}
 
@@ -427,21 +457,24 @@ class UnifiedResearchSession(UnfilteredResearchSession):
         exclusions = Counter({'malformed':max(0,raw-len(originals))})
         ids = []
         for original in originals:
-            key = media_key(original['url'])
+            key = (media_key(original['url']) or original_key(original['url'])) if publisher else media_key(original['url'])
             if not key or requested is not None and key not in requested:
                 exclusions['malformed'] += 1
                 continue
             if not publication_is_verified(original.get('published_at'), days=MEDIA_DAYS[lane]):
                 exclusions['unverified_or_stale_date'] += 1
                 continue
-            if publisher and source_handle(original) != publisher['handle']:
-                exclusions['publisher_mismatch'] += 1
+            if not video_original(original):
+                exclusions['unsupported_publication_format'] += 1
+                continue
+            if publisher and not publisher_marketing(original,self.products[arguments.competitor_id],publisher):
+                exclusions['unattributed_or_not_product_marketing'] += 1
                 continue
             if key in self.media_records and self.media_records[key]['original']:
                 exclusions['duplicates'] += 1
             event = self.event(arguments,name)
             if publisher:
-                event['publisher_account'] = publisher['url']
+                event.update(self.attribution(name,self.products[arguments.competitor_id],publisher))
             row = self.record_media(lane,original['url'],event,original=original)
             ids.append(row['id'])
             self.share_verified_publisher(key)
@@ -470,7 +503,13 @@ class UnifiedResearchSession(UnfilteredResearchSession):
         if account is None:
             raise ProviderFailure('publisher_site','unverified_publisher_account')
         self.once('publisher_posts',arguments.competitor_id,arguments.platform,handle)
-        result = await self.sources.collect_media(arguments.platform,'publisher',handle,arguments.limit,'competitors')
+        if arguments.platform in ('X','Reddit'):
+            target = product.get('product_name') or product['title'].split(' | ')[0]
+            if account.get('role','brand')=='brand' and account.get('dedicated',True):
+                target = ''
+            result = await self.sources.competitor_posts(arguments.platform,target,arguments.limit,handle=handle)
+        else:
+            result = await self.sources.collect_media(arguments.platform,'publisher',handle,arguments.limit,'competitors')
         return self.add_originals('publisher_posts',arguments,*result,publisher=account)
 
     async def retrieve_media(self, arguments):
@@ -622,3 +661,30 @@ def unified_evidence_markdown(report):
             lines.append(f'| {number[entry_id]} | {score} | {reason} |')
         lines.append('')
     return '\n'.join(lines)
+
+
+def experimental_delivery_snapshot(report):
+    """Explicit section membership over canonical publication identities for desktop integration."""
+    sections,publications = {},{}
+    for lane,state in report['sections'].items():
+        rows = report['results'] if lane=='conversations' else state['publications']
+        sections[lane] = {'status':state['status'],'completion_seconds':state['completion_seconds'],
+                          'publication_ids':state.get('ranked_ids') or [row['id'] for row in rows]}
+        for row in rows:
+            original = row['original']
+            indexed = row['indexed']
+            if original is None and indexed is None:
+                continue
+            publication = publications.setdefault(row['id'],{'id':row['id'],'platform':row['platform'],
+                'url':row['url'],'original':None,'indexed':None,'sections':{}})
+            if publication['original'] is None and original:
+                publication['original'] = {key:value for key,value in original.items()
+                                           if key not in ('section','competitor')}
+            if publication['indexed'] is None and indexed:
+                publication['indexed'] = indexed
+            publication['sections'][lane] = {'retrieval_status':row['retrieval_status'],
+                'ranking':state.get('ranking',{}).get(row['id']),
+                'attribution':row.get('sections',{}).get(lane,[]) if lane=='competitors' else []}
+    competitors = {product['id']:product for product in report.get('verified_competitors',[])}
+    return {'version':1,'sections':sections,'publications':publications,'competitors':competitors,
+            'competitor_targets':report.get('competitor_targets',[])}

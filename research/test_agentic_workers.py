@@ -201,6 +201,7 @@ def test_alternative_profile_requires_a_matching_publisher_domain(monkeypatch):
     accounts,raw,_=asyncio.run(sources.find_publisher('Instagram',{'website':WEBSITE},'Fixture inventory tool'))
     assert raw==2
     assert accounts==[{'handle':'verifiedbrand','url':'https://www.instagram.com/verifiedbrand/',
+                       'role':'affiliate','evidence_url':WEBSITE,
                        'verification_basis':'profile_links_to_official_product_domain'}]
 
 

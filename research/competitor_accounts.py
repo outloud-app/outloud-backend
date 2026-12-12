@@ -54,7 +54,7 @@ def matching_profile(row, name):
     if not handle and identity is row.get('authorMeta'):handle=identity.get('name')
     if not isinstance(handle,str) or not _HANDLE.fullmatch(handle):return None
     display=identity.get('fullName') or identity.get('nickname') or identity.get('displayName') or identity.get('name') or ''
-    if brand(name) not in {brand(handle),brand(display)}:return None
+    if name is not None and brand(name) not in {brand(handle),brand(display)}:return None
     links=[]
     entities=identity.get('entities') or {}
     if isinstance(entities,dict):

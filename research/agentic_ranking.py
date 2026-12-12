@@ -18,8 +18,9 @@ RUBRICS = {
                      'requests for alternatives, and specific questions about the workflow. Rank useful indirect '
                      'audience evidence below equally specific firsthand experiences. Rank promotions, generic '
                      'industry commentary and unrelated posts lower. Purchase intent or a software request is optional.',
-    'competitors': 'Rate the competitive relationship and how useful this verified publisher publication is '
-                   'for understanding marketing, messaging or content formats. A useful substitute can rank highly.',
+    'competitors': 'Rate the competitive relationship, publisher affiliation, usefulness for positioning and '
+                   'messaging, the creative idea and any product or launch insights. Use observed engagement as context. '
+                   'A low-engagement founder launch can be valuable.',
     'for_you': 'Rate audience fit, the communicable content idea, and observed attention. Compare exposure within '
                'the same platform and measurement basis. Observed interaction rates give context to reach. Missing '
                'counts are unknown, and a high rate from very few exposures is weak evidence. A raw view count alone '
@@ -67,6 +68,10 @@ def rank_payload(row, section):
         item['observed_attention'] = media_attention(original)
         item['format'] = original.get('kind')
     if section == 'competitors':
+        item['observed_attention'] = media_attention(original)
+        item['format'] = original.get('kind')
+        item['publisher_roles'] = list(dict.fromkeys(event.get('publisher_role','brand') for event in
+            row.get('sections',{}).get(section,[])))
         item['verified_publisher_evidence'] = list(dict.fromkeys(
             event['publisher_account'] for event in row.get('sections',{}).get(section,[])
             if event.get('publisher_account')))[:2]

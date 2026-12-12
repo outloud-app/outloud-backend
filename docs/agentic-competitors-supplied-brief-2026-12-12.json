@@ -1,0 +1,21 @@
+{
+  "name": "MacroFactor app – Smart Macro Tracker & Diet Coach",
+  "platform": "iOS",
+  "status": "launched",
+  "url": "https://macrofactor.com/macrofactor/",
+  "description": "Reach your diet goals with MacroFactor, the smartest macro tracker and diet coach app. Download and try it free now.",
+  "category": "other",
+  "audience": "People looking to track their nutrition and manage their weight.",
+  "keywords": [
+    "calorie tracking",
+    "nutrition",
+    "food logging",
+    "macros",
+    "weight management"
+  ],
+  "competitors": [
+    "Cronometer",
+    "https://www.mynetdiary.com/"
+  ],
+  "followed_sources": []
+}

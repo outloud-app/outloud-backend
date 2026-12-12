@@ -9,8 +9,9 @@ from urllib.parse import parse_qs, urlsplit
 
 import httpx
 
-from agentic_providers import ProviderFailure, PublicConversationSources
-from competitor_accounts import actor_input, brand, official_handle, profile
+from agentic_providers import MEMO23_ACTOR, ProviderFailure, PublicConversationSources
+from agentic_competitors import DOMAINS, PUBLISHER_CAPS, add_account, publisher_profile, publisher_url
+from competitor_accounts import actor_input, brand, matching_profile
 from live_discovery import post_identity
 from native_conversations import ConversationUnavailable
 from research_providers import (MEDIA_ACTORS, instagram_discovery_input, instagram_keyword_input,
@@ -18,9 +19,10 @@ from research_providers import (MEDIA_ACTORS, instagram_discovery_input, instagr
 
 MEDIA_CAPS = {'Instagram': .10, 'TikTok': .50}
 PUBLISHER_ACTORS = {**MEDIA_ACTORS, 'Instagram': 'apify~instagram-reel-scraper'}
+REDDIT_ACTOR = 'harshmaur~reddit-scraper'
 MEDIA_DAYS = {'for_you': 90, 'competitors': 365}
 MEDIA_PLATFORMS = frozenset(MEDIA_CAPS)
-EDITORIAL_PATHS = {'articles','blog','guides','news','resources','reviews','alternatives','compare','comparisons'}
+EDITORIAL_PATHS = {'articles','blog','blogs','guides','news','resources','reviews','alternatives','compare','comparisons'}
 DIRECTORY_DESCRIPTION = re.compile(
     r'\b(?:software|app|startup|product) (?:directory|directories|discovery platform|review platform)\b|'
     r'\b(?:discover|browse|compare|find) (?:the )?best (?:software|apps|products|tools|alternatives)\b', re.I)
@@ -101,6 +103,7 @@ class UnifiedSources(PublicConversationSources):
                                     for action in (('search', 'publisher', 'lookup', 'keyword')
                                                    if platform == 'Instagram' else ('search', 'publisher', 'lookup'))}
                           for platform in MEDIA_CAPS}
+        value['competitor_publishers'] = {platform:self.competitor_status(platform) for platform in PUBLISHER_CAPS}
         return value
 
     @staticmethod
@@ -111,11 +114,15 @@ class UnifiedSources(PublicConversationSources):
             return 'apify~instagram-hashtag-scraper'
         return MEDIA_ACTORS[platform]
 
-    async def search_index(self, query, limit, *, products=False):
+    async def search_index(self, query, limit, *, products=False, domains=None, days=None):
         arguments = {'query': query, 'numResults': limit, 'enableHighlights': True}
         if not products:
             cutoff = datetime.now(timezone.utc)-timedelta(days=MEDIA_DAYS['for_you'])
             arguments.update(includeDomains=['instagram.com','tiktok.com'], startPublishedDate=cutoff.isoformat())
+        if domains:
+            arguments['includeDomains'] = domains
+        if days:
+            arguments['startPublishedDate'] = (datetime.now(timezone.utc)-timedelta(days=days)).isoformat()
         payload = {'jsonrpc':'2.0', 'id':1, 'method':'tools/call',
                    'params':{'name':'web_search_advanced_exa','arguments':arguments}}
         response = await self.exa_request(payload)
@@ -148,11 +155,11 @@ class UnifiedSources(PublicConversationSources):
         at_store = metadata.get('method') in {'app_store_metadata','google_play_metadata'}
         editorial = not at_store and (bool(EDITORIAL_PATHS.intersection(path)) or (
             not app.get('name') and DIRECTORY_DESCRIPTION.search(metadata['title']+' '+metadata['description'])))
-        explicit = {profile(link) for link in structured}
+        explicit = {publisher_profile(link) for link in structured}
         labels = {brand(urlsplit(actual).hostname.removeprefix('www.').split('.')[0]),
                   brand(app.get('name') or ''),brand(metadata['title'])}
         for link in (*metadata.get('social_links', []), *structured):
-            if (identity := profile(link)) and identity[0] in MEDIA_PLATFORMS:
+            if identity := publisher_profile(link):
                 profiles.setdefault(identity[0], {})[identity[1]] = link
         confirmed = {}
         for platform,handles in profiles.items():
@@ -160,9 +167,12 @@ class UnifiedSources(PublicConversationSources):
             if not attributed and len(handles)==1:
                 attributed = [(handle,link) for handle,link in handles.items()
                               if any(len(label)>=4 and brand(handle).startswith(label) for label in labels)]
-            if len(attributed)==1:
-                handle,link = attributed[0]
-                confirmed[platform] = [{'handle':handle,'url':link}]
+            for handle,link in attributed:
+                account = {'handle':handle,'url':link}
+                if (platform,handle) in explicit:
+                    account.update(role='brand' if any(brand(handle)==label for label in labels) else 'affiliate',
+                                   evidence_url=actual, verification_basis='first_party_structured_profile')
+                confirmed.setdefault(platform,[]).append(account)
         return {'website':actual, 'title':metadata['title'], 'description':metadata['description'],
                 'site_role':'discovery_source' if editorial else 'product_site',
                 'product_name':app.get('name') or (metadata['title'] if at_store else ''),
@@ -183,29 +193,76 @@ class UnifiedSources(PublicConversationSources):
             if product['site_role']=='discovery_source' and homepage['site_role']=='product_site':
                 return {**product,'related_homepage':homepage['website']}
             for platform, accounts in homepage['profiles'].items():
-                product['profiles'].setdefault(platform,[{**account,'verification_url':homepage['website']}
-                                                        for account in accounts])
+                for account in accounts:
+                    add_account(product,platform,{**account,'verification_url':homepage['website']})
         return product
 
     async def find_publisher(self, platform, product, name):
         availability = self.media_status(platform, 'search')
         if availability != 'available':
             raise ProviderFailure('apify', availability)
+        if not product.get('website'):
+            raise ProviderFailure('publisher_site','corroborated_product_site_required_for_profile_search')
         domain = urlsplit(product['website']).hostname.removeprefix('www.')
+        expected_listing = store_product_id(urlsplit(product['website']))
         try:
             rows, raw, receipt = await self.native.run_dataset(
                 MEDIA_ACTORS[platform], 'unified-profile', MEDIA_CAPS[platform],
                 actor_input(platform,name,False),5,platform,lane='competitors')
         except ConversationUnavailable as error:
             raise ProviderFailure('apify',type(error).__name__) from None
-        handles = {handle for row in rows if (handle := official_handle(row,name,domain))}
         accounts = []
-        if len(handles) == 1:
-            handle = handles.pop()
-            url = ('https://www.instagram.com/'+handle+'/' if platform == 'Instagram'
-                   else 'https://www.tiktok.com/@'+handle)
-            accounts.append({'handle':handle,'url':url,'verification_basis':'profile_links_to_official_product_domain'})
+        for row in rows:
+            if not isinstance(row,dict) or not (matched := matching_profile(row,None)):
+                continue
+            handle,links = matched
+            if not any(urlsplit(link).hostname.removeprefix('www.')==domain and
+                       (not expected_listing or expected_listing==store_product_id(urlsplit(link)))
+                       for raw in links if (link:=website_url(raw))):
+                continue
+            if not any(account['handle']==handle for account in accounts):
+                url = publisher_url(platform,handle)
+                if platform=='Instagram':
+                    url += '/'
+                accounts.append({'handle':handle,'url':url,'role':'affiliate','evidence_url':product['website'],
+                                 'verification_basis':'profile_links_to_official_product_domain'})
         return accounts,raw,receipt
+
+    def competitor_status(self,platform):
+        if platform in MEDIA_CAPS:
+            return self.media_status(platform,'publisher')
+        if not self.native or platform=='X' and getattr(self.native,'verified_x_adapter',None)!='memo23':
+            return 'verified_native_route_unavailable'
+        actor = MEMO23_ACTOR if platform=='X' else REDDIT_ACTOR
+        return self.native.paused.get(actor) or ('available' if self.native.remaining_usd()>=PUBLISHER_CAPS[platform]
+                                                else 'experiment_reservation_limit')
+
+    async def competitor_posts(self,platform,target,limit,*,handle=None):
+        availability = self.competitor_status(platform)
+        if availability!='available':
+            raise ProviderFailure('apify',availability)
+        if platform in MEDIA_CAPS:
+            if handle:
+                return await self.collect_media(platform,'publisher',handle,limit,'competitors')
+            if platform=='Instagram':
+                target=' '.join(target.split()[:8])
+                if len(target.split())<2:
+                    target += ' app'
+            return await self.collect_media(platform,'keyword' if platform=='Instagram' else 'search',
+                                            target,limit,'competitors')
+        query = ((f'from:{handle} {target}' if platform=='X' else f'author:{handle} {target}').strip()
+                 if handle else target)
+        try:
+            if platform=='X':
+                sources = await self.native.search_memo23(query,limit,lane='competitors',days=MEDIA_DAYS['competitors'])
+                return sources,sources.raw,sources.receipts[0]
+            payload = {'searchTerms':[query],'searchPosts':True,'searchComments':False,'searchSort':'relevance',
+                       'searchTime':'year','maxPostsCount':limit,'crawlCommentsPerPost':False,'includeNSFW':False}
+            rows,raw,receipt = await self.native.run_dataset(REDDIT_ACTOR,'competitor-reddit-search',.06,
+                                                           payload,limit,'Reddit',lane='competitors')
+            return self.native.search_rows(rows,raw,'Reddit',limit),raw,receipt
+        except ConversationUnavailable as error:
+            raise ProviderFailure('apify',type(error).__name__) from None
 
     async def collect_media(self, platform, action, target, limit, lane):
         availability = self.media_status(platform, action)

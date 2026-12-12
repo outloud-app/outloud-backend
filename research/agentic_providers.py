@@ -613,8 +613,10 @@ class ApifyPrepaidSearch:
         self.audit_id = 'agentic-'+uuid.uuid4().hex
         self.started_run_or_reserved = False
         self.runs = {}
+        self.competitor_actor_operations = []
         self.slots = asyncio.Semaphore(1)
         self.start_lock = asyncio.Lock()
+        self.monthly_ceiling = None
         self.verified_x_adapter = None
         self.experimental_x_only = False
         self.paused = {}
@@ -724,7 +726,8 @@ class ApifyPrepaidSearch:
         self.require_start_time(seconds)
         with spend_scope(lane=lane, audit_project=self.audit_id):
             try:
-                reservation = reserve(budget_path(), 'apify-'+purpose, ceiling)
+                reservation = reserve(budget_path(), 'apify-'+purpose, ceiling,
+                                      ceiling_microusd=self.monthly_ceiling)
             except BudgetExceeded:
                 raise ProviderFailure('apify', 'existing_budget_limit') from None
         self.started_run_or_reserved = True
@@ -744,6 +747,9 @@ class ApifyPrepaidSearch:
             raise ProviderFailure('apify', 'malformed_run')
         bind_run(reservation, run_id, self.owner)
         self.runs[run_id] = run['status']
+        if lane=='competitors':
+            self.competitor_actor_operations.append({'actor':actor,'operation':purpose,'request':payload,
+                                                     'ceiling_usd':cap,'run_id':run_id})
         return run, run_id, dataset_id
 
     async def run_dataset(self, actor, purpose, cap, payload, limit, platform, *, lane='conversations'):
@@ -846,14 +852,14 @@ class ApifyPrepaidSearch:
             return results
         raise ProviderFailure('apify', 'x_search_adapters_unavailable')
 
-    async def search_memo23(self,query,limit):
+    async def search_memo23(self,query,limit,*,lane='conversations',days=30):
         effective_limit = max(10,limit)
-        cutoff = (datetime.now(timezone.utc)-timedelta(days=30)).date().isoformat()
+        cutoff = (datetime.now(timezone.utc)-timedelta(days=days)).date().isoformat()
         payload = {'searchQueries':[query], 'searchType':'Latest', 'start':cutoff,
                    'tweetLanguage':'en', 'maxTweetsPerQuery':effective_limit, 'excludeRetweets':True}
         try:
             rows,raw,receipt = await self.run_dataset(MEMO23_ACTOR,'native-x-search',MEMO23_CAP,
-                                                       payload,effective_limit,'X')
+                                                       payload,effective_limit,'X',lane=lane)
         except ConversationUnavailable as error:
             self.paused[MEMO23_ACTOR] = type(error).__name__
             raise ProviderFailure('apify',self.paused[MEMO23_ACTOR]) from None
@@ -889,7 +895,7 @@ class ApifyPrepaidSearch:
                                   'malformed': raw-len(rows)+len(visible)-len(results)}
         return results
 
-    async def retrieve_originals(self, urls, expand=False):
+    async def retrieve_originals(self, urls, expand=False, *, lane='conversations'):
         groups = {platform: [url for url in urls if original_key(url)[0] == platform]
                   for platform in ('Reddit', 'X')}
 
@@ -915,7 +921,7 @@ class ApifyPrepaidSearch:
                 limit = len(batch)*per_post
             try:
                 rows, raw, receipt = await self.run_dataset(actor, 'native-'+platform.lower()+'-original',
-                                                   cap, payload, limit, platform)
+                                                   cap, payload, limit, platform,lane=lane)
             except (ProviderFailure, ConversationUnavailable, httpx.HTTPError, TimeoutError, ValueError) as error:
                 reason = str(error) if isinstance(error, ProviderFailure) else type(error).__name__
                 return CollectionRows([], raw=0), dict.fromkeys(batch, reason)

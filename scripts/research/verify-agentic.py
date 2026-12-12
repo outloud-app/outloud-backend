@@ -140,6 +140,9 @@ async def main(args, api_key, model_name, project, apify_token, evaluator_name=N
                 native.experimental_x_only = True
                 native.slots = asyncio.Semaphore(2)
                 native.reddit_actor_seconds = 40
+                if args.competitors_only and args.validation_monthly_ceiling_usd is not None:
+                    from provider_budget import micros
+                    native.monthly_ceiling = micros(args.validation_monthly_ceiling_usd)
         exa_options = {'exa_limit':args.exa_searches, 'exa_api_key':exa_api_key if args.exa_credit_usd else None,
                        'exa_credit_cap':args.exa_credit_usd}
         if args.unified:
@@ -162,8 +165,11 @@ async def main(args, api_key, model_name, project, apify_token, evaluator_name=N
             from agentic_unfiltered import UnfilteredResearchSession
 
             session_type = SpecializedResearchSession if args.unified else UnfilteredResearchSession
-            session = session_type(project, model, sources, limits,
+            options = {'competitors_only':args.competitors_only} if args.unified else {}
+            session = session_type(project, model, sources, limits, **options,
                 on_progress=lambda event: print(json.dumps(event), file=sys.stderr, flush=True))
+            if args.competitors_only:
+                session.seed_competitor_evidence(*(json.loads(path.read_text()) for path in args.saved_competitor_evidence))
             report = await session.run()
             report['exa_searches'] = sources.exa_searches
             report['exa_usage'] = sources.exa_usage()
@@ -180,8 +186,13 @@ async def main(args, api_key, model_name, project, apify_token, evaluator_name=N
                 report['provider_usage_after_reconciliation'] = reconciled
                 report['acquisition_cost_usd'] = reconciled['receipt_cost_usd']
                 report['outstanding_reservations_usd'] = reconciled['outstanding_reservations_usd']
+                if args.competitors_only:
+                    report['competitor_actor_operations'] = native.competitor_actor_operations
                 if args.unified:
                     report['sections'] = session.section_report(report['duration_seconds'], report['stop_reason'])
+            if args.unified:
+                from agentic_unified import experimental_delivery_snapshot
+                report['delivery'] = experimental_delivery_snapshot(report)
             return {'mode': 'unified_unfiltered' if args.unified else 'unfiltered_conversations',
                     'preflight': preflight, **report}
         session = ResearchSession(project, model, sources, limits,
@@ -228,6 +239,11 @@ def cli():
     parser.add_argument('--unfiltered', action='store_true',
                         help='Expose all eligible Conversations search evidence with automatic original retrieval.')
     parser.add_argument('--unified', action='store_true', help='Run the experimental three-section controller.')
+    parser.add_argument('--competitors-only', action='store_true', help='Run only the Competitors worker and shared ranking.')
+    parser.add_argument('--saved-competitor-evidence', type=Path, action='append', default=[],
+                        help='Recover known leads or originals in a focused validation.')
+    parser.add_argument('--validation-monthly-ceiling-usd', type=Decimal,
+                        help='Explicitly authorized temporary ceiling on the existing shared ledger for this validation process.')
     parser.add_argument('--desktop-brief', action='store_true', help='Use the macOS ResearchBrief payload and Backend defaults.')
     parser.add_argument('--publisher-metadata', type=Path, help='Use frozen publisher metadata from the desktop extraction path.')
     parser.add_argument('--exa-searches', type=int, help='Cap the number of Exa calls during this experiment.')
@@ -243,6 +259,14 @@ def cli():
     parser.add_argument('--verified-x-adapter', choices=('memo23','raven','atomus','scrapesmith','xquik'),
                         help='An Apify X adapter independently verified to deliver real originals on the configured account.')
     args = parser.parse_args()
+    if args.competitors_only and not args.unified:
+        parser.error('--competitors-only requires --unified.')
+    if args.saved_competitor_evidence and not args.competitors_only:
+        parser.error('Saved recovery evidence is available only in focused Competitors validation.')
+    if args.validation_monthly_ceiling_usd is not None and (
+            not args.competitors_only or not args.apify_prepaid_usd or
+            not args.validation_monthly_ceiling_usd.is_finite() or args.validation_monthly_ceiling_usd<=0):
+        parser.error('A temporary ledger ceiling requires a positive amount and focused prepaid validation.')
     maximum_seconds, maximum_requests = (300, 40) if args.unified else (420, 30)
     args.seconds = maximum_seconds if args.seconds is None else args.seconds
     args.requests = maximum_requests if args.requests is None else args.requests
