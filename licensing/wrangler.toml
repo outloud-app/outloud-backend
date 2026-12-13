@@ -5,7 +5,8 @@ compatibility_flags = ["python_workers"]
 account_id = "535b814e25e0ef791e219878f2d1825c"
 [vars]
 PAYMENT_MODE = "test"
-SITE_URL = "https://tryoutloud.pages.dev"
+SITE_URL = "https://tryoutloud.xyz"
+LEGACY_SITE_URL = "https://tryoutloud.pages.dev"
 [[d1_databases]]
 binding = "DB"
 database_name = "outloud-licenses-sandbox"

@@ -259,8 +259,8 @@ def test_local_commerce_bridge_is_allowlisted_and_preserves_json(client,monkeypa
     monkeypatch.setattr(httpx,"AsyncClient",lambda **kwargs:Upstream())
     result=client.post("/commerce/start",json={"currency":"cheaper"})
     assert result.status_code==200
-    assert captured["url"]=="https://tryoutloud.pages.dev/api/purchase/start"
-    assert captured["headers"]["Origin"]=="https://tryoutloud.pages.dev"
+    assert captured["url"]=="https://tryoutloud.xyz/api/purchase/start"
+    assert captured["headers"]["Origin"]=="https://tryoutloud.xyz"
     assert captured["content"]==b"{}"
     assert "HttpOnly" in result.headers["set-cookie"]
     assert client.post("/commerce/arbitrary",json={}).status_code==404

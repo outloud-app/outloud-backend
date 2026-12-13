@@ -42,6 +42,30 @@ def purchase(c):
 
 def claim(c,h): return c.get('/api/purchase/license?session_id=cs_test_fixture',headers=h)
 
+@pytest.mark.parametrize('origin', ['https://tryoutloud.xyz', 'https://tryoutloud.pages.dev', 'https://unrelated.example'])
+def test_checkout_returns_to_the_requesting_outloud_domain(setup, monkeypatch, origin):
+ c,e,paid=setup
+ e.SITE_URL='https://tryoutloud.xyz'
+ e.LEGACY_SITE_URL='https://tryoutloud.pages.dev'
+ created=[]
+ async def stripe(env,method,path,data=None,idem=None):
+  if method=='POST' and path=='checkout/sessions': created.append(data)
+  return paid.copy()
+ monkeypatch.setattr(m,'stripe',stripe)
+ headers={'x-outloud-gateway':'gateway-test-only','origin':origin}
+ response=c.post('/api/purchase/start',headers=headers)
+ if origin=='https://unrelated.example':
+  assert response.status_code==403 and not created
+  assert c.post('/api/purchase/cancel',headers=headers).status_code==403
+  return
+ assert response.status_code==200 and response.cookies.get(m.COOKIE)
+ assert created[0]['success_url']==origin+'/purchase/?session_id={CHECKOUT_SESSION_ID}'
+ assert created[0]['cancel_url']==origin+'/?checkout=cancelled#pricing'
+ quote=c.get('/api/purchase/pricing',headers=headers)
+ assert quote.json()['currency']==created[0]['line_items[0][price_data][currency]']
+ assert c.get('/api/purchase/pricing').status_code==403
+ assert c.post('/api/purchase/cancel',headers=headers).status_code==200
+
 def webhook(c,env,paid,kind='checkout.session.completed',eid='evt_fixture'):
  event={'id':eid,'type':kind,'livemode':False,'data':{'object':paid}}
  body=json.dumps(event).encode();t=str(int(time.time()));sig=hmac.new(env.STRIPE_WEBHOOK_SECRET.encode(),t.encode()+b'.'+body,hashlib.sha256).hexdigest()

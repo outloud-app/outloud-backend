@@ -65,6 +65,18 @@ def gateway(request, env):
     if not expected or not secrets.compare_digest(request.headers.get("x-outloud-gateway", ""), expected):
         raise HTTPException(403, "Use the Outloud website to complete your purchase.")
 
+def checkout_origin(request, env, error):
+    primary = config(env, "SITE_URL", "https://tryoutloud.xyz").rstrip("/")
+    legacy = config(env, "LEGACY_SITE_URL").rstrip("/")
+    origin = request.headers.get("origin")
+    if origin == primary or (legacy and origin == legacy):
+        return origin
+    raise HTTPException(403, error)
+
+def checkout_currency(request):
+    # The deployed offer determines the currency shown on the website.
+    return "gbp"
+
 async def ensure_inventory_environment(db,env):
     if config(env,"PAYMENT_MODE","test") == "live":
         test_order=await db.first("SELECT 1 AS found FROM licenses WHERE livemode=0 UNION ALL SELECT 1 AS found FROM checkout_claims WHERE substr(session_id,1,8)='cs_test_' LIMIT 1")
@@ -170,8 +182,7 @@ async def reconcile_due_hold(db, env):
 @api.post("/api/purchase/cancel")
 async def cancel_checkout(request:Request):
     env=env_for(request);gateway(request,env);db=DB(env.DB)
-    if request.headers.get("origin")!=config(env,"SITE_URL").rstrip("/"):
-        raise HTTPException(403,"Return to the Outloud website to cancel checkout.")
+    checkout_origin(request, env, "Return to the Outloud website to cancel checkout.")
     await rate_limit(db,request,"cancel",12)
     claim=request.cookies.get(COOKIE,"")
     row=await db.first("SELECT session_id FROM checkout_claims WHERE claim_hash=? AND expires_at>?",digest(claim),int(time.time())) if claim else None
@@ -192,17 +203,24 @@ async def availability(request:Request):
     mode=config(env,"PAYMENT_MODE","test")
     return {"total":row["total"],"batch_total":200,"direct_paid":direct,"total_paid":direct+(row["issued"] if mode=="live" else 0),"issued":row["issued"],"held":row["held"],"remaining":row["remaining"],"environment":mode}
 
+@api.get("/api/purchase/pricing")
+async def checkout_pricing(request: Request):
+    env = env_for(request)
+    gateway(request, env)
+    return JSONResponse(
+        {"currency": checkout_currency(request), "amount": 9999, "renewal": 19999},
+        headers={"Cache-Control": "private, no-store"},
+    )
+
 @api.post("/api/purchase/start")
 async def start(request:Request):
     env=env_for(request);gateway(request,env);db=DB(env.DB)
     await ensure_inventory_environment(db,env)
     await rate_limit(db,request,"checkout",6)
     await reconcile_due_hold(db,env)
-    site=config(env,"SITE_URL","https://tryoutloud.pages.dev").rstrip("/")
-    if request.headers.get("origin") != site: raise HTTPException(403,"Open checkout from the Outloud website.")
-    # All new purchases are charged in GBP, independent of region or client input.
-    currency = "gbp"
-    symbol = "£"
+    site = checkout_origin(request, env, "Open checkout from the Outloud website.")
+    currency = checkout_currency(request)
+    symbol = {"usd": "$", "gbp": "£", "eur": "€"}[currency]
     # Reuse an unpaid checkout when a buyer returns with browser Back. This
     # prevents repeat clicks from consuming more founding places/customers.
     previous=request.cookies.get(COOKIE, "")

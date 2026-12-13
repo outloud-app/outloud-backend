@@ -1171,12 +1171,13 @@ async def local_commerce_proxy(action: str, request: Request):
     if allowed.get(action)!=request.method:
         raise HTTPException(404)
     import httpx
-    headers={"Origin":"https://tryoutloud.pages.dev","Content-Type":"application/json"}
+    site="https://tryoutloud.xyz"
+    headers={"Origin":site,"Content-Type":"application/json"}
     if request.headers.get("cookie"):
         headers["Cookie"]=request.headers["cookie"]
     try:
         async with httpx.AsyncClient(timeout=25,follow_redirects=False) as client:
-            upstream=await client.request(request.method,"https://tryoutloud.pages.dev/api/purchase/"+action,headers=headers,params=request.query_params,content=b"{}" if request.method=="POST" else None)
+            upstream=await client.request(request.method,site+"/api/purchase/"+action,headers=headers,params=request.query_params,content=b"{}" if request.method=="POST" else None)
         if "application/json" not in upstream.headers.get("content-type",""):
             raise HTTPException(502,"Checkout is temporarily unavailable. Please try again.")
         response=Response(content=upstream.content,status_code=upstream.status_code,media_type="application/json")
