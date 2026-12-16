@@ -11,14 +11,24 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool
 from wallet import COSTS
 
 
+# Only the isolated loopback launcher installs an entitlement verifier for fixtures.
+fixture_authority = None
+
+
+def enabled():
+    return os.getenv('OUTLOUD_SCHEDULES')=='1' or fixture_authority is not None
+
+
 class Schedule(BaseModel):
     model_config=ConfigDict(extra='forbid')
     intervals:dict[str,int]
     timezone:str=Field(min_length=1,max_length=80)
     purchased:StrictBool=False
+    paused:StrictBool=False
 
 
 def setup(db):
+    db.execute("CREATE TABLE IF NOT EXISTS paused_schedules(project TEXT PRIMARY KEY)")
     db.execute("""CREATE TABLE IF NOT EXISTS research_schedule(
       project TEXT, lane TEXT, days INTEGER, zone TEXT, purchased INTEGER,
       due INTEGER, reason TEXT, PRIMARY KEY(project,lane))""")
@@ -40,16 +50,20 @@ def configure(db,project,settings,now):
         raise HTTPException(422,'Choose one schedule or separate section intervals.')
     saved={r['lane']:r for r in db.execute('SELECT * FROM research_schedule WHERE project=?',(project,))}
     db.execute('DELETE FROM research_schedule WHERE project=?',(project,))
+    db.execute('DELETE FROM paused_schedules WHERE project=?',(project,))
+    if settings.paused and intervals:
+        db.execute('INSERT INTO paused_schedules VALUES(?)',(project,))
     for lane,days in intervals.items():
         prior=saved.get(lane)
-        due=prior['due'] if prior and prior['days']==days and prior['zone']==settings.timezone else next_due(now,days,settings.timezone)
+        due=prior['due'] if prior and prior['due']>now and prior['days']==days and prior['zone']==settings.timezone else next_due(now,days,settings.timezone)
         db.execute('INSERT INTO research_schedule VALUES(?,?,?,?,?,?,NULL)',
                    (project,lane,days,settings.timezone,int(settings.purchased),due))
 
 
 def summary(db,owner,project,now,reset):
     result=dict(intervals={},purchased=False,timezone='',next_runs={},month=0,until_reset=0,reason=None,
-                enabled=os.getenv('OUTLOUD_SCHEDULES')=='1')
+                enabled=enabled(),paused=False,project_month=0,project_until=0)
+    paused={r[0] for r in db.execute('SELECT project FROM paused_schedules')}
     for row in db.execute("""SELECT s.* FROM research_schedule s JOIN projects p ON s.project=p.id
                               WHERE p.owner=?""",(owner,)):
         lane=row['lane']
@@ -57,16 +71,24 @@ def summary(db,owner,project,now,reset):
             result['intervals'][lane]=row['days']
             result['next_runs'][lane]=row['due']
             result.update(purchased=bool(row['purchased']),timezone=row['zone'],reason=row['reason'] or result['reason'])
+            result['paused']=project in paused
+        if row['project'] in paused:
+            continue
         when=max(now,row['due'])
         price=sum(COSTS.values()) if lane=='all' else COSTS[lane]
-        while when<max(reset,now+30*86400):
+        while when<max(reset,now+30*86400+1):
             if when<reset: result['until_reset']+=price
-            if when<now+30*86400: result['month']+=price
+            if when<=now+30*86400: result['month']+=price
+            if row['project']==project:
+                if when<reset: result['project_until']+=price
+                if when<=now+30*86400: result['project_month']+=price
             when=next_due(when,row['days'],row['zone'])
     return result
 
 
 def authorize(owner):
+    if fixture_authority is not None:
+        return fixture_authority(owner)
     secret=os.getenv('OUTLOUD_RESEARCH_SERVICE_SECRET')
     endpoint=os.getenv('OUTLOUD_LICENSE_AUTHORITY','').rstrip('/')
     parsed=urlsplit(endpoint)
@@ -102,10 +124,10 @@ def tick():
             previews.purge(db,row['proof'],now)
         for job in db.execute("SELECT * FROM desktop_research_jobs WHERE status='running' AND deadline<=?",(now,)).fetchall():
             jobs.expire(db,job)
-        if os.getenv('OUTLOUD_SCHEDULES')!='1':
+        if not enabled():
             return
         pending=db.execute("""SELECT p.*,s.lane,s.due,s.purchased FROM research_schedule s
-            JOIN projects p ON p.id=s.project WHERE due<=? ORDER BY due LIMIT 1""",(now,)).fetchone()
+            JOIN projects p ON p.id=s.project WHERE due<=? AND project NOT IN (SELECT project FROM paused_schedules) ORDER BY due LIMIT 1""",(now,)).fetchone()
     if not pending:
         return
     key=(pending['id'],pending['lane'],pending['due'])

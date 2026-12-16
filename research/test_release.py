@@ -132,6 +132,13 @@ def test_scheduled_dispatch_and_deletion(client,monkeypatch):
     monkeypatch.setenv('OUTLOUD_SCHEDULES','1')
     summary=client.post(base+'/schedule',headers=h,json=choices).json()
     assert not summary['purchased'] and 1500<=summary['month']<=1600
+    proposal=dict(choices,intervals={'all':1})
+    assert client.post(base+'/estimate',headers=h,json=proposal).json()['month']==12000
+    assert client.get(base+'/schedule',headers=h).json()['intervals']==choices['intervals']
+    paused=client.post(base+'/schedule',headers=h,json=dict(choices,paused=True)).json()
+    assert paused['paused'] and paused['month']==0
+    assert client.get(base+'/schedule',headers=h).json()['paused']
+    assert not client.post(base+'/schedule',headers=h,json=choices).json()['paused']
     with app.connect() as db:
         db.execute("UPDATE research_schedule SET due=? WHERE lane='conversations'",(int(time.time()-864000),))
     calls=[]
@@ -474,3 +481,18 @@ def test_expired_founder_to_monthly_wallet():
             funds=wallet.sync(db,'owner',monthly,now+30)
             assert funds['included']==3000 and funds['purchased']==1000
         assert db.execute("SELECT SUM(amount) FROM credit_entries WHERE kind='grant'").fetchone()[0]==40000
+
+
+def test_first_project_enrollment_is_idempotent_and_bound(client,monkeypatch):
+    del client.headers['origin']
+    url='/desktop/preview/register'
+    h={'x-outloud-preview':'a'*64}
+    body={'installation':'installation-0001'}
+    monkeypatch.delenv('OUTLOUD_OPEN_PREVIEWS',raising=False)
+    assert client.post(url,headers=h,json=body).status_code==403
+    monkeypatch.setenv('OUTLOUD_OPEN_PREVIEWS','1')
+    assert client.post(url,headers=dict(h,origin='https://example.org'),json=body).status_code==403
+    for _ in range(14):
+        assert client.post(url,headers=h,json=body).json()=={'registered':True}
+    assert client.post(url,headers=h,json={'installation':'installation-0002'}).status_code==409
+    assert client.post(url,headers={'x-outloud-preview':'b'*64},json=body).status_code==409

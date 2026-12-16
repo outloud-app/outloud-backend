@@ -1,0 +1,41 @@
+services:
+  research:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    restart: unless-stopped
+    stop_grace_period: 6m
+    env_file: /etc/outloud/research.env
+    environment:
+      TRIAL_DB: /data/research.sqlite
+      OUTLOUD_BUDGET_DB: /data/provider.sqlite
+      OUTLOUD_OPENROUTER_ALLOWANCE_DB: /data/allowance.sqlite
+    volumes: [research:/data]
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    healthcheck:
+      test: ["CMD","python","-c","import urllib.request; urllib.request.urlopen('http://127.0.0.1:8766/health',timeout=4)"]
+      interval: 30s
+      timeout: 6s
+      retries: 3
+  edge:
+    image: caddy:2-alpine
+    networks:
+      default:
+        ipv4_address: 172.29.71.2
+    restart: unless-stopped
+    environment:
+      DOMAIN: ${RESEARCH_DOMAIN:?Set the approved hostname}
+    volumes: ["./Caddyfile:/etc/caddy/Caddyfile:ro", "certificates:/data"]
+    ports: ["80:80","443:443"]
+volumes:
+  research:
+    name: outloud-research
+  certificates:
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: 172.29.71.0/28

@@ -315,7 +315,9 @@ async def local_only(request: Request, call_next):
     # Keep this evaluation service off public interfaces and unrelated sites.
     if request.url.hostname not in ("127.0.0.1", "localhost", "testserver"):
         return Response(status_code=403)
-    native_request=request.url.path.startswith("/desktop/") and not request.headers.get("origin") and request.headers.get("authorization", "").startswith("Bearer ")
+    preview = request.url.path in ("/desktop/preview", "/desktop/preview/register") and request.headers.get("x-outloud-preview")
+    native_request = (request.url.path.startswith("/desktop/") and not request.headers.get("origin")
+                      and (preview or request.headers.get("authorization", "").startswith("Bearer ")))
     if request.method in ("POST", "DELETE") and request.headers.get("origin") not in ORIGINS and not native_request:
         return Response(status_code=403)
     if int(request.headers.get("content-length", "0") or 0) > 8192:
@@ -673,6 +675,34 @@ def project_stream(project_id: str,request: Request):
 
 
 
+class PreviewInstallation(BaseModel):
+    installation:str=Field(pattern=r'^[A-Za-z0-9-]{16,128}$')
+
+
+@app.post("/desktop/preview/register")
+def register_preview(body:PreviewInstallation,request:Request):
+    """Enrollment is opt-in. The existing pool also gates every actual dispatch."""
+    import previews
+    if os.getenv('OUTLOUD_OPEN_PREVIEWS')!='1' or request.headers.get('origin'):
+        raise HTTPException(403,'Project saved. Research previews are currently unavailable.')
+    now=int(time.time())
+    proof=previews.token(request)
+    installation=hashlib.sha256(body.installation.encode()).hexdigest()
+    with connect() as db:
+        previews.setup(db)
+        db.execute('BEGIN IMMEDIATE')
+        row=db.execute('SELECT proof FROM preview_access WHERE installation=?',(installation,)).fetchone()
+        if row and row['proof']!=proof:
+            raise HTTPException(409,'A preview has already been used on this Mac.')
+        if not row:
+            consume(db,'enrol:'+hashlib.sha256((request.client.host+time.strftime('%Y-%m-%d',time.gmtime())).encode()).hexdigest(),12)
+            if db.execute("SELECT 1 FROM preview_access WHERE proof=?",(proof,)).fetchone():
+                raise HTTPException(409,'Preview unavailable.')
+            db.execute('INSERT INTO preview_access(proof,installation,expires) VALUES(?,?,?)',(proof,installation,now+48*3600))
+        previews.access(db,proof,now)
+    return {'registered':True}
+
+
 @app.post("/desktop/preview")
 def create_preview(body:Project,request:Request):
     from desktop_research import table,start
@@ -779,6 +809,7 @@ def delete_project(project_id:str,body:Deletion,identity:str=Depends(desktop_ide
             return {'id':project_id}
         if json.loads(project['data'])['name']!=body.name:
             raise HTTPException(409,'Confirm the saved project name.')
+        db.execute('DELETE FROM paused_schedules WHERE project=?',(project_id,))
         db.execute('DELETE FROM research_schedule WHERE project=?',(project_id,))
         job=expire(db,read(db,project_id))
         if job and job['status']=='running':
@@ -807,6 +838,7 @@ def choose_active(project_id:str,request:Request,identity:str=Depends(desktop_id
     return {'id':project_id}
 
 
+@app.post("/desktop/projects/{project_id}/estimate")
 @app.get("/desktop/projects/{project_id}/schedule")
 @app.post("/desktop/projects/{project_id}/schedule")
 def schedule(project_id:str,request:Request,body:schedules.Schedule|None=None,identity:str=Depends(desktop_identity)):
@@ -822,12 +854,20 @@ def schedule(project_id:str,request:Request,body:schedules.Schedule|None=None,id
         now=int(time.time())
         funds=wallet.sync(db,identity,terms,now)
         if request.method=='POST':
-            if body is None or (body.intervals and os.getenv('OUTLOUD_SCHEDULES')!='1'):
+            if body is None or (body.intervals and not schedules.enabled()):
                 raise HTTPException(503,'Automatic research is paused.')
             if body.intervals:
                 project_access.require_active(db,identity,project_id,terms)
+            if request.url.path.endswith('/estimate'):
+                db.execute('SAVEPOINT proposal')
+                schedules.configure(db,project_id,body,now)
+                forecast=schedules.summary(db,identity,project_id,now,funds['reset'])
+                db.execute('ROLLBACK TO proposal')
+                db.execute('RELEASE proposal')
+                return {**forecast,'included':funds['included'],'allowance':terms['credits']}
             schedules.configure(db,project_id,body,now)
-        return {**project_access.status(db,identity,project_id,terms),**schedules.summary(db,identity,project_id,now,funds['reset']),
+        last=db.execute("SELECT max(recorded) FROM credit_entries WHERE owner=? AND project=? AND kind='settle'",(identity,project_id)).fetchone()[0]
+        return {'last_success':last,**project_access.status(db,identity,project_id,terms),**schedules.summary(db,identity,project_id,now,funds['reset']),
                 'included':funds['included'],'allowance':terms['credits']}
 
 
@@ -865,12 +905,15 @@ def desktop_research_usage(request: Request, identity: str = Depends(desktop_ide
             account=wallet.sync(db,identity,terms,int(time.time()))
             account.update(packs=terms['packs'],portal=terms['portal'],project_limit=terms['projects'],allowance=terms['credits'],renewal=terms['renewal'],
                 saved_projects=db.execute('SELECT count(*) FROM projects WHERE owner=?',(identity,)).fetchone()[0])
-            account['activity']=[dict(row) for row in db.execute("""SELECT project,lane,amount,recorded
-                FROM credit_entries WHERE owner=? AND kind='settle' ORDER BY recorded DESC LIMIT 30""",(identity,))]
-    return {**account,'plan': getattr(request.state, 'desktop_plan', None),
+            schedules.setup(db)
+            now_ts=int(now.timestamp())
+            account.update(wallet.report(db,identity,terms,now_ts))
+            forecast=schedules.summary(db,identity,'',now_ts,account['reset'])
+            account.update(month=forecast['month'],until_reset=forecast['until_reset'])
+    return {'plan': getattr(request.state, 'desktop_plan', None),
             'access_ends_at': getattr(request.state, 'desktop_access_ends_at', None),
             'period_start': month.isoformat(), 'recorded_sessions': recorded['attempts'],
-            'last_model': recent['model'] if recent else None}
+            'last_model': recent['model'] if recent else None, **account}
 
 
 @app.post("/desktop/projects/{project_id}/stream")

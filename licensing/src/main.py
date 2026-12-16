@@ -253,7 +253,7 @@ async def billing_checkout(db,env,plan,pence,order,owner=None):
         name,_,projects,credits=PLANS[plan]
         args["custom_text[submit][message]"]=(f"{name} renews monthly until cancelled. "
             f"{projects or 'Unlimited'} saved project{'s' if projects!=1 else ''}, {credits:,} shared credits per month. "
-            "Manage renewal in Settings under License & Plan.")
+            "Manage renewal in Settings under Billing.")
     else:
         args["customer"]=stored["customer"]
         args["custom_text[submit][message]"]=CREDIT_TERMS
@@ -398,6 +398,8 @@ async def fulfill(db, env, session):
     slot=await db.first("SELECT * FROM release_slots WHERE session_id=?",sid)
     existing=await db.first("SELECT session_id FROM licenses WHERE session_id=?",sid)
     if slot:
+        if session.get("metadata",{}).get("hosted_terms") and (session.get("consent") or {}).get("terms_of_service")!="accepted":
+            raise HTTPException(422,"Checkout consent needs review.")
         customer=session.get("customer")
         if (session.get("client_reference_id")!=slot["claim_hash"] or session.get("currency")!="gbp" or session.get("amount_total")!=9999
                 or not isinstance(customer,str) or not customer.startswith("cus_")
@@ -409,7 +411,7 @@ async def fulfill(db, env, session):
         if (lines.get("has_more") or len(items)!=1 or items[0].get("quantity")!=1
                 or (items[0].get("price") or {}).get("id")!=slot["price_id"]):
             raise HTTPException(422,"Payment price needs review.")
-        bound=await db.first("UPDATE release_slots SET customer=? WHERE session_id=? AND (customer IS NULL OR customer=?) RETURNING slot",customer,sid,customer)
+        bound=await db.first("UPDATE release_slots SET customer=?,accepted_at=COALESCE(accepted_at,?) WHERE session_id=? AND (customer IS NULL OR customer=?) RETURNING slot",customer,iso(),sid,customer)
         if not bound:
             raise HTTPException(422,"Order binding failed.")
     elif not existing and not await db.first("SELECT slot FROM founding_slots WHERE session_id=?",sid):
@@ -475,7 +477,9 @@ async def cancel_checkout(request:Request):
     await rate_limit(db,request,"cancel",12)
     claim=request.cookies.get(COOKIE,"")
     row=await db.first("SELECT session_id FROM checkout_claims WHERE claim_hash=? AND expires_at>?",digest(claim),int(time.time())) if claim else None
-    if not row: return {"released":True}
+    expected=request.headers.get("x-outloud-return")
+    if not row or (expected is not None and not secrets.compare_digest(digest(row["session_id"]),expected)):
+        return {"released":True}
     released=await release_checkout(db,env,row["session_id"],expire_open=True)
     paid=await db.first("SELECT session_id FROM licenses WHERE session_id=? AND status!='revoked'",row["session_id"])
     payload={"released":released}
@@ -513,7 +517,8 @@ async def start(request:Request):
         acceptance=await request.json()
     except ValueError:
         acceptance=None
-    if not isinstance(acceptance,dict) or acceptance.get('accepted')!=VERSION:
+    hosted=isinstance(acceptance,dict) and acceptance.get("hosted_terms")==VERSION and acceptance.get("plan","founding")=="founding"
+    if not isinstance(acceptance,dict) or (not hosted and acceptance.get('accepted')!=VERSION):
         raise HTTPException(422,"Review and accept the current terms before checkout.")
     plan=acceptance.get("plan","founding")
     if plan in ("launch","growth","scale"):
@@ -538,7 +543,7 @@ async def start(request:Request):
             if (open_session.get("status")=="open" and open_session.get("payment_status")=="unpaid"
                 and open_session.get("client_reference_id")==digest(previous) and existing["price_id"]==price
                 and open_session.get("amount_total")==9999 and open_session.get("currency")==currency and open_session.get("livemode") is (config(env,"PAYMENT_MODE","test")=="live")):
-                return JSONResponse({"url":open_session["url"],"environment":config(env,"PAYMENT_MODE","test")})
+                return JSONResponse({"url":open_session["url"],"return_token":digest(existing["session_id"]),"environment":config(env,"PAYMENT_MODE","test")})
     # The browser keeps a high-entropy retry proof until it receives a redirect.
     # Bind even an ambiguous POST to the same Stripe key, parameters and slot.
     operation=acceptance.get("operation")
@@ -560,7 +565,7 @@ async def start(request:Request):
         if await db.first("SELECT 1 FROM checkout_claims WHERE claim_hash=?",claim_hash):
             raise HTTPException(409,"This order has closed.")
         try:
-            slot=await db.first(RESERVE_SLOT,claim_hash,expiry,price,VERSION,iso())
+            slot=await db.first(RESERVE_SLOT,claim_hash,expiry,price,VERSION,None if hosted else iso())
         except Exception:
             raise HTTPException(409,"Check your existing checkout and try again.") from None
         if not slot: raise HTTPException(409,"All founding licenses are taken or in checkout. Please check back at launch.")
@@ -575,8 +580,10 @@ async def start(request:Request):
             "success_url":site+"/purchase/?session_id={CHECKOUT_SESSION_ID}",
             "cancel_url":site+"/?checkout=cancelled#pricing",
             "metadata[terms_version]":VERSION,
+            **({"consent_collection[terms_of_service]":"required","metadata[hosted_terms]":VERSION,
+                "custom_text[terms_of_service_acceptance][message]":f"I accept the [terms]({site}/terms/) and [refund policy]({site}/refunds/)."} if hosted else {}),
             "metadata[purchase_currency]":currency,
-            "custom_text[submit][message]":"£99.99 once. 12 months, 3 projects, 3,000 shared credits monthly. No renewal.",
+            "custom_text[submit][message]":"£99.99 for 12 months, 3 projects, 3,000 shared credits monthly. No renewal.",
         },"checkout-"+digest(claim))
         if not await db.first("""UPDATE release_slots SET session_id=? WHERE claim_hash=?
                 AND issued_at IS NULL AND (session_id IS NULL OR session_id=?) RETURNING slot""",
@@ -599,7 +606,7 @@ async def start(request:Request):
     if not await db.first("SELECT 1 FROM checkout_claims WHERE claim_hash=? AND session_id=?",claim_hash,session["id"]):
         raise HTTPException(409,"Check your order with support.")
     await db.run("UPDATE payment_review SET resolved=? WHERE session_id=? AND reason='creation_uncertain'",iso(),claim_hash)
-    response=JSONResponse({"url":session["url"],"environment":config(env,"PAYMENT_MODE","test")})
+    response=JSONResponse({"url":session["url"],"return_token":digest(session["id"]),"environment":config(env,"PAYMENT_MODE","test")})
     response.set_cookie(COOKIE,claim,max_age=86400,secure=True,httponly=True,samesite="lax",path="/")
     return response
 
@@ -875,3 +882,65 @@ try:
     Default=asgi.entrypoint(api)
 except ImportError:
     pass
+
+
+class OrderStatus(BillingAction):
+    operation:str=Field(pattern=r"^[a-fA-F0-9-]{36}$")
+    cancel:bool=False
+
+
+@api.post("/v1/billing/status")
+async def order_status(data:OrderStatus,request:Request):
+    env=env_for(request)
+    db=DB(env.DB)
+    if config(env,"PAYMENT_MODE","test")!="test":
+        raise HTTPException(403,"Checkout unavailable.")
+    owner=await device_order(db,env,data.device_token)
+    order=digest(owner["session_id"]+":"+data.operation)
+    row=await db.first("SELECT session,state FROM billing_orders WHERE id=? AND owner_session=? AND plan='topup'",
+                       order,owner['session_id'])
+    if not row or not row['session']:
+        raise HTTPException(409,"Retry the same order to recover checkout.")
+    sid=row['session']
+    if row['state']=='pending':
+        session=await stripe(env,"GET","checkout/sessions/"+sid)
+        if (session.get('livemode') is not False or session.get('customer')!=owner['customer']
+                or session.get('client_reference_id')!=order or session.get('id')!=sid):
+            raise HTTPException(409,"Checkout needs review.")
+        if data.cancel and session['status']=='open' and session['payment_status']=='unpaid':
+            session=await stripe(env,"POST","checkout/sessions/"+sid+"/expire",{},"expire-"+order)
+        if session['payment_status']=='paid':
+            await billing_paid(db,env,sid)
+        elif session['status']=='expired' and session['payment_status']=='unpaid':
+            await db.run("UPDATE billing_orders SET state='expired' WHERE id=? AND state='pending'",order)
+        row=await db.first("SELECT state FROM billing_orders WHERE id=?",order)
+    return {'state':row['state'],'environment':'test'}
+
+
+@api.post("/v1/billing/history")
+async def payment_history(data:BillingAction,request:Request):
+    env=env_for(request)
+    db=DB(env.DB)
+    if config(env,"PAYMENT_MODE","test")!="test":
+        raise HTTPException(403,"Billing history unavailable.")
+    owner=await device_order(db,env,data.device_token)
+    customer=owner['customer']
+    if not re.fullmatch(r'cus_[A-Za-z0-9]+',customer):
+        raise HTTPException(409,"Payment account unavailable.")
+    charges=await stripe(env,'GET','charges?customer='+customer+'&limit=100')
+    entries=[]
+    for charge in charges['data']:
+        if (charge.get('livemode') is not False or charge.get('customer')!=customer
+                or charge.get('currency')!='gbp' or not charge.get('payment_intent')):
+            continue
+        payment=charge['payment_intent']
+        order=await db.first("""SELECT plan FROM billing_orders WHERE owner_session=? AND payment=?
+            UNION ALL SELECT 'founding' AS plan FROM licenses WHERE session_id=? AND payment_intent=?""",
+            owner['session_id'],payment,owner['session_id'],payment)
+        if not order:
+            continue
+        status='refunded' if charge['refunded'] else 'partially refunded' if charge['amount_refunded'] else charge['status']
+        entries.append(dict(date=charge['created'],pence=charge['amount'],status=status,
+                            title='Credit purchase' if order['plan']=='topup' else 'Founding License',
+                            receipt=charge.get('receipt_url')))
+    return {'entries':entries,'environment':'test'}

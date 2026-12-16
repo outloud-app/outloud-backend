@@ -600,3 +600,30 @@ def test_device_checks_sustain_five_minute_polling_and_limit_invalid_tokens(setu
   response=c.post('/v1/licenses/check',json={'device_token':f'{n:064x}'})
  assert response.status_code==429
  assert c.post('/v1/licenses/check',json={'device_token':token}).json()['unlocked']
+
+def test_direct_checkout_verifies_hosted_consent_before_issuance(setup, monkeypatch):
+ c,e,paid=setup
+ original=m.stripe
+ async def stripe(env,method,path,data=None,idem=None):
+  if method=='POST':
+   assert data['consent_collection[terms_of_service]']=='required'
+   paid['metadata']['hosted_terms']=data['metadata[hosted_terms]']
+  return await original(env,method,path,data,idem)
+ monkeypatch.setattr(m,'stripe',stripe)
+ headers={'x-outloud-gateway':e.GATEWAY_SECRET,'origin':e.SITE_URL}
+ assert c.post('/api/purchase/start',json={'hosted_terms':m.VERSION},headers=headers).status_code==200
+ accepted=lambda:e.DB.db.execute("select accepted_at from release_slots where session_id is not null").fetchone()[0]
+ assert accepted() is None
+ paid.update(status='complete',payment_status='paid')
+ assert claim(c,headers).status_code==422
+ assert accepted() is None
+ paid['consent']={'terms_of_service':'accepted'}
+ assert claim(c,headers).status_code==200
+ assert accepted()
+
+def test_history_return_does_not_expire_another_tab(setup):
+ c,e,paid=setup
+ headers=dict(purchase(c),origin=e.SITE_URL)
+ result=c.post('/api/purchase/cancel',headers={**headers,'x-outloud-return':'0'*64})
+ assert result.json()=={'released':True}
+ assert c.get('/api/purchase/availability',headers=headers).json()['held']==1

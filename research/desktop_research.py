@@ -153,13 +153,13 @@ def start(project, model, retry, seconds, request_id, terms=None, *, lanes=SECTI
         if terms:
             if not request_id:
                 raise HTTPException(422,'A unique request is required.')
-            if previous and previous['deadline']>started:
+            if previous and previous['deadline']>started and schedules.fixture_authority is None:
                 raise HTTPException(429,'Please wait until the current research window closes.')
             wallet.sync(db,project['owner'],terms,int(started))
             purchased=True
             if occurrence:
-                row=db.execute("SELECT * FROM research_schedule WHERE project=? AND lane=? AND due=?",occurrence).fetchone()
-                if not row or os.getenv('OUTLOUD_SCHEDULES')!='1':
+                row=db.execute("SELECT * FROM research_schedule WHERE project NOT IN (SELECT project FROM paused_schedules) AND project=? AND lane=? AND due=?",occurrence).fetchone()
+                if not row or not schedules.enabled():
                     raise HTTPException(409,'Schedule changed.')
                 purchased=bool(row['purchased'])
                 due=schedules.next_due(started,row['days'],row['zone'])
@@ -206,8 +206,8 @@ def start(project, model, retry, seconds, request_id, terms=None, *, lanes=SECTI
                 if schedules.authorize(project['owner'])!=terms:
                     raise HTTPException(403,'Access changed.')
                 with connect() as db:
-                    if os.getenv('OUTLOUD_SCHEDULES')!='1' or not db.execute(
-                            'SELECT 1 FROM research_schedule WHERE project=? AND lane=? AND due=? AND purchased=?',
+                    if not schedules.enabled() or not db.execute(
+                            'SELECT 1 FROM research_schedule WHERE project NOT IN (SELECT project FROM paused_schedules) AND project=? AND lane=? AND due=? AND purchased=?',
                             (project_id,occurrence[1],due,int(purchased))).fetchone():
                         raise HTTPException(409,'Schedule changed.')
             with connect() as db:

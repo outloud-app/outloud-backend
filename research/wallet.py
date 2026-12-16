@@ -154,3 +154,22 @@ def accepted(delivery):
         else:
             section['status']='partial'
     return result
+
+
+def report(db, owner, terms, now):
+    """Use the same anniversary anchors as grants. Group split funding lots by action."""
+    import json
+    start = datetime.fromisoformat(terms['access_starts_at'])
+    if terms['plan_id'] == 'founding':
+        start = max(anniversary(start, n) for n in range(12) if anniversary(start, n).timestamp() <= now)
+    names = {p: json.loads(data)['name'] for p,data in db.execute(
+        'SELECT id,data FROM projects WHERE owner=?', (owner,))}
+    rows = db.execute("""SELECT project,lane,job,sum(amount),recorded FROM credit_entries
+        WHERE owner=? AND recorded>=? AND kind='settle'
+        GROUP BY project,lane,job,recorded ORDER BY recorded DESC""", (owner,int(start.timestamp())))
+    activity = [dict(project=p,name=names.get(p,'Deleted project'),lane=lane,amount=amount,recorded=t,
+                     scheduled=job.startswith('schedule:')) for p,lane,job,amount,t in rows]
+    count = db.execute('SELECT count(*) FROM desktop_research_usage WHERE owner=? AND started>=?',
+                       (owner,int(start.timestamp()))).fetchone()[0]
+    return dict(activity=activity,period_start=start.isoformat(),recorded_sessions=count,
+                access_starts_at=terms['access_starts_at'],costs=COSTS,spent=-sum(a['amount'] for a in activity))

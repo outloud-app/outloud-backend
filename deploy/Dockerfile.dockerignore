@@ -1,0 +1,10 @@
+**
+!research/
+!research/*.py
+research/test*.py
+research/conftest.py
+!research/catalog.json
+!research/requirements.txt
+!research/data/
+!research/data/category-keywords.json
+!research/data/categories.json
