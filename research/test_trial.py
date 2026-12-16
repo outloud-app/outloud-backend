@@ -246,39 +246,14 @@ def test_anonymous_analytics_deduplicates_and_validates(client):
         assert stranger.post("/analytics/events",json=event).status_code==403
 
 
-def test_local_commerce_bridge_is_allowlisted_and_preserves_json(client,monkeypatch):
+def test_preview_never_reaches_live_checkout(client,monkeypatch):
     import httpx
     monkeypatch.setattr(module,"LOCAL_TESTING",True)
-    captured={}
-    class Upstream:
-        async def __aenter__(self): return self
-        async def __aexit__(self,*args): pass
-        async def request(self,method,url,**options):
-            captured.update(method=method,url=url,**options)
-            return httpx.Response(200,json={"environment":"live","url":"https://checkout.stripe.com/example"},headers={"set-cookie":"checkout=test; Secure; HttpOnly"})
-    monkeypatch.setattr(httpx,"AsyncClient",lambda **kwargs:Upstream())
-    result=client.post("/commerce/start",json={"currency":"cheaper"})
-    assert result.status_code==200
-    assert captured["url"]=="https://tryoutloud.xyz/api/purchase/start"
-    assert captured["headers"]["Origin"]=="https://tryoutloud.xyz"
-    assert captured["content"]==b"{}"
-    assert "HttpOnly" in result.headers["set-cookie"]
+    monkeypatch.setattr(httpx,"AsyncClient",lambda **kwargs:pytest.fail("unexpected payment network"))
+    assert client.post("/commerce/start",json={}).status_code==503
     assert client.post("/commerce/arbitrary",json={}).status_code==404
     monkeypatch.setattr(module,"LOCAL_TESTING",False)
     assert client.post("/commerce/start",json={}).status_code==404
-
-
-def test_local_commerce_html_error_is_not_exposed_as_json_parse_error(client,monkeypatch):
-    import httpx
-    monkeypatch.setattr(module,"LOCAL_TESTING",True)
-    class Upstream:
-        async def __aenter__(self): return self
-        async def __aexit__(self,*args): pass
-        async def request(self,*args,**kwargs):return httpx.Response(502,text="<!DOCTYPE html>oops",headers={"content-type":"text/html"})
-    monkeypatch.setattr(httpx,"AsyncClient",lambda **kwargs:Upstream())
-    response=client.post("/commerce/start",json={})
-    assert response.status_code==502
-    assert response.json()=={"detail":"Checkout is temporarily unavailable. Please try again."}
 
 
 def test_product_context_is_private_and_survives_reopening(client):

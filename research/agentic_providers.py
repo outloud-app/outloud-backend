@@ -14,6 +14,7 @@ import uuid
 from urllib.parse import urlsplit
 
 import httpx
+import apify_mcp
 
 from live_discovery import ENDPOINT, exa_search_payload, exa_search_text, fresh_query, post_identity
 from native_conversations import (
@@ -717,7 +718,12 @@ class ApifyPrepaidSearch:
                    if section != lane)
         if exposure+ceiling+self.headroom+held > self.limit:
             raise ProviderFailure('apify', 'experiment_reservation_limit')
-        if self.unfiltered:
+        try:
+            apify_mcp.check_pending(budget_path(),actor)
+            via_mcp = await apify_mcp.route(self.headers,actor,payload,limit,cap,seconds)
+        except Exception:
+            raise ProviderFailure('apify','mcp_preflight') from None
+        if via_mcp or self.unfiltered:
             await self.verify_charge_cap(actor)
         capacity = await self.preflight()
         delayed = max(0, exposure-actual) if self.unfiltered else outstanding
@@ -732,31 +738,46 @@ class ApifyPrepaidSearch:
                 raise ProviderFailure('apify', 'existing_budget_limit') from None
         self.started_run_or_reserved = True
         # A start timeout is ambiguous. Keep its reserve unless rejected explicitly.
-        response = await self.request('POST', '/acts/'+actor+'/runs', seconds=8,
-                                      params={'maxTotalChargeUsd': cap, 'maxItems': limit,
-                                              'timeout': seconds}, json=payload)
-        if 400 <= response.status_code < 500 and response.status_code != 408:
-            release(reservation)
-        if response.status_code in (401, 403, 429):
-            self.paused[actor] = f'http_{response.status_code}'
-        if response.status_code != 201:
-            check_status(response, 'apify')
+        if via_mcp:
+            try:
+                accepted = await apify_mcp.start(self.headers,budget_path(),reservation,actor,payload,limit,cap,seconds,owner=self.owner)
+                response = await self.request('GET','/actor-runs/'+accepted,seconds=6)
+                check_status(response,'apify')
+                if response.json()['data']['id'] != accepted:
+                    raise ValueError()
+            except BaseException:
+                self.paused[actor]='mcp_start_uncertain'
+                raise
+        else:
+            response = await self.request('POST', '/acts/'+actor+'/runs', seconds=8,
+                                          params={'maxTotalChargeUsd': cap, 'maxItems': limit,
+                                                  'timeout': seconds}, json=payload)
+            if 400 <= response.status_code < 500 and response.status_code != 408:
+                release(reservation)
+            if response.status_code in (401, 403, 429):
+                self.paused[actor] = f'http_{response.status_code}'
+            if response.status_code != 201:
+                check_status(response, 'apify')
         run = response.json()['data']
         run_id, dataset_id = run['id'], run['defaultDatasetId']
         if not all(isinstance(key, str) and re.fullmatch(r'[A-Za-z0-9]+', key) for key in (run_id, dataset_id)):
             raise ProviderFailure('apify', 'malformed_run')
-        bind_run(reservation, run_id, self.owner)
+        if via_mcp:
+            with sqlite3.connect(budget_path()) as db:
+                db.execute('UPDATE mcp_requests SET dataset=? WHERE reservation=?',(dataset_id,reservation))
+        else:
+            bind_run(reservation, run_id, self.owner)
         self.runs[run_id] = run['status']
         if lane=='competitors':
             self.competitor_actor_operations.append({'actor':actor,'operation':purpose,'request':payload,
                                                      'ceiling_usd':cap,'run_id':run_id})
-        return run, run_id, dataset_id
+        return run, run_id, dataset_id, via_mcp
 
     async def run_dataset(self, actor, purpose, cap, payload, limit, platform, *, lane='conversations'):
         seconds = (self.reddit_actor_seconds or self.actor_seconds) if platform=='Reddit' else self.actor_seconds
         async with self.slots, asyncio.timeout(NATIVE_TIMEOUT):
             async with self.start_lock:
-                run, run_id, dataset_id = await self.start_dataset(actor,purpose,cap,payload,limit,lane,seconds)
+                run, run_id, dataset_id, via_mcp = await self.start_dataset(actor,purpose,cap,payload,limit,lane,seconds)
             async with asyncio.timeout(seconds+5):
                 while run['status'] not in APIFY_TERMINAL:
                     response = await self.request('GET', '/actor-runs/'+run_id, seconds=6,
@@ -773,10 +794,15 @@ class ApifyPrepaidSearch:
                 raise ProviderFailure('apify', 'run_'+run['status'].lower())
             if platform == 'X' and X_UPSTREAM_WARNING.search(str(run.get('statusMessage', ''))):
                 raise XUpstreamWarning('Upstream status reports unavailable X results.')
-            response = await self.request('GET', '/datasets/'+dataset_id+'/items', seconds=6,
-                                          params={'format': 'json', 'clean': 'true', 'limit': limit})
-            check_status(response, 'apify')
-            rows = response.json()
+            if via_mcp:
+                if run.get('defaultDatasetId')!=dataset_id:
+                    raise ProviderFailure('apify','dataset_changed')
+                rows=await apify_mcp.items(self.headers,budget_path(),run,limit)
+            else:
+                response = await self.request('GET', '/datasets/'+dataset_id+'/items', seconds=6,
+                                              params={'format': 'json', 'clean': 'true', 'limit': limit})
+                check_status(response, 'apify')
+                rows = response.json()
             if not isinstance(rows, list):
                 raise ProviderFailure('apify', 'malformed_dataset')
             valid = []

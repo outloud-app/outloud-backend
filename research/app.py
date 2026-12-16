@@ -1,4 +1,5 @@
-"""Local-only discovery trial. No billing, model calls or platform scraping."""
+"""Browser projection and authenticated desktop research service."""
+from fastapi.responses import JSONResponse
 import hashlib
 import logging
 import http.client
@@ -19,6 +20,8 @@ from urllib.parse import urljoin, urlsplit
 
 from fastapi import FastAPI, HTTPException, Query, Request, Response, Depends
 from desktop_access import desktop_identity
+import schedules
+import project_access
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, field_validator
 from product_profile import rank_catalog, clean, research_project
@@ -409,6 +412,11 @@ def research(project: Project, request: Request):
         previous = db.execute("SELECT id FROM projects WHERE owner=? AND data=?", (identity, json.dumps(data))).fetchone()
         if previous:
             return {"id": previous["id"]}
+        terms=getattr(request.state,'terms',None)
+        if terms and terms['projects'] is not None:
+            count=db.execute('SELECT count(*) FROM projects WHERE owner=?',(identity,)).fetchone()[0]
+            if count>=terms['projects']:
+                raise HTTPException(409,'Your plan’s saved project limit has been reached.')
         consume(db, "global:" + day, DAILY_BUDGET)
         consume(db, "session:" + identity + day, SESSION_DAILY_LIMIT)
         # No trust in forwarded IP headers. Supplement with Turnstile before public deployment.
@@ -477,6 +485,14 @@ def project_response(project_id: str, request: Request, desktop: bool = False, o
                 cached = db.execute("SELECT data FROM research_cache WHERE key=? AND created>?", (key,time.time()-21600)).fetchone()
                 if cached_only and not cached:
                     return None
+                if not cached and not desktop and not (
+                        os.getenv('OUTLOUD_RESEARCH_CACHE_ONLY')=='1' or
+                        LOCAL_TESTING and os.getenv('OUTLOUD_LEGACY_BROWSER_SEARCH')=='1'):
+                    # Keep the original restricted demo available without opening an
+                    # anonymous path around the invitation and preview budget.
+                    from demo_access import demo_results
+                    return {"id":row["id"],"project":data,"results":demo_results(results),
+                            "published":bool(row["published"]),"rating":row["rating"]}
                 if not cached:
                     day=time.strftime("%Y-%m-%d",time.gmtime())
                     db.execute("BEGIN IMMEDIATE")
@@ -656,6 +672,66 @@ def project_stream(project_id: str,request: Request):
         return {key:value for key,value in job.items() if key!='started'}
 
 
+
+@app.post("/desktop/preview")
+def create_preview(body:Project,request:Request):
+    from desktop_research import table,start
+    import previews
+    proof=previews.token(request)
+    if not body.keywords:
+        raise HTTPException(422,'Add research keywords.')
+    with connect() as db:
+        bucket=hashlib.sha256((request.client.host+time.strftime('%Y-%m-%d',time.gmtime())).encode()).hexdigest()
+        consume(db,'preview:'+bucket,12)
+    with connect() as db:
+        table(db)
+        previews.setup(db)
+        db.execute('BEGIN IMMEDIATE')
+        project=previews.create(db,proof,body.model_dump(),int(time.time()))
+    start(project,None,False,300,'preview:'+project['id'])
+    return preview_status(request)
+
+
+@app.get("/desktop/preview")
+def preview_status(request:Request):
+    from desktop_research import table
+    import previews
+    with connect() as db:
+        table(db)
+        previews.setup(db)
+        db.execute('BEGIN IMMEDIATE')
+        return previews.summary(db,previews.token(request),int(time.time()))
+
+
+@app.delete("/desktop/preview")
+def delete_preview(request:Request):
+    from desktop_research import table
+    import previews
+    with connect() as db:
+        table(db)
+        previews.setup(db)
+        db.execute('BEGIN IMMEDIATE')
+        previews.purge(db,previews.token(request),int(time.time()))
+    return {'deleted':True}
+
+
+class Unlock(BaseModel):
+    credits:int=Field(ge=0,le=400,strict=True)
+
+
+@app.post("/desktop/preview/claim")
+def unlock_preview(request:Request,body:Unlock,identity:str=Depends(desktop_identity)):
+    import previews
+    from desktop_research import table
+    terms=getattr(request.state,'terms',None)
+    if not terms:
+        raise HTTPException(403,'Activate your license first.')
+    with connect() as db:
+        table(db)
+        previews.setup(db)
+        db.execute('BEGIN IMMEDIATE')
+        return previews.claim(db,previews.token(request),identity,terms,body.credits,int(time.time()))
+
 @app.post("/desktop/research")
 def desktop_research(project: Project, request: Request, identity: str = Depends(desktop_identity)):
     if not project.keywords:
@@ -670,7 +746,93 @@ def desktop_projects(request: Request, identity: str = Depends(desktop_identity)
     return [{"id":row["id"],**json.loads(row["data"])} for row in rows]
 
 
+@app.post("/desktop/projects/{project_id}/brief")
+def edit_brief(project_id:str,body:Project,request:Request,identity:str=Depends(desktop_identity)):
+    from desktop_research import table
+    if not body.keywords:
+        raise HTTPException(422,'Add research keywords.')
+    with connect() as db:
+        table(db)
+        db.execute("BEGIN IMMEDIATE")
+        if not db.execute('SELECT 1 FROM projects WHERE owner=? AND id=?',(identity,project_id)).fetchone():
+            raise HTTPException(404,'Project unavailable.')
+        if db.execute("SELECT 1 FROM desktop_research_jobs WHERE project_id=? AND status='running' AND deadline>?",
+                      (project_id,time.time())).fetchone():
+            raise HTTPException(409,'Wait for current research to finish.')
+        db.execute('UPDATE projects SET data=? WHERE id=? AND owner=?',(json.dumps(body.model_dump()),project_id,identity))
+    return {'id':project_id}
+
+
+class Deletion(BaseModel):
+    name:str=Field(min_length=1,max_length=70)
+
+
+@app.post("/desktop/projects/{project_id}/delete")
+def delete_project(project_id:str,body:Deletion,identity:str=Depends(desktop_identity)):
+    from desktop_research import table,read,expire
+    with connect() as db:
+        table(db)
+        schedules.setup(db)
+        db.execute("BEGIN IMMEDIATE")
+        project=db.execute('SELECT data FROM projects WHERE owner=? AND id=?',(identity,project_id)).fetchone()
+        if not project:
+            return {'id':project_id}
+        if json.loads(project['data'])['name']!=body.name:
+            raise HTTPException(409,'Confirm the saved project name.')
+        db.execute('DELETE FROM research_schedule WHERE project=?',(project_id,))
+        job=expire(db,read(db,project_id))
+        if job and job['status']=='running':
+            return JSONResponse({'detail':'Schedule stopped. Try deleting after the active run finishes.'},status_code=409)
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name='reference_history'").fetchone():
+            db.execute('DELETE FROM reference_history WHERE project_id=?',(project_id,))
+        db.execute('DELETE FROM desktop_research_jobs WHERE project_id=?',(project_id,))
+        db.execute('DELETE FROM desktop_research_usage WHERE project_id=? AND owner=?',(project_id,identity))
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name='active_projects'").fetchone():
+            db.execute('DELETE FROM active_projects WHERE owner=? AND project=?',(identity,project_id))
+        db.execute('DELETE FROM projects WHERE id=? AND owner=?',(project_id,identity))
+    return {'id':project_id}
+
+
+@app.post("/desktop/projects/{project_id}/activate")
+def choose_active(project_id:str,request:Request,identity:str=Depends(desktop_identity)):
+    terms=getattr(request.state,'terms',None)
+    if not terms:
+        raise HTTPException(403,'A current plan is required.')
+    with connect() as db:
+        schedules.setup(db)
+        db.execute('BEGIN IMMEDIATE')
+        if not db.execute('SELECT 1 FROM projects WHERE owner=? AND id=?',(identity,project_id)).fetchone():
+            raise HTTPException(404,'Project unavailable.')
+        project_access.status(db,identity,project_id,terms,select=True)
+    return {'id':project_id}
+
+
+@app.get("/desktop/projects/{project_id}/schedule")
+@app.post("/desktop/projects/{project_id}/schedule")
+def schedule(project_id:str,request:Request,body:schedules.Schedule|None=None,identity:str=Depends(desktop_identity)):
+    import wallet
+    terms=getattr(request.state,'terms',None)
+    if not terms:
+        raise HTTPException(403,'This plan does not support scheduling.')
+    with connect() as db:
+        schedules.setup(db)
+        db.execute('BEGIN IMMEDIATE')
+        if not db.execute('SELECT 1 FROM projects WHERE owner=? AND id=?',(identity,project_id)).fetchone():
+            raise HTTPException(404,'Project unavailable.')
+        now=int(time.time())
+        funds=wallet.sync(db,identity,terms,now)
+        if request.method=='POST':
+            if body is None or (body.intervals and os.getenv('OUTLOUD_SCHEDULES')!='1'):
+                raise HTTPException(503,'Automatic research is paused.')
+            if body.intervals:
+                project_access.require_active(db,identity,project_id,terms)
+            schedules.configure(db,project_id,body,now)
+        return {**project_access.status(db,identity,project_id,terms),**schedules.summary(db,identity,project_id,now,funds['reset']),
+                'included':funds['included'],'allowance':terms['credits']}
+
+
 class DesktopResearchStart(BaseModel):
+    section: str | None = Field(default=None, pattern='^(conversations|competitors|for_you)$')
     model: str | None = Field(default=None, max_length=120)
     retry: bool = False
     seconds_remaining: float = Field(default=300, gt=0, le=300)
@@ -695,7 +857,17 @@ def desktop_research_usage(request: Request, identity: str = Depends(desktop_ide
             FROM desktop_research_usage WHERE owner=? AND started>=?""", (identity, month.timestamp())).fetchone()
         recent = db.execute("""SELECT model FROM desktop_research_usage WHERE owner=?
             ORDER BY started DESC LIMIT 1""", (identity,)).fetchone()
-    return {'plan': getattr(request.state, 'desktop_plan', None),
+        terms=getattr(request.state,'terms',None)
+        account={}
+        if terms:
+            import wallet
+            db.execute("BEGIN IMMEDIATE")
+            account=wallet.sync(db,identity,terms,int(time.time()))
+            account.update(packs=terms['packs'],portal=terms['portal'],project_limit=terms['projects'],allowance=terms['credits'],renewal=terms['renewal'],
+                saved_projects=db.execute('SELECT count(*) FROM projects WHERE owner=?',(identity,)).fetchone()[0])
+            account['activity']=[dict(row) for row in db.execute("""SELECT project,lane,amount,recorded
+                FROM credit_entries WHERE owner=? AND kind='settle' ORDER BY recorded DESC LIMIT 30""",(identity,))]
+    return {**account,'plan': getattr(request.state, 'desktop_plan', None),
             'access_ends_at': getattr(request.state, 'desktop_access_ends_at', None),
             'period_start': month.isoformat(), 'recorded_sessions': recorded['attempts'],
             'last_model': recent['model'] if recent else None}
@@ -707,8 +879,19 @@ def start_desktop_stream(project_id: str,request: Request,body: DesktopResearchS
     if request.headers.get('X-Outloud-Research-Contract') == '1':
         from desktop_research import start
         options = body or DesktopResearchStart()
+        from agentic_unified import SECTIONS
+        if options.section and not getattr(request.state,'terms',None):
+            raise HTTPException(403,'Section research requires a current plan.')
+        terms=getattr(request.state,'terms',None)
+        def current_access():
+            # Only the short-lived worker retains this header. Never write it to the queue.
+            check=Request({k:request.scope[k] for k in ('type','scheme','client','server','headers','path','query_string') if k in request.scope})
+            return desktop_identity(check)==identity and getattr(check.state,'terms',None)==terms
         return start(owned(request,project_id), options.model, options.retry,
-                     options.seconds_remaining, options.request_id)
+                     options.seconds_remaining, options.request_id,getattr(request.state,'terms',None),
+                     lanes=(options.section,) if options.section else SECTIONS,revalidate=current_access if terms else None)
+    if getattr(request.state,'terms',None):
+        raise HTTPException(426,'Update Outloud to start research.')
     return _start_project_stream(project_id,request,desktop=True)
 
 
@@ -722,6 +905,9 @@ def desktop_stream(project_id: str,request: Request,identity: str = Depends(desk
 
 @app.get("/desktop/projects/{project_id}")
 def desktop_project(project_id: str, request: Request, identity: str = Depends(desktop_identity)):
+    if getattr(request.state,'terms',None):
+        from desktop_research import status
+        return status(owned(request,project_id))
     return project_response(project_id,request,desktop=True)
 
 
@@ -1163,29 +1349,10 @@ def analytics_summary():
 
 @app.api_route("/commerce/{action}", methods=["GET", "POST"])
 async def local_commerce_proxy(action: str, request: Request):
-    # Dev-only bridge to the existing checkout. No Stripe secrets in the browser.
-    # A purchase is real: only manually completing Stripe can charge a card.
-    if not LOCAL_TESTING:
+    # Never pass preview cookies or checkout requests to a public checkout.
+    if not LOCAL_TESTING or action not in ('pricing','availability','start','cancel','license'):
         raise HTTPException(404)
-    allowed={"pricing":"GET","availability":"GET","start":"POST","cancel":"POST","license":"GET"}
-    if allowed.get(action)!=request.method:
-        raise HTTPException(404)
-    import httpx
-    site="https://tryoutloud.xyz"
-    headers={"Origin":site,"Content-Type":"application/json"}
-    if request.headers.get("cookie"):
-        headers["Cookie"]=request.headers["cookie"]
-    try:
-        async with httpx.AsyncClient(timeout=25,follow_redirects=False) as client:
-            upstream=await client.request(request.method,site+"/api/purchase/"+action,headers=headers,params=request.query_params,content=b"{}" if request.method=="POST" else None)
-        if "application/json" not in upstream.headers.get("content-type",""):
-            raise HTTPException(502,"Checkout is temporarily unavailable. Please try again.")
-        response=Response(content=upstream.content,status_code=upstream.status_code,media_type="application/json")
-        for cookie in upstream.headers.get_list("set-cookie"):
-            response.headers.append("set-cookie",cookie)
-        return response
-    except httpx.HTTPError:
-        raise HTTPException(503,"Checkout is temporarily unavailable. Please try again.")
+    raise HTTPException(503,"No sandbox checkout is connected to this preview.")
 
 
 THUMBNAIL_SLOTS = threading.BoundedSemaphore(4)

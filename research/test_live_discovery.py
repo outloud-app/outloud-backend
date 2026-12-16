@@ -73,6 +73,8 @@ def test_each_project_context_has_its_own_cache_key():
 def client(tmp_path,monkeypatch):
     monkeypatch.setattr(module,'DB',tmp_path/'research.sqlite3')
     monkeypatch.setattr(module,'LIVE_SEARCH',True)
+    monkeypatch.setattr(module,'LOCAL_TESTING',True)
+    monkeypatch.setenv('OUTLOUD_LEGACY_BROWSER_SEARCH','1')
     with TestClient(module.app,headers={'Origin':'http://127.0.0.1:4321'}) as client:
         client.post('/session');yield client
 

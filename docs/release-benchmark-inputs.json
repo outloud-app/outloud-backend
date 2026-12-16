@@ -1,0 +1,12 @@
+{
+  "version": "1.2026.20",
+  "execution": "disabled",
+  "window": "Paired starts within one hour on the same UTC day. Record UTC cutoff before starting each pair, compare 30 days for conversations and 90 for social media.",
+  "constraints": "300 seconds per arm, ceilings no higher than USD 1 Apify including headroom, 15 hosted keyless Exa calls and 40 inference calls per arm. Obtain independent spend approval first. Never borrow historical permissions.",
+  "assessment": "Blind independent usefulness audit plus production accepted() accounting, each section separately. Keep all results including failures. Alternate transport order, use independent empty evidence stores with one shared spend ledger.",
+  "briefs": [
+    {"file":"agentic-macrofactor-desktop-brief-2026-12-12.json"},
+    {"name":"Zotero","platform":"Mac","status":"launched","url":"https://www.zotero.org/","category":"other","description":"Collect and organise research papers, cite references and share reading lists.","audience":"Graduate students writing literature reviews","keywords":["reference manager","citation workflow","annotating PDFs"],"competitors":[],"followed_sources":[]},
+    {"name":"BenchRoster","platform":"iOS","status":"unlaunched","url":"","category":"other","description":"Organise volunteer shifts and last-minute replacements for community sports clubs.","audience":"Volunteer coordinators running local sports events","keywords":["volunteer scheduling","shift swaps","club rotas"],"competitors":[],"followed_sources":[]}
+  ]
+}

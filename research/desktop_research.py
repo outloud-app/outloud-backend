@@ -9,6 +9,9 @@ from pathlib import Path
 import secrets
 import sqlite3
 import threading
+import wallet
+import schedules
+import project_access
 import time
 
 from fastapi import HTTPException
@@ -33,6 +36,7 @@ def model_registry():
 
 
 def table(db):
+    wallet.setup(db)
     db.execute("""CREATE TABLE IF NOT EXISTS desktop_research_jobs (
         project_id TEXT PRIMARY KEY, attempt TEXT NOT NULL, deadline REAL NOT NULL,
         status TEXT NOT NULL, revision INTEGER NOT NULL, progress TEXT NOT NULL, model TEXT NOT NULL,
@@ -63,6 +67,7 @@ def close_sections(delivery):
 
 def expire(db, job):
     if job and job['status']=='running' and job['deadline']<=time.time():
+        wallet.settle(db,job['project_id'],job['attempt'],set(),int(time.time()))
         progress = closed_progress(json.loads(job['progress']))
         delivery = close_sections(json.loads(job['delivery'] or 'null'))
         db.execute("""UPDATE desktop_research_jobs SET status='partial', revision=revision+1, progress=?, delivery=?, error=?
@@ -75,7 +80,7 @@ def expire(db, job):
 
 def available_delivery(job):
     delivery = json.loads(job['delivery'] or 'null')
-    if job['previous'] and job['status']!='complete':
+    if job['previous'] and (job['status']!='complete' or (delivery and len(delivery['sections'])<3)):
         previous = json.loads(job['previous'])
         if delivery is None:
             return previous
@@ -117,7 +122,7 @@ def status(project):
         return response(project, expire(db, read(db, project['id'])))
 
 
-def start(project, model, retry, seconds, request_id):
+def start(project, model, retry, seconds, request_id, terms=None, *, lanes=SECTIONS, occurrence=None, revalidate=None):
     from app import connect
     model = model or DEFAULT_MODEL
     if model not in MODELS:
@@ -126,7 +131,17 @@ def start(project, model, retry, seconds, request_id):
     with connect() as db:
         table(db)
         db.execute('BEGIN IMMEDIATE')
+        if not db.execute("SELECT 1 FROM projects WHERE id=? AND owner=?",(project_id,project['owner'])).fetchone():
+            raise HTTPException(404,'Project unavailable.')
+        project_access.require_active(db,project['owner'],project_id,terms)
+        if project['owner'].startswith('preview:'):
+            from previews import access
+            row=access(db,project['owner'][8:],int(time.time()))
+            if not approved_cap() or micros(approved_cap())>row['ceiling'] or int(os.getenv('OUTLOUD_PREVIEW_BUDGET_MICROUSD','0'))<=0:
+                raise HTTPException(403,'Previews are paused.')
         previous = expire(db, read(db, project_id))
+        if occurrence and previous and previous['status']=='running':
+            raise HTTPException(409,'Waiting for current research to finish.')
         if previous and (previous['status']=='running' or previous['attempt']==request_id or not retry):
             return response(project, previous)
         # SQLite, rather than an in-process mutex, deduplicates starts across server workers.
@@ -135,7 +150,22 @@ def start(project, model, retry, seconds, request_id):
             raise HTTPException(429, 'Another workspace is being prepared. Your project is saved. Try again shortly.')
         attempt = request_id or secrets.token_urlsafe(16)
         started = time.time()
-        deadline = started+seconds
+        if terms:
+            if not request_id:
+                raise HTTPException(422,'A unique request is required.')
+            if previous and previous['deadline']>started:
+                raise HTTPException(429,'Please wait until the current research window closes.')
+            wallet.sync(db,project['owner'],terms,int(started))
+            purchased=True
+            if occurrence:
+                row=db.execute("SELECT * FROM research_schedule WHERE project=? AND lane=? AND due=?",occurrence).fetchone()
+                if not row or os.getenv('OUTLOUD_SCHEDULES')!='1':
+                    raise HTTPException(409,'Schedule changed.')
+                purchased=bool(row['purchased'])
+                due=schedules.next_due(started,row['days'],row['zone'])
+                db.execute("UPDATE research_schedule SET due=?,reason=NULL WHERE project=? AND lane=? AND due=?",(due,*occurrence))
+            wallet.reserve(db,project['owner'],project_id,attempt,int(started),lanes,purchased=purchased)
+        deadline = started+min(300,seconds)
         progress = dict.fromkeys(MILESTONES, 'pending') | {'product':'active'}
         revision = (previous['revision'] if previous else 0)+1
         prior = available_delivery(previous) if previous else None
@@ -149,6 +179,20 @@ def start(project, model, retry, seconds, request_id):
     def run():
         def update(milestones, delivery=None, state='running', error=None):
             with connect() as db:
+                db.execute('BEGIN IMMEDIATE')
+                current=read(db,project_id)
+                if not current or current['attempt']!=attempt or current['status']!='running':
+                    return
+                if time.time()>=deadline:
+                    expire(db,current)
+                    return
+                if terms and state!='running':
+                    passed=wallet.accepted(delivery) if state in ('complete','partial') else set()
+                    if state=='complete' and not set(lanes)<=passed:
+                        state='partial'
+                    if delivery:
+                        milestones={**milestones,**states(delivery)}
+                    wallet.settle(db,project_id,attempt,passed,int(time.time()))
                 db.execute("""UPDATE desktop_research_jobs SET revision=revision+1, progress=?,
                     delivery=COALESCE(?,delivery), status=?, error=?
                     WHERE project_id=? AND attempt=? AND status='running'""",
@@ -156,20 +200,41 @@ def start(project, model, retry, seconds, request_id):
                      state, error, project_id, attempt))
 
         try:
+            if revalidate and not revalidate():
+                raise HTTPException(403,'Access changed.')
+            if occurrence:
+                if schedules.authorize(project['owner'])!=terms:
+                    raise HTTPException(403,'Access changed.')
+                with connect() as db:
+                    if os.getenv('OUTLOUD_SCHEDULES')!='1' or not db.execute(
+                            'SELECT 1 FROM research_schedule WHERE project=? AND lane=? AND due=? AND purchased=?',
+                            (project_id,occurrence[1],due,int(purchased))).fetchone():
+                        raise HTTPException(409,'Schedule changed.')
             with connect() as db:
+                project_access.require_active(db,project['owner'],project_id,terms)
+                current=read(db,project_id)
+                if (not current or current['attempt']!=attempt or current['status']!='running'
+                        or time.time()>=deadline or not db.execute(
+                            'SELECT 1 FROM projects WHERE id=? AND owner=? AND data=?',
+                            (project_id,project['owner'],project['data'])).fetchone()):
+                    raise HTTPException(409,'Project changed.')
                 data=json.loads(project['data'])
                 row=db.execute('SELECT data FROM metadata_cache WHERE url=? AND created>?',
                                (data.get('url'), time.time()-21600)).fetchone()
-            asyncio.run(run_engine(data, json.loads(row['data']) if row else {}, model, deadline, update))
+            asyncio.run(run_engine(data, json.loads(row['data']) if row else {}, model, deadline, update, **({} if lanes==SECTIONS else {"lanes":lanes})))
         except Exception as error:
             logging.getLogger(__name__).warning('Desktop research ended early (%s)', type(error).__name__)
             with connect() as db:
                 current=read(db, project_id)
+                if not current or current['attempt']!=attempt: return
                 payload=close_sections(json.loads(current['delivery'] or 'null'))
                 remaining=closed_progress(json.loads(current['progress']))
             update(remaining, payload, state='partial' if payload and payload['publications'] else 'failed', error=FAILURE)
 
-    threading.Thread(target=run, name='outloud-desktop-agentic', daemon=True).start()
+    if occurrence:
+        run()
+    else:
+        threading.Thread(target=run, name='outloud-desktop-agentic', daemon=True).start()
     return initial
 
 
@@ -184,9 +249,13 @@ def snapshot(session, *, final=None):
     for lane, state in report['sections'].items():
         if final is None and lane not in session.worker_state:
             state.update(status='active', completion_seconds=None)
-        elif state['status']=='finished' and not state['verified_originals']:
+        elif state['status']=='finished' and state['verified_originals'] < 15:
             state['status']='partial'
-    return experimental_delivery_snapshot(report)
+    delivery=experimental_delivery_snapshot(report)
+    for lane in set(SECTIONS)-set(getattr(session,'active_sections',SECTIONS)):
+        delivery['sections'].pop(lane,None)
+    wallet.accepted(delivery)
+    return delivery
 
 
 def states(delivery):
@@ -216,7 +285,7 @@ def within_budget(cap):
         check_capacity(connection, micros(cap), 'unassigned', monthly_limit())
 
 
-async def run_engine(data, metadata, model_id, deadline, update):
+async def run_engine(data, metadata, model_id, deadline, update, lanes=SECTIONS):
     from app import project_from_record
 
     progress = dict.fromkeys(MILESTONES, 'pending')
@@ -225,7 +294,7 @@ async def run_engine(data, metadata, model_id, deadline, update):
     update(progress)
     cap = approved_cap()
     model_key, token = os.getenv('OPENROUTER_API_KEY'), os.getenv('APIFY_TOKEN')
-    allowed = os.getenv('OUTLOUD_DESKTOP_AGENTIC_LIVE') == '1'
+    allowed = os.getenv('OUTLOUD_DESKTOP_AGENTIC_LIVE') == '1' and os.getenv('OUTLOUD_TEST_LICENSING')!='1'
     if not (allowed and cap and model_key and token):
         update(closed_progress(progress), state='failed',
                error='Live research is unavailable in this build. You can open your saved workspace.')
@@ -281,7 +350,11 @@ async def run_engine(data, metadata, model_id, deadline, update):
 
         session = SpecializedResearchSession(project, model, sources,
                     FiveMinuteLimits(duration=seconds, model_requests=requests), on_progress=publish)
-        progress.update({lane:'active' for lane in SECTIONS})
+        if lanes!=SECTIONS:
+            session.active_sections=lanes
+            session.inference.active=set(lanes)
+            native.lane_floors={k:v for k,v in native.lane_floors.items() if k in lanes}
+        progress.update({lane:'active' for lane in lanes})
         update(progress)
         report = await session.run()
         delivery = snapshot(session, final=report)
@@ -297,7 +370,7 @@ async def run_engine(data, metadata, model_id, deadline, update):
             logging.getLogger(__name__).info('Desktop research cost %s USD, outstanding %s USD',
                         usage['receipt_cost_usd'], usage['outstanding_reservations_usd'])
         originals = any(row.get('original') for row in delivery['publications'].values())
-        complete = originals and all(progress.get(lane)=='complete' for lane in SECTIONS)
+        complete = originals and all(progress.get(lane)=='complete' for lane in lanes)
         result = 'complete' if complete else 'partial' if originals or report['stop_reason']=='deadline' else 'failed'
         notice = None if complete else DEADLINE if report['stop_reason']=='deadline' else (
             'Some research sections are incomplete. The workspace contains the results available so far.'
