@@ -32,12 +32,16 @@ COSTS = {"conversations":150,"competitors":150,"for_you":100}
 
 
 def catalogue(env):
-    # This candidate has no live sales path. Test mode requires a configured Price.
-    enabled = (config(env,"PAYMENT_MODE","test") == "test"
-               and config(env,"OUTLOUD_SANDBOX_CHECKOUT") == "1"
-               and bool(re.fullmatch(r"pmc_[a-zA-Z0-9]+",config(env,"STRIPE_PAYMENT_METHOD_CONFIGURATION")))
-               and bool(re.fullmatch(r"price_[a-zA-Z0-9]+", config(env,"STRIPE_FOUNDING_PRICE"))))
     sandbox=config(env,"PAYMENT_MODE","test")=="test"
+    if sandbox:
+        ready=(config(env,"OUTLOUD_SANDBOX_CHECKOUT")=="1" and
+               bool(re.fullmatch(r"pmc_[a-zA-Z0-9]+",config(env,"STRIPE_PAYMENT_METHOD_CONFIGURATION"))))
+    else:
+        ready=(config(env,"PAYMENT_MODE")=="live" and config(env,"OUTLOUD_FOUNDING_PREORDER")==VERSION
+               and config(env,"STRIPE_SECRET_KEY").startswith(("sk_live_","rk_live_"))
+               and config(env,"STRIPE_WEBHOOK_SECRET").startswith("whsec_")
+               and bool(config(env,"LICENSE_ISSUER_V1")) and bool(config(env,"GATEWAY_SECRET")))
+    enabled=ready and bool(re.fullmatch(r"price_[a-zA-Z0-9]+",config(env,"STRIPE_FOUNDING_PRICE")))
     return {"version":VERSION, "currency":"gbp", "costs":COSTS,
             "portal":sandbox and bool(config(env,"STRIPE_PORTAL_CONFIGURATION")),
             "topups":[{"pence":n,"credits":n,"enabled":sandbox and config(env,"OUTLOUD_SANDBOX_BILLING")=="1"
@@ -136,7 +140,7 @@ async def stripe(env, method, path, data=None, idem=None):
         raise HTTPException(503, "Sandbox is not configured.")
     if mode == "live" and not secret.startswith(("sk_live_", "rk_live_")):
         raise HTTPException(503, "Live checkout is not configured.")
-    headers={"Authorization": "Bearer " + secret, "Stripe-Version":"2026-09-30.endive"}
+    headers={"Authorization": "Bearer " + secret, "Stripe-Version":"2026-11-18.endive" if mode=="live" else "2026-09-30.endive"}
     if idem: headers["Idempotency-Key"] = idem
     async with httpx.AsyncClient(timeout=20) as client:
         result=await client.request(method, "https://api.stripe.com/v1/" + path, data=data, headers=headers)
@@ -432,7 +436,7 @@ async def fulfill(db, env, session):
     slot=await db.first("SELECT * FROM release_slots WHERE session_id=?",sid)
     existing=await db.first("SELECT session_id FROM licenses WHERE session_id=?",sid)
     if slot:
-        if session.get("metadata",{}).get("hosted_terms") and (session.get("consent") or {}).get("terms_of_service")!="accepted":
+        if (not slot["accepted_at"] or session.get("metadata",{}).get("hosted_terms")) and (session.get("consent") or {}).get("terms_of_service")!="accepted":
             raise HTTPException(422,"Checkout consent needs review.")
         customer=session.get("customer")
         if (session.get("client_reference_id")!=slot["claim_hash"] or session.get("currency")!="gbp" or session.get("amount_total")!=9999
@@ -455,10 +459,11 @@ async def fulfill(db, env, session):
     await db.run("INSERT OR IGNORE INTO licenses(session_id,key_hash,email,payment_intent,status,created_at,livemode) VALUES (?,?,?,?,CASE WHEN EXISTS(SELECT 1 FROM payment_risks WHERE payment_intent=?) THEN 'revoked' ELSE 'reserved' END,?,?)", sid,digest(key),email,payment,payment or "",iso(),int(expected_live))
     if slot:
         await db.run("INSERT OR IGNORE INTO release_subjects VALUES(?,?)",digest(sid),sid)
-        # Fresh licenses start when the service can deliver access. Legacy preorders
-        # retain their original separate release process.
-        start=iso()
-        await db.run("UPDATE licenses SET status='active',access_starts_at=?,access_ends_at=? WHERE session_id=? AND status='reserved'",start,year_after(start),sid)
+        # A live preorder receives its key now. Only /admin/release starts
+        # the year on delivery. Replayed Stripe events cannot start it.
+        if not expected_live:
+            start=iso()
+            await db.run("UPDATE licenses SET status='active',access_starts_at=?,access_ends_at=? WHERE session_id=? AND status='reserved'",start,year_after(start),sid)
     return await db.first("SELECT * FROM licenses WHERE session_id=?",sid)
 
 @api.middleware("http")
@@ -545,7 +550,8 @@ async def start(request:Request):
     await reconcile_due_hold(db,env)
     site = checkout_origin(request, env, "Open checkout from the Outloud website.")
     currency = checkout_currency(request)
-    if config(env,"PAYMENT_MODE","test")!="test":
+    live=config(env,"PAYMENT_MODE","test")=="live"
+    if live and not catalogue(env)["plans"]["founding"]["enabled"]:
         raise HTTPException(503,"Checkout is not yet available.")
     try:
         acceptance=await request.json()
@@ -555,6 +561,8 @@ async def start(request:Request):
     if not isinstance(acceptance,dict) or (not hosted and acceptance.get('accepted')!=VERSION):
         raise HTTPException(422,"Review and accept the current terms before checkout.")
     plan=acceptance.get("plan","founding")
+    if live and plan!="founding":
+        raise HTTPException(503,"Monthly plans are not yet available.")
     if plan in ("launch","growth","scale"):
         sold=await db.first("SELECT count(*) AS n FROM release_slots WHERE issued_at IS NOT NULL")
         if sold["n"]!=10: raise HTTPException(409,"Monthly plans are not yet available.")
@@ -604,8 +612,16 @@ async def start(request:Request):
             raise HTTPException(409,"Check your existing checkout and try again.") from None
         if not slot: raise HTTPException(409,"All founding licenses are taken or in checkout. Please check back at launch.")
     try:
+        payment_options=({"allowed_payment_method_types[0]":"card"} if live else
+                         {"payment_method_configuration":config(env,"STRIPE_PAYMENT_METHOD_CONFIGURATION")})
+        logo="https://tryoutloud.xyz/assets/outloud-mascot.png"
         session=await stripe(env,"POST","checkout/sessions",{
-            "mode":"payment","customer_creation":"always","payment_method_configuration":config(env,"STRIPE_PAYMENT_METHOD_CONFIGURATION"),"expand[0]":"line_items","expires_at":str(expiry),
+            "mode":"payment","customer_creation":"always",**payment_options,
+            "expand[0]":"line_items","expires_at":str(expiry),
+            "branding_settings[display_name]":"Outloud","branding_settings[font_family]":"inter",
+            "branding_settings[button_color]":"#302924","branding_settings[background_color]":"#fff0df",
+            "branding_settings[icon][type]":"url","branding_settings[icon][url]":logo,
+            "branding_settings[logo][type]":"url","branding_settings[logo][url]":logo,
             "line_items[0][price]":price,"adaptive_pricing[enabled]":"false",
             "client_reference_id":claim_hash,
             "line_items[0][quantity]":"1","metadata[outloud_offer]":OFFER,
@@ -617,7 +633,7 @@ async def start(request:Request):
             **({"consent_collection[terms_of_service]":"required","metadata[hosted_terms]":VERSION,
                 "custom_text[terms_of_service_acceptance][message]":f"I accept the [terms]({site}/terms/) and [refund policy]({site}/refunds/)."} if hosted else {}),
             "metadata[purchase_currency]":currency,
-            "custom_text[submit][message]":"£99.99 for 12 months, 3 projects, 3,000 shared credits monthly. No renewal.",
+            "custom_text[submit][message]":("Pre-order for Mac. Pay £99.99 now. Your 12 months start when the app is available. No automatic renewal." if live else "£99.99 for 12 months, 3 projects, 3,000 shared credits monthly. No renewal."),
         },"checkout-"+digest(claim))
         if not await db.first("""UPDATE release_slots SET session_id=? WHERE claim_hash=?
                 AND issued_at IS NULL AND (session_id IS NULL OR session_id=?) RETURNING slot""",
@@ -625,7 +641,7 @@ async def start(request:Request):
             raise HTTPException(409,"Order already processed.")
         lines=session.get("line_items") or {}
         items=lines.get("data") or []
-        if (session.get("livemode") is not False or session.get("currency")!="gbp" or session.get("payment_method_types")!=["card"]
+        if (session.get("livemode") is not live or session.get("currency")!="gbp" or session.get("payment_method_types")!=["card"]
                 or session.get("status")!="open" or session.get("payment_status")!="unpaid"
                 or session.get("amount_total")!=9999 or session.get("amount_subtotal")!=9999
                 or session.get("client_reference_id")!=claim_hash or session.get("mode")!="payment"

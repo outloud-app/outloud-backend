@@ -678,3 +678,39 @@ def test_custom_credit_price_and_replay(setup,monkeypatch,amount):
  assert webhook(c,e,s,eid='evt_replay_custom').status_code==200
  payments=c.post('/v1/licenses/check',json={'device_token':token}).json()['payments']
  assert [(p['amount'],p['state']) for p in payments]==[(amount,'paid')]
+
+def test_live_founder_uses_verified_price_and_reserves_until_delivery(setup,monkeypatch):
+ c,e,s=setup
+ e.PAYMENT_MODE='live'
+ e.OUTLOUD_FOUNDING_PREORDER=m.VERSION
+ assert not m.catalogue(e)['plans']['founding']['enabled']
+ e.STRIPE_SECRET_KEY='rk_live_fixture'
+ e.STRIPE_PAYMENT_METHOD_CONFIGURATION=''
+ assert m.catalogue(e)['plans']['founding']['enabled']
+ s.update(livemode=True,id='cs_live_fixture')
+ original=m.stripe
+ async def stripe(*args,**kwargs):
+  if args[1]=='POST':
+   params=args[3]
+   assert params['allowed_payment_method_types[0]']=='card'
+   assert params['branding_settings[button_color]']=='#302924'
+   assert params['branding_settings[icon][url]'].endswith('outloud-mascot.png')
+   assert params['consent_collection[terms_of_service]']=='required'
+  return await original(*args,**kwargs)
+ monkeypatch.setattr(m,'stripe',stripe)
+ h=cancellation_headers(e)
+ assert c.post('/api/purchase/start',json={'plan':'launch','accepted':m.VERSION},headers=h).status_code==503
+ r=c.post('/api/purchase/start',json={'hosted_terms':m.VERSION},headers=h)
+ assert r.status_code==200 and r.json()['environment']=='live'
+ s.update(payment_status='paid',status='complete')
+ path='/api/purchase/license?session_id=cs_live_fixture'
+ assert c.get(path,headers=h).status_code==422
+ s['consent']={'terms_of_service':'accepted'}
+ result=c.get(path,headers=h).json()
+ assert result['license_key'].startswith('OL-') and result['status']=='reserved'
+ assert result['access_starts_at'] is None and result['access_ends_at'] is None
+ assert availability(c)['remaining']==9 and result['founding_number']==1
+ assert c.get(path,headers=h).json()['status']=='reserved'
+ r=c.post('/admin/release',headers={'authorization':'Bearer '+e.ADMIN_SECRET},json={'session_id':s['id']})
+ assert r.json()['status']=='active'
+ assert c.get(path,headers=h).json()['access_ends_at']==m.year_after(r.json()['access_starts_at'])
