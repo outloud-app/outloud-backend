@@ -643,6 +643,8 @@ def test_custom_credit_price_and_replay(setup,monkeypatch,amount):
  async def stripe(env,method,path,data=None,idem=None):
   if method=='POST':
    creates.append(idem)
+   assert data['success_url'].endswith('/billing/return/')
+   assert data['cancel_url'].endswith('/billing/return/?cancelled=1')
    assert data['line_items[0][price_data][unit_amount]']==str(amount)
    assert data['line_items[0][price_data][currency]']=='gbp'
    assert data['customer']=='cus_fixture'

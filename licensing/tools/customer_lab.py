@@ -152,6 +152,10 @@ def run():
     for api in (m.api,app.app):
         api.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1"])
 
+    @m.api.get('/billing/return/')
+    def credit_return(cancelled:bool=False):
+        return RedirectResponse(env.LEGACY_SITE_URL+'/billing/return/'+('?cancelled=1' if cancelled else ''))
+
     @m.api.get('/buy')
     def buy():
         return RedirectResponse(env.LEGACY_SITE_URL+'/checkout/#mac')

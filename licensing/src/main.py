@@ -254,6 +254,9 @@ async def billing_checkout(db,env,plan,pence,order,owner=None):
           "integration_identifier":"outloud_"+''.join(chr(97+int(x,16)) for x in order[:8]),
           "success_url":site+("/purchase/?session_id={CHECKOUT_SESSION_ID}" if monthly and owner is None else "/faqs/"),
           "cancel_url":site+"/#pricing"}
+    if not monthly:
+        args["success_url"]=site+"/billing/return/"
+        args["cancel_url"]=site+"/billing/return/?cancelled=1"
     methods=config(env,"STRIPE_PAYMENT_METHOD_CONFIGURATION")
     if not re.fullmatch(r"pmc_[a-zA-Z0-9]+",methods):
         raise HTTPException(503,"Payment methods need review.")
