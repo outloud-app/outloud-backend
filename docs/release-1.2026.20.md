@@ -124,3 +124,6 @@ Site evidence matches the [Reddit original](https://www.reddit.com/r/WeightLossA
 - [x] Backend 694 passed with two warnings. Site TypeScript, webhook, export and Chrome at 390/1440 passed. Shared Mac Debug, Release and workspace checks passed. Unsigned archive integrity passed. Distribution guard correctly failed.
 - [x] Local service entrypoint and restore checks, inventory and [section estimates](section-costs.md).
 - [ ] Physical gesture and frame timing, fresh-user preview-to-paid visual transition, accessibility and upgrade acceptance. Validate integrated Cloudflare event storage, remote D1, HTTPS deployment, signed distribution and live economics. Both release paths remain blocked.
+
+### Customer settings follow-up
+- [x] Standard Debug Run and direct Debug launches default to customer settings. Original standalone workspace preserved under Outloud Development. Standard signed Debug build and workspace checks passed. Verified native Billing with 3,200 credits, four purchasable test packs and two receipts, and Research with saved Daymark weekly schedule paused. Settings now directly precedes Help. No additional purchase made.
