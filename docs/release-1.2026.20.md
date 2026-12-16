@@ -161,3 +161,7 @@ Site evidence matches the [Reddit original](https://www.reddit.com/r/WeightLossA
 - [x] Mac 0a9aea1 built locally. Shortened the project prompt. The license hint occupied identical bounds before and after focus in an isolated native test.
 - [x] Two waitlist records at the time of review, including one new signup on 17 December Nairobi time. Identity and delivery remain unverified. Four Windows or Linux page loads excluding headless browsers since 21:00 EAT on 16 December. These observations cannot establish unique visitors.
 - [ ] Check the rendered X card when a public share is available.
+
+### 17 December 2026 · Website analytics
+- [x] Deployed Pages 5bab5ac2 with an isolated D1 database outloud-website-analytics. Dashboard queries for daily_overview and engagement are in the website MEASUREMENT.md. Analytics remain opt-in and use Nairobi calendar days. Page views expire old records.
+- [x] Verified 18 distinct event types persisted. Browser check used accelerated promo playback and simulated signup and payment routes. Four additional event types were verified with direct browser test submissions. Verified both reports, removed the test session and confirmed zero matching rows.
