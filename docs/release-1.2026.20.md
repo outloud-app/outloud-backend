@@ -155,3 +155,9 @@ Site evidence matches the [Reddit original](https://www.reddit.com/r/WeightLossA
 ### 16 December 2026 · Welcome window and floating mobile actions
 - [x] Mac 7ec8f2c. Shared flexible intermediate layout and setup backing between first-run and launcher. The isolated welcome motion check sampled 38 frame changes in each direction from a moved window. Centre stayed within one point and the original frame was restored. Native setup capture verified the bottom surface and corner mask. Launcher motion, workspace checks, Debug and unsigned Release builds passed. To rerun, launch the Debug executable with OUTLOUD_CUSTOMER_LAB=1 OUTLOUD_WELCOME_DEMO=1 OUTLOUD_PREVIEW_PATH=/tmp/check.png OUTLOUD_PREVIEW_STDOUT=1 OUTLOUD_PREVIEW_MOTION_CHECK=1 OUTLOUD_PREVIEW_DELAY=5 and redirect stdout to a PNG.
 - [x] Website 6fd04b5, production Pages 97876148. Both floating actions use the existing signup and checkout paths. Local tests passed at 320, 390, 428 and 1440 pixels. Public phone taps checked at 320, 390 and 428 pixels with checkout intercepted. No new live orders. Captures saved under Outloud Sandbox/screens.
+
+### 17 December 2026 · Sharing, privacy and onboarding
+- [x] Website a443ee6 deployed to Pages 7bc896cf. Verified the new share image and metadata on tryoutloud.xyz using X and Facebook crawler identities. Checked privacy on desktop and mobile. Build, type check, waitlist checks and browser tests from 320 to 1440 px passed.
+- [x] Mac 0a9aea1 built locally. Shortened the project prompt. The license hint occupied identical bounds before and after focus in an isolated native test.
+- [x] Two waitlist records at the time of review, including one new signup on 17 December Nairobi time. Identity and delivery remain unverified. Four Windows or Linux page loads excluding headless browsers since 21:00 EAT on 16 December. These observations cannot establish unique visitors.
+- [ ] Check the rendered X card when a public share is available.
