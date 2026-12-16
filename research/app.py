@@ -903,7 +903,7 @@ def desktop_research_usage(request: Request, identity: str = Depends(desktop_ide
             import wallet
             db.execute("BEGIN IMMEDIATE")
             account=wallet.sync(db,identity,terms,int(time.time()))
-            account.update(packs=terms['packs'],portal=terms['portal'],project_limit=terms['projects'],allowance=terms['credits'],renewal=terms['renewal'],
+            account.update(custom_limit=terms.get('custom_limit',0),packs=terms['packs'],portal=terms['portal'],project_limit=terms['projects'],allowance=terms['credits'],renewal=terms['renewal'],
                 saved_projects=db.execute('SELECT count(*) FROM projects WHERE owner=?',(identity,)).fetchone()[0])
             schedules.setup(db)
             now_ts=int(now.timestamp())

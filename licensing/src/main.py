@@ -26,6 +26,8 @@ PLANS = {
     "growth": ("Growth", 9999, 3, 9000),
     "scale": ("Scale", 19999, None, 12000),
 }
+PACKS = (1000,2000,5000,10000)
+CUSTOM_LIMIT = 100000
 COSTS = {"conversations":150,"competitors":150,"for_you":100}
 
 
@@ -39,7 +41,9 @@ def catalogue(env):
     return {"version":VERSION, "currency":"gbp", "costs":COSTS,
             "portal":sandbox and bool(config(env,"STRIPE_PORTAL_CONFIGURATION")),
             "topups":[{"pence":n,"credits":n,"enabled":sandbox and config(env,"OUTLOUD_SANDBOX_BILLING")=="1"
-                       and bool(config(env,"STRIPE_TOPUP_"+str(n)+"_PRICE"))} for n in (1000,2000,5000,10000)],
+                       and bool(config(env,"STRIPE_TOPUP_"+str(n)+"_PRICE"))} for n in PACKS],
+            "custom_limit":CUSTOM_LIMIT if sandbox and config(env,"OUTLOUD_SANDBOX_BILLING")=="1"
+                and re.fullmatch(r"pmc_[a-zA-Z0-9]+",config(env,"STRIPE_PAYMENT_METHOD_CONFIGURATION")) else 0,
             "plans":{key:{"name":name,"pence":price,"projects":projects,"credits":credits,
                            "renewal":"none" if key=="founding" else "monthly",
                            "enabled":key=="founding" and enabled}
@@ -183,10 +187,13 @@ async def topup(data:TopUp,request:Request):
     env=env_for(request)
     db=DB(env.DB)
     row=await device_order(db,env,data.device_token)
-    packs={str(p["credits"]):p["pence"] for p in catalogue(env)["topups"]}
-    if data.pack not in packs or data.accepted!=VERSION:
+    offers=catalogue(env)
+    amount=int(data.pack) if re.fullmatch(r"[1-9][0-9]{3,5}",data.pack) else 0
+    if data.accepted!=VERSION or not (1000<=amount<=CUSTOM_LIMIT):
         raise HTTPException(422,"Confirm the credit pack and terms.")
-    return await billing_checkout(db,env,"topup",packs[data.pack],
+    if amount not in PACKS and amount>offers["custom_limit"]:
+        raise HTTPException(503,"Custom credits are unavailable.")
+    return await billing_checkout(db,env,"topup",amount,
         digest(row["session_id"]+":"+data.operation),row)
 
 
@@ -221,9 +228,12 @@ async def continue_founder(data:FounderConversion,request:Request):
 async def billing_checkout(db,env,plan,pence,order,owner=None):
     monthly=plan!="topup"
     sku=plan.upper() if monthly else "TOPUP_"+str(pence)
-    price=config(env,"STRIPE_"+sku+"_PRICE")
+    custom=not monthly and pence not in PACKS
+    if custom and (not owner or not 1000<=pence<=CUSTOM_LIMIT):
+        raise HTTPException(422,"Invalid credit amount.")
+    price="inline_gbp" if custom else config(env,"STRIPE_"+sku+"_PRICE")
     if (config(env,"PAYMENT_MODE","test")!="test" or config(env,"OUTLOUD_SANDBOX_BILLING")!="1"
-            or not re.fullmatch("price_[A-Za-z0-9]+",price)):
+            or (not custom and not re.fullmatch("price_[A-Za-z0-9]+",price))):
         raise HTTPException(503,"This purchase is unavailable.")
     now=int(time.time())
     await db.run("""INSERT OR IGNORE INTO billing_orders
@@ -231,6 +241,8 @@ async def billing_checkout(db,env,plan,pence,order,owner=None):
         VALUES(?,?,?,?,?,?,?,?,'test')""",order,owner and owner["session_id"],plan,price,pence,
         VERSION,now,owner and owner["customer"])
     stored=await db.first("SELECT * FROM billing_orders WHERE id=?",order)
+    if custom and stored and stored["session"]:
+        price=stored["price"]
     if (not stored or stored["price"]!=price or stored["plan"]!=plan or stored["pence"]!=pence or
             stored["state"]!="pending" or stored["accepted"]+3600<=now):
         raise HTTPException(409,"Review this order before starting another checkout.")
@@ -257,6 +269,12 @@ async def billing_checkout(db,env,plan,pence,order,owner=None):
     else:
         args["customer"]=stored["customer"]
         args["custom_text[submit][message]"]=CREDIT_TERMS
+    if custom:
+        del args["line_items[0][price]"]
+        args.update({"line_items[0][price_data][currency]":"gbp",
+                     "line_items[0][price_data][unit_amount]":str(pence),
+                     "line_items[0][price_data][product_data][name]":f"{pence:,} Outloud research credits",
+                     "expand[0]":"line_items"})
     if stored["session"]:
         session=await stripe(env,"GET","checkout/sessions/"+stored["session"])
     else:
@@ -266,7 +284,20 @@ async def billing_checkout(db,env,plan,pence,order,owner=None):
             or (owner and session.get("customer")!=owner["customer"])
             or session.get("client_reference_id")!=order or session.get("mode")!=args["mode"]):
         raise HTTPException(409,"Checkout needs review.")
-    await db.run("UPDATE billing_orders SET session=? WHERE id=? AND session IS NULL",session["id"],order)
+    if custom and not stored["session"]:
+        lines=session.get("line_items") or {}
+        items=lines.get("data",[])
+        item=items[0] if len(items)==1 else {}
+        inline=item.get("price") or {}
+        price=inline.get("id","")
+        if (lines.get("has_more") or item.get("quantity")!=1 or inline.get("currency")!="gbp"
+                or inline.get("unit_amount")!=pence or not re.fullmatch("price_[A-Za-z0-9]+",price)):
+            raise HTTPException(409,"Credit price needs review.")
+    # Pin the generated price and session together before returning a redirect.
+    if not await db.first("""UPDATE billing_orders SET session=?,price=? WHERE id=? AND state='pending'
+            AND (session IS NULL OR (session=? AND price=?)) RETURNING id""",
+            session["id"],price,order,session["id"],price):
+        raise HTTPException(409,"Checkout has changed.")
     return {"url":session["url"],"environment":"test","session":session["id"]}
 
 

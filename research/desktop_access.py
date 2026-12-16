@@ -84,6 +84,7 @@ def desktop_identity(request: Request):
         request.state.terms={**catalogue['plans'][plan],'plan_id':plan,
             'access_starts_at':entitlement['access_starts_at'],'access_ends_at':entitlement['access_ends_at']}
         request.state.terms['portal']=catalogue.get('portal',False)
+        request.state.terms['custom_limit']=catalogue.get('custom_limit',0)
         request.state.terms['packs']=[p['credits'] for p in catalogue.get('topups',[]) if p.get('enabled') and p['credits']==p['pence']]
         request.state.terms['payments']=entitlement.get('payments',[])
         if entitlement.get('renewal_off'):

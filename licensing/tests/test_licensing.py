@@ -627,3 +627,52 @@ def test_history_return_does_not_expire_another_tab(setup):
  result=c.post('/api/purchase/cancel',headers={**headers,'x-outloud-return':'0'*64})
  assert result.json()=={'released':True}
  assert c.get('/api/purchase/availability',headers=headers).json()['held']==1
+
+
+@pytest.mark.parametrize("amount",[1001,12345,100000])
+def test_custom_credit_price_and_replay(setup,monkeypatch,amount):
+ c,e,s=setup
+ h=purchase(c)
+ s['payment_status']='paid'
+ key=claim(c,h).json()['license_key']
+ token=c.post('/v1/licenses/activate',json={'license_key':key,'device_id':'installation-123456789'}).json()['device_token']
+ e.OUTLOUD_SANDBOX_BILLING="1"
+ body=dict(device_token=token,accepted=m.VERSION,operation='b'*36,pack=str(amount))
+ price=dict(id='price_generated',unit_amount=amount,currency='gbp')
+ creates=[]
+ async def stripe(env,method,path,data=None,idem=None):
+  if method=='POST':
+   creates.append(idem)
+   assert data['line_items[0][price_data][unit_amount]']==str(amount)
+   assert data['line_items[0][price_data][currency]']=='gbp'
+   assert data['customer']=='cus_fixture'
+   s.update(id='cs_test_custom',amount_total=amount,amount_subtotal=amount,payment_intent='pi_custom',
+      status='open',payment_status='unpaid',client_reference_id=data['client_reference_id'],
+      metadata={'billing_order':data['client_reference_id'],'terms_version':m.VERSION},
+      line_items={'data':[{'quantity':1,'price':price}]})
+  if 'line_items' in path:return s['line_items']
+  return s.copy()
+ monkeypatch.setattr(m,'stripe',stripe)
+ url='/v1/billing/topup'
+ e.OUTLOUD_SANDBOX_BILLING='0'
+ assert c.post(url,json=body).status_code==503
+ assert m.catalogue(e)['custom_limit']==0
+ e.OUTLOUD_SANDBOX_BILLING='1'
+ assert m.catalogue(e)['custom_limit']==100000
+ assert c.post(url,json=dict(body,accepted='stale')).status_code==422
+ assert c.post(url,json=dict(body,device_token='z'*48)).status_code==403
+ assert not creates
+ for bad in ('999','-1000','1e4','100001','1000.1','01000',' 1200'):
+  assert c.post(url,json=dict(body,pack=bad)).status_code==422
+ assert c.post(url,json=body).status_code==200
+ assert c.post(url,json=body).status_code==200 and len(creates)==1
+ assert c.post(url,json=dict(body,pack='12346')).status_code==409
+ s.update(status='complete',payment_status='paid')
+ price['id']='price_wrong'
+ with pytest.raises(m.HTTPException):
+  asyncio.run(m.billing_paid(m.DB(e.DB),e,s['id']))
+ price['id']='price_generated'
+ assert webhook(c,e,s).status_code==200
+ assert webhook(c,e,s,eid='evt_replay_custom').status_code==200
+ payments=c.post('/v1/licenses/check',json={'device_token':token}).json()['payments']
+ assert [(p['amount'],p['state']) for p in payments]==[(amount,'paid')]
