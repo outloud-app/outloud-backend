@@ -165,3 +165,7 @@ Site evidence matches the [Reddit original](https://www.reddit.com/r/WeightLossA
 ### 17 December 2026 · Website analytics
 - [x] Deployed Pages 5bab5ac2 with an isolated D1 database outloud-website-analytics. Dashboard queries for daily_overview and engagement are in the website MEASUREMENT.md. Analytics remain opt-in and use Nairobi calendar days. Page views expire old records.
 - [x] Verified 18 distinct event types persisted. Browser check used accelerated promo playback and simulated signup and payment routes. Four additional event types were verified with direct browser test submissions. Verified both reports, removed the test session and confirmed zero matching rows.
+
+### 17 December 2026 · Consent controls
+- [x] Website fcb3c4d deployed to Pages 68f3dfdb. Optional analytics stay off until accepted. Desktop uses a lower-left banner that dismisses on playback. Phones use a bottom sheet. Footer preferences remain available.
+- [x] Local consent, waitlist, playback, checkout and event checks passed. Verified the live page at 390 and 1440 px with analytics writes intercepted.
