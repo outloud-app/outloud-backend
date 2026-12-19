@@ -225,7 +225,14 @@ def test_preview_private_claim_without_research(client,monkeypatch):
                   'publications':{str(i):dict(url=f'https://x.com/example/status/{i}',original={'author':'private'},
                     sections={'conversations':{'ranking':{'score':.9}}}) for i in range(15)}}
         db.execute("INSERT INTO desktop_research_jobs VALUES(?,?,?,'partial',1,'{}','model',?,NULL,NULL)",
-                   (project['id'],'preview',now,json.dumps(delivery)))
+                   (project['id'],'preview',now+300,json.dumps(delivery)))
+        db.execute("UPDATE desktop_research_jobs SET status='running',progress=? WHERE project_id=?",
+                   (json.dumps({'product':'complete','audience':'private','debug':'active'}),project['id']))
+    running=client.get('/desktop/preview',headers=h)
+    assert running.json()['milestones']=={'product':'complete'}
+    assert 'private' not in running.text and 'https' not in running.text
+    with app.connect() as db:
+        db.execute("UPDATE desktop_research_jobs SET status='partial' WHERE project_id=?",(project['id'],))
     result=client.get('/desktop/preview',headers=h)
     assert result.json()['credits']==0 and 'private' not in result.text and 'https' not in result.text
     assert client.get('/desktop/preview').status_code==403

@@ -52,10 +52,14 @@ def run(folder):
         assert url=='http://127.0.0.1:48734/v1/licenses/check'
         return TestClient(m.api).post('/v1/licenses/check',json=json)
     desktop_access.httpx = SimpleNamespace(post=check, HTTPError=Exception)
-    async def simulate(*args,**kwargs):
+    async def simulate(data, metadata, model, deadline, update, lanes=None):
         print("Local research fixture started",flush=True)
         await asyncio.sleep(2)
-        return await fixture(*args,**kwargs)
+        progress=dict.fromkeys(desktop_research.MILESTONES,'pending')
+        progress.update(product='complete', audience='complete')
+        update(progress)
+        await asyncio.sleep(2)
+        return await fixture(data, metadata, model, deadline, update, lanes)
     desktop_research.run_engine=simulate
     (folder/'key').write_text(key)
     print('Disposable fixture directory',folder,flush=True)

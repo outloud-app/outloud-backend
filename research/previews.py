@@ -101,13 +101,19 @@ def create(db,proof,brief,now):
 
 
 def summary(db,proof,now):
-    from desktop_research import read,expire
+    from desktop_research import MILESTONES,read,expire
     row=access(db,proof,now)
     if row['claimed']:
         raise HTTPException(409,'Preview already unlocked.')
     job=expire(db,read(db,row['project']))
     if not job:
         return {'status':'pending','credits':0,'sections':[]}
+    if job['status']=='running':
+        # Return only known progress labels. Delivery and provider details stay private.
+        progress=json.loads(job['progress'] or '{}')
+        milestones={key:progress[key] for key in MILESTONES
+                    if progress.get(key) in ('pending','active','complete','partial','failed')}
+        return {'status':'running','credits':0,'sections':[],'milestones':milestones,'expires':row['expires']}
     passed=wallet.accepted(json.loads(job['delivery'] or 'null')) if job['status'] in ('complete','partial') else set()
     return {'status':job['status'],'credits':0,
             'sections':sorted(passed),'expires':row['expires']}
