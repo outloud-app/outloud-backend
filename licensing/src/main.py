@@ -31,6 +31,20 @@ CUSTOM_LIMIT = 100000
 COSTS = {"conversations":150,"competitors":150,"for_you":100}
 
 
+def live_mode(env):
+    return config(env,"PAYMENT_MODE","test")=="live"
+
+
+def billing_enabled(env):
+    if not live_mode(env):
+        return config(env,"PAYMENT_MODE","test")=="test" and config(env,"OUTLOUD_SANDBOX_BILLING")=="1"
+    return (config(env,"OUTLOUD_LIVE_BILLING")==VERSION
+            and config(env,"STRIPE_SECRET_KEY").startswith(("sk_live_","rk_live_"))
+            and config(env,"STRIPE_WEBHOOK_SECRET").startswith("whsec_")
+            and bool(config(env,"STRIPE_PORTAL_CONFIGURATION"))
+            and bool(re.fullmatch(r"pmc_[a-zA-Z0-9]+",config(env,"STRIPE_PAYMENT_METHOD_CONFIGURATION"))))
+
+
 def catalogue(env):
     sandbox=config(env,"PAYMENT_MODE","test")=="test"
     if sandbox:
@@ -43,14 +57,15 @@ def catalogue(env):
                and bool(config(env,"LICENSE_ISSUER_V1")) and bool(config(env,"GATEWAY_SECRET")))
     enabled=ready and bool(re.fullmatch(r"price_[a-zA-Z0-9]+",config(env,"STRIPE_FOUNDING_PRICE")))
     return {"version":VERSION, "currency":"gbp", "costs":COSTS,
-            "portal":sandbox and bool(config(env,"STRIPE_PORTAL_CONFIGURATION")),
-            "topups":[{"pence":n,"credits":n,"enabled":sandbox and config(env,"OUTLOUD_SANDBOX_BILLING")=="1"
+            "portal":(sandbox or billing_enabled(env)) and bool(config(env,"STRIPE_PORTAL_CONFIGURATION")),
+            "topups":[{"pence":n,"credits":n,"enabled":billing_enabled(env)
                        and bool(config(env,"STRIPE_TOPUP_"+str(n)+"_PRICE"))} for n in PACKS],
-            "custom_limit":CUSTOM_LIMIT if sandbox and config(env,"OUTLOUD_SANDBOX_BILLING")=="1"
+            "custom_limit":CUSTOM_LIMIT if billing_enabled(env)
                 and re.fullmatch(r"pmc_[a-zA-Z0-9]+",config(env,"STRIPE_PAYMENT_METHOD_CONFIGURATION")) else 0,
             "plans":{key:{"name":name,"pence":price,"projects":projects,"credits":credits,
                            "renewal":"none" if key=="founding" else "monthly",
-                           "enabled":key=="founding" and enabled}
+                           "enabled":enabled if key=="founding" else billing_enabled(env) and
+                              bool(re.fullmatch("price_[A-Za-z0-9]+",config(env,"STRIPE_"+key.upper()+"_PRICE")))}
                      for key,(name,price,projects,credits) in PLANS.items()}}
 
 
@@ -172,12 +187,12 @@ async def portal(data:BillingAction,request:Request):
     env=env_for(request)
     row=await device_order(DB(env.DB),env,data.device_token)
     configuration=config(env,"STRIPE_PORTAL_CONFIGURATION")
-    if config(env,"PAYMENT_MODE","test")!="test" or not configuration:
+    if (live_mode(env) and not billing_enabled(env)) or not configuration:
         raise HTTPException(503,"Billing management is unavailable.")
     result=await stripe(env,"POST","billing_portal/sessions",{
         "customer":row["customer"],"configuration":configuration,
         "return_url":config(env,"SITE_URL","https://tryoutloud.xyz")+"/faqs/"})
-    return {"url":result["url"],"environment":"test"}
+    return {"url":result["url"],"environment":config(env,"PAYMENT_MODE","test")}
 
 
 class TopUp(BillingAction):
@@ -213,16 +228,15 @@ async def continue_founder(data:FounderConversion,request:Request):
     env=env_for(request)
     db=DB(env.DB)
     await rate_limit(db,request,"continue",8)
-    if (config(env,"PAYMENT_MODE","test")!="test" or config(env,"OUTLOUD_SANDBOX_BILLING")!="1"
+    if (not billing_enabled(env)
             or data.plan not in ("launch","growth","scale") or data.accepted!=VERSION):
         raise HTTPException(403,"Review the current monthly plan and terms.")
-    sold=await db.first("SELECT count(*) AS n FROM release_slots WHERE issued_at IS NOT NULL")
     row=await db.first("""SELECT l.session_id,l.access_ends_at,r.customer FROM licenses l
         JOIN release_slots r ON r.session_id=l.session_id
-        WHERE l.key_hash=? AND l.livemode=0 AND l.status='active' AND r.issued_at IS NOT NULL
+        WHERE l.key_hash=? AND l.livemode=? AND l.status='active' AND r.issued_at IS NOT NULL
         AND NOT EXISTS (SELECT 1 FROM plan_transitions t WHERE t.owner_session=l.session_id)""",
-        digest(canonical_key(data.license_key)))
-    if (sold["n"]!=10 or not row or not row["customer"] or not row["access_ends_at"]
+        digest(canonical_key(data.license_key)),int(live_mode(env)))
+    if (not row or not row["customer"] or not row["access_ends_at"]
             or datetime.fromisoformat(row["access_ends_at"]).timestamp()>time.time()):
         raise HTTPException(409,"Continuing access is unavailable. Check your paid-through date.")
     order=digest("continue:"+row["session_id"]+":"+data.operation)
@@ -236,18 +250,18 @@ async def billing_checkout(db,env,plan,pence,order,owner=None):
     if custom and (not owner or not 1000<=pence<=CUSTOM_LIMIT):
         raise HTTPException(422,"Invalid credit amount.")
     price="inline_gbp" if custom else config(env,"STRIPE_"+sku+"_PRICE")
-    if (config(env,"PAYMENT_MODE","test")!="test" or config(env,"OUTLOUD_SANDBOX_BILLING")!="1"
+    if (not billing_enabled(env)
             or (not custom and not re.fullmatch("price_[A-Za-z0-9]+",price))):
         raise HTTPException(503,"This purchase is unavailable.")
     now=int(time.time())
     await db.run("""INSERT OR IGNORE INTO billing_orders
         (id,owner_session,plan,price,pence,terms,accepted,customer,environment)
-        VALUES(?,?,?,?,?,?,?,?,'test')""",order,owner and owner["session_id"],plan,price,pence,
-        VERSION,now,owner and owner["customer"])
+        VALUES(?,?,?,?,?,?,?,?,?)""",order,owner and owner["session_id"],plan,price,pence,
+        VERSION,now,owner and owner["customer"],config(env,"PAYMENT_MODE","test"))
     stored=await db.first("SELECT * FROM billing_orders WHERE id=?",order)
     if custom and stored and stored["session"]:
         price=stored["price"]
-    if (not stored or stored["price"]!=price or stored["plan"]!=plan or stored["pence"]!=pence or
+    if (not stored or stored["environment"]!=config(env,"PAYMENT_MODE","test") or stored["price"]!=price or stored["plan"]!=plan or stored["pence"]!=pence or
             stored["state"]!="pending" or stored["accepted"]+3600<=now):
         raise HTTPException(409,"Review this order before starting another checkout.")
     site=config(env,"SITE_URL","https://tryoutloud.xyz").rstrip("/")
@@ -259,8 +273,10 @@ async def billing_checkout(db,env,plan,pence,order,owner=None):
           "success_url":site+("/purchase/?session_id={CHECKOUT_SESSION_ID}" if monthly and owner is None else "/faqs/"),
           "cancel_url":site+"/#pricing"}
     if not monthly:
-        args["success_url"]=site+"/billing/return/"
-        args["cancel_url"]=site+"/billing/return/?cancelled=1"
+        # Fragments stay out of request logs and referrers. Only the cancel link
+        # can close this specific unpaid checkout.
+        args["success_url"]=site+"/billing/return/#"+return_ticket(env,order,False)
+        args["cancel_url"]=site+"/billing/return/?cancelled=1#"+return_ticket(env,order,True)
     methods=config(env,"STRIPE_PAYMENT_METHOD_CONFIGURATION")
     if not re.fullmatch(r"pmc_[a-zA-Z0-9]+",methods):
         raise HTTPException(503,"Payment methods need review.")
@@ -286,7 +302,7 @@ async def billing_checkout(db,env,plan,pence,order,owner=None):
         session=await stripe(env,"GET","checkout/sessions/"+stored["session"])
     else:
         session=await stripe(env,"POST","checkout/sessions",args,"billing-"+order)
-    if (session.get("livemode") is not False or session.get("currency")!="gbp" or session.get("payment_method_types")!=["card"]
+    if (session.get("livemode") is not live_mode(env) or session.get("currency")!="gbp" or session.get("payment_method_types")!=["card"]
             or session.get("amount_total")!=pence or session.get("status")!="open"
             or (owner and session.get("customer")!=owner["customer"])
             or session.get("client_reference_id")!=order or session.get("mode")!=args["mode"]):
@@ -305,7 +321,7 @@ async def billing_checkout(db,env,plan,pence,order,owner=None):
             AND (session IS NULL OR (session=? AND price=?)) RETURNING id""",
             session["id"],price,order,session["id"],price):
         raise HTTPException(409,"Checkout has changed.")
-    return {"url":session["url"],"environment":"test","session":session["id"]}
+    return {"url":session["url"],"environment":config(env,"PAYMENT_MODE","test"),"session":session["id"]}
 
 
 CREDIT_TERMS=("Credit purchases are final. We don’t offer discretionary refunds for unused or partially used credits. "
@@ -314,9 +330,11 @@ CREDIT_TERMS=("Credit purchases are final. We don’t offer discretionary refund
 
 
 async def reconcile_subscription(db,env,order,invoice_id=None):
+    if order["environment"]!=config(env,"PAYMENT_MODE","test"):
+        raise HTTPException(409,"Wrong billing environment.")
     sub=await stripe(env,"GET","subscriptions/"+order["subscription"])
     if (sub.get("id")!=order["subscription"] or sub.get("customer")!=order["customer"]
-            or sub.get("livemode") is not False or sub.get("metadata",{}).get("billing_order")!=order["id"]):
+            or sub.get("livemode") is not live_mode(env) or sub.get("metadata",{}).get("billing_order")!=order["id"]):
         raise HTTPException(422,"Subscription mismatch.")
     status=sub["status"]
     await db.run("UPDATE billing_orders SET state=?,cancelled=? WHERE id=?",status,
@@ -329,7 +347,7 @@ async def reconcile_subscription(db,env,order,invoice_id=None):
         return None
     lines=invoice.get("lines",{})
     details=(invoice.get("parent") or {}).get("subscription_details") or {}
-    if (invoice.get("id")!=invoice_id or invoice.get("livemode") is not False
+    if (invoice.get("id")!=invoice_id or invoice.get("livemode") is not live_mode(env)
             or invoice.get("customer")!=order["customer"] or details.get("subscription")!=sub["id"]
             or invoice.get("currency")!="gbp" or invoice.get("amount_paid")!=order["pence"]
             or invoice.get("billing_reason") not in ("subscription_create","subscription_cycle")
@@ -349,7 +367,7 @@ async def reconcile_subscription(db,env,order,invoice_id=None):
     if order.get("owner_session"):
         sid=order["owner_session"]
         owner=await db.first("""SELECT l.* FROM licenses l JOIN release_slots r USING(session_id)
-                 WHERE l.session_id=? AND l.status='active' AND l.livemode=0 AND r.customer=?""",sid,sub["customer"])
+                 WHERE l.session_id=? AND l.status='active' AND l.livemode=? AND r.customer=?""",sid,int(live_mode(env)),sub["customer"])
         if not owner:
             raise HTTPException(409,"The founding order needs review.")
         await db.run("""INSERT OR IGNORE INTO plan_transitions
@@ -364,17 +382,17 @@ async def reconcile_subscription(db,env,order,invoice_id=None):
         return await db.first("SELECT * FROM licenses WHERE session_id=?",sid)
     key=key_for(sid,config(env,"LICENSE_ISSUER_V1"))
     await db.run("""INSERT INTO licenses(session_id,key_hash,email,status,created_at,livemode,access_starts_at,access_ends_at)
-       VALUES(?,?,?,'active',?,0,?,?) ON CONFLICT(session_id) DO UPDATE SET
+       VALUES(?,?,?,'active',?,?,?,?) ON CONFLICT(session_id) DO UPDATE SET
        access_starts_at=excluded.access_starts_at,access_ends_at=excluded.access_ends_at
        WHERE licenses.status='active' AND licenses.access_ends_at<excluded.access_ends_at""",
-       sid,digest(key),invoice["customer_email"],iso(),iso(cycle["starts"]),iso(cycle["ends"]))
+       sid,digest(key),invoice["customer_email"],iso(),int(live_mode(env)),iso(cycle["starts"]),iso(cycle["ends"]))
     await db.run("INSERT OR IGNORE INTO release_subjects VALUES(?,?)",digest(sid),sid)
     return await db.first("SELECT * FROM licenses WHERE session_id=?",sid)
 
 
 async def billing_paid(db,env,sid):
     order=await db.first("SELECT * FROM billing_orders WHERE session=?",sid)
-    if not order or order["environment"]!="test" or config(env,"PAYMENT_MODE","test")!="test":
+    if not order or order["environment"]!=config(env,"PAYMENT_MODE","test"):
         raise HTTPException(409,"Payment needs reconciliation.")
     session=await stripe(env,"GET","checkout/sessions/"+sid)
     if session.get("payment_status")!="paid":
@@ -382,7 +400,7 @@ async def billing_paid(db,env,sid):
     monthly=order["plan"]!="topup"
     line_items=await stripe(env,"GET","checkout/sessions/"+sid+"/line_items?limit=2")
     items=line_items.get("data",[])
-    if (session.get("id")!=sid or session.get("livemode") is not False or session.get("currency")!="gbp"
+    if (session.get("id")!=sid or session.get("livemode") is not live_mode(env) or session.get("currency")!="gbp"
             or session.get("mode")!=("subscription" if monthly else "payment")
             or session.get("amount_total")!=order["pence"] or session.get("amount_subtotal")!=order["pence"]
             or session.get("client_reference_id")!=order["id"] or not session.get("customer")
@@ -551,8 +569,6 @@ async def start(request:Request):
     site = checkout_origin(request, env, "Open checkout from the Outloud website.")
     currency = checkout_currency(request)
     live=config(env,"PAYMENT_MODE","test")=="live"
-    if live and not catalogue(env)["plans"]["founding"]["enabled"]:
-        raise HTTPException(503,"Checkout is not yet available.")
     try:
         acceptance=await request.json()
     except ValueError:
@@ -561,14 +577,20 @@ async def start(request:Request):
     if not isinstance(acceptance,dict) or (not hosted and acceptance.get('accepted')!=VERSION):
         raise HTTPException(422,"Review and accept the current terms before checkout.")
     plan=acceptance.get("plan","founding")
-    if live and plan!="founding":
-        raise HTTPException(503,"Monthly plans are not yet available.")
+    operation=acceptance.get("operation")
+    if operation is not None and (not isinstance(operation,str) or not re.fullmatch("[a-f0-9]{64}",operation)):
+        raise HTTPException(422,"Invalid checkout attempt.")
     if plan in ("launch","growth","scale"):
-        sold=await db.first("SELECT count(*) AS n FROM release_slots WHERE issued_at IS NOT NULL")
-        if sold["n"]!=10: raise HTTPException(409,"Monthly plans are not yet available.")
-        claim=secrets.token_urlsafe(32)
+        if not catalogue(env)["plans"][plan]["enabled"]:
+            raise HTTPException(503,"Monthly plans are not yet available.")
+        claim=(hmac.new(config(env,"LICENSE_ISSUER_V1").encode(),
+                        f"monthly:{site}:{plan}:{operation}".encode(),hashlib.sha256).hexdigest()
+               if operation else secrets.token_urlsafe(32))
         checkout=await billing_checkout(db,env,plan,PLANS[plan][1],digest(claim))
-        await db.run("INSERT INTO checkout_claims VALUES(?,?,?)",digest(claim),checkout.pop("session"),int(time.time())+3600)
+        sid=checkout.pop("session")
+        await db.run("INSERT OR IGNORE INTO checkout_claims VALUES(?,?,?)",digest(claim),sid,int(time.time())+3600)
+        if not await db.first("SELECT 1 FROM checkout_claims WHERE claim_hash=? AND session_id=?",digest(claim),sid):
+            raise HTTPException(409,"Checkout needs review.")
         response=JSONResponse(checkout)
         response.set_cookie(COOKIE,claim,max_age=3600,secure=True,httponly=True,samesite="lax",path="/")
         return response
@@ -588,9 +610,6 @@ async def start(request:Request):
                 return JSONResponse({"url":open_session["url"],"return_token":digest(existing["session_id"]),"environment":config(env,"PAYMENT_MODE","test")})
     # The browser keeps a high-entropy retry proof until it receives a redirect.
     # Bind even an ambiguous POST to the same Stripe key, parameters and slot.
-    operation=acceptance.get("operation")
-    if operation is not None and (not isinstance(operation,str) or not re.fullmatch("[a-f0-9]{64}",operation)):
-        raise HTTPException(422,"Invalid checkout attempt.")
     claim=(hmac.new(config(env,"LICENSE_ISSUER_V1").encode(),
                     ("checkout:"+site+":"+operation).encode(),hashlib.sha256).hexdigest()
            if operation else secrets.token_urlsafe(32))
@@ -731,7 +750,7 @@ async def webhook(request:Request):
     kind=event.get("type")
     await db.run("INSERT OR IGNORE INTO payment_inbox VALUES(?,?,?,?)",event["id"],kind,item.get("id"),iso())
     if kind in ("invoice.paid","invoice.payment_failed","invoice.payment_action_required",
-                "customer.subscription.updated","customer.subscription.deleted") and not expected_live:
+                "customer.subscription.updated","customer.subscription.deleted"):
         invoice=kind.startswith("invoice.")
         sub=((item.get("parent") or {}).get("subscription_details") or {}).get("subscription") if invoice else item.get("id")
         order=await db.first("SELECT * FROM billing_orders WHERE subscription=?",sub)
@@ -771,9 +790,9 @@ async def webhook(request:Request):
                 AND NOT EXISTS (SELECT 1 FROM billing_orders WHERE payment=?)""",pi,iso(),pi,pi)
             await db.run("UPDATE billing_orders SET state='reversed' WHERE payment=?",pi)
     elif kind in ("checkout.session.async_payment_failed","checkout.session.expired"):
-        if kind=="checkout.session.expired" and not expected_live and item.get("metadata",{}).get("billing_order"):
+        if kind=="checkout.session.expired" and item.get("metadata",{}).get("billing_order"):
             current=await stripe(env,"GET","checkout/sessions/"+item["id"])
-            if (current.get("livemode") is False and current.get("status")=="expired"
+            if (current.get("livemode") is expected_live and current.get("status")=="expired"
                     and current.get("payment_status")=="unpaid" and current.get("id")==item["id"]):
                 await db.run("""UPDATE billing_orders SET state='expired'
                     WHERE session=? AND id=? AND state='pending' AND subscription IS NULL""",
@@ -799,9 +818,8 @@ async def activate(data:Activation,request:Request):
     if row["status"]!="reserved" and (not row["access_ends_at"] or datetime.fromisoformat(row["access_ends_at"]).timestamp()<=time.time()):
         result={"status":"expired","unlocked":False,"environment":config(env,"PAYMENT_MODE","test"),
                 "message":"Your access has ended. Contact support if you need help."}
-        if (row["status"]=="active" and result["environment"]=="test" and config(env,"OUTLOUD_SANDBOX_BILLING")=="1"
+        if (row["status"]=="active" and billing_enabled(env)
                 and await db.first("""SELECT 1 FROM release_slots r WHERE r.session_id=? AND r.customer IS NOT NULL
-                    AND (SELECT count(*) FROM release_slots WHERE issued_at IS NOT NULL)=10
                     AND NOT EXISTS(SELECT 1 FROM plan_transitions WHERE owner_session=r.session_id)""",row["session_id"])):
             result["continuation"]={k:v for k,v in catalogue(env)["plans"].items()
                                     if v["renewal"]=="monthly" and config(env,"STRIPE_"+k.upper()+"_PRICE")}
@@ -813,7 +831,7 @@ async def activate(data:Activation,request:Request):
     await db.run("INSERT INTO activations(session_id,device_hash,token_hash) SELECT ?,?,? WHERE (SELECT COUNT(*) FROM activations WHERE session_id=?)<2 OR EXISTS(SELECT 1 FROM activations WHERE session_id=? AND device_hash=?) ON CONFLICT(session_id,device_hash) DO UPDATE SET token_hash=excluded.token_hash",row["session_id"],device,digest(token),row["session_id"],row["session_id"],device)
     saved=await db.first("SELECT token_hash FROM activations WHERE session_id=? AND device_hash=?",row["session_id"],device)
     if not saved or saved["token_hash"]!=digest(token): raise HTTPException(409,"This license is already active on two Macs. Contact support to move it.")
-    return {"status":row["status"],"unlocked":row["status"]=="active","preorder_verified":True,"environment":config(env,"PAYMENT_MODE","test"),"device_token":token,"launch_at":"2026-12-20T00:00:00+03:00","access_starts_at":row["access_starts_at"],"access_ends_at":row["access_ends_at"],"founding_number":await number(db,env,row["session_id"])}
+    return {**await account_terms(db,row["session_id"]),"status":row["status"],"unlocked":row["status"]=="active","preorder_verified":True,"environment":config(env,"PAYMENT_MODE","test"),"device_token":token,"launch_at":"2026-12-20T00:00:00+03:00","access_starts_at":row["access_starts_at"],"access_ends_at":row["access_ends_at"],"founding_number":await number(db,env,row["session_id"])}
 
 class Lease(BaseModel):
     device_token:str=Field(min_length=32,max_length=128)
@@ -943,35 +961,64 @@ class OrderStatus(BillingAction):
 async def order_status(data:OrderStatus,request:Request):
     env=env_for(request)
     db=DB(env.DB)
-    if config(env,"PAYMENT_MODE","test")!="test":
+    if live_mode(env) and not billing_enabled(env):
         raise HTTPException(403,"Checkout unavailable.")
     owner=await device_order(db,env,data.device_token)
     order=digest(owner["session_id"]+":"+data.operation)
-    row=await db.first("SELECT session,state FROM billing_orders WHERE id=? AND owner_session=? AND plan='topup'",
-                       order,owner['session_id'])
+    return await credit_result(db,env,order,data.cancel,owner['session_id'])
+
+
+def return_ticket(env,order,cancel):
+    msg=f"credit-return:{order}:{int(cancel)}"
+    return order+"."+hmac.new(config(env,"LICENSE_ISSUER_V1").encode(),msg.encode(),hashlib.sha256).hexdigest()
+
+
+class CreditReturn(BaseModel):
+    ticket:str=Field(pattern=r"^[0-9a-f]{64}\.[0-9a-f]{64}$")
+    cancel:bool=False
+
+
+@api.post("/api/purchase/credit-result")
+async def credit_return(data:CreditReturn,request:Request):
+    env=env_for(request)
+    gateway(request,env)
+    order=data.ticket[:64]
+    if not secrets.compare_digest(data.ticket,return_ticket(env,order,data.cancel)):
+        raise HTTPException(403,"Invalid return link.")
+    db=DB(env.DB)
+    await rate_limit(db,request,"credit-return",40)
+    return await credit_result(db,env,order,data.cancel)
+
+
+async def credit_result(db,env,order,cancel,owner=None):
+    row=await db.first("""SELECT session,state,customer,owner_session,pence FROM billing_orders
+        WHERE id=? AND plan='topup' AND environment=?""",order,config(env,"PAYMENT_MODE","test"))
+    if owner and row and row['owner_session']!=owner:
+        raise HTTPException(403,"Order mismatch.")
     if not row or not row['session']:
         raise HTTPException(409,"Retry the same order to recover checkout.")
+    amount=row['pence']
     sid=row['session']
     if row['state']=='pending':
         session=await stripe(env,"GET","checkout/sessions/"+sid)
-        if (session.get('livemode') is not False or session.get('customer')!=owner['customer']
+        if (session.get('livemode') is not live_mode(env) or session.get('customer')!=row['customer']
                 or session.get('client_reference_id')!=order or session.get('id')!=sid):
             raise HTTPException(409,"Checkout needs review.")
-        if data.cancel and session['status']=='open' and session['payment_status']=='unpaid':
+        if cancel and session['status']=='open' and session['payment_status']=='unpaid':
             session=await stripe(env,"POST","checkout/sessions/"+sid+"/expire",{},"expire-"+order)
         if session['payment_status']=='paid':
             await billing_paid(db,env,sid)
         elif session['status']=='expired' and session['payment_status']=='unpaid':
             await db.run("UPDATE billing_orders SET state='expired' WHERE id=? AND state='pending'",order)
         row=await db.first("SELECT state FROM billing_orders WHERE id=?",order)
-    return {'state':row['state'],'environment':'test'}
+    return {'state':row['state'], 'credits':amount, 'environment':config(env,"PAYMENT_MODE","test")}
 
 
 @api.post("/v1/billing/history")
 async def payment_history(data:BillingAction,request:Request):
     env=env_for(request)
     db=DB(env.DB)
-    if config(env,"PAYMENT_MODE","test")!="test":
+    if live_mode(env) and not billing_enabled(env):
         raise HTTPException(403,"Billing history unavailable.")
     owner=await device_order(db,env,data.device_token)
     customer=owner['customer']
@@ -980,7 +1027,7 @@ async def payment_history(data:BillingAction,request:Request):
     charges=await stripe(env,'GET','charges?customer='+customer+'&limit=100')
     entries=[]
     for charge in charges['data']:
-        if (charge.get('livemode') is not False or charge.get('customer')!=customer
+        if (charge.get('livemode') is not live_mode(env) or charge.get('customer')!=customer
                 or charge.get('currency')!='gbp' or not charge.get('payment_intent')):
             continue
         payment=charge['payment_intent']
@@ -993,4 +1040,4 @@ async def payment_history(data:BillingAction,request:Request):
         entries.append(dict(date=charge['created'],pence=charge['amount'],status=status,
                             title='Credit purchase' if order['plan']=='topup' else 'Founding License',
                             receipt=charge.get('receipt_url')))
-    return {'entries':entries,'environment':'test'}
+    return {'entries':entries, 'environment':config(env,"PAYMENT_MODE","test")}

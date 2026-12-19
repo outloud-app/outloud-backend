@@ -72,8 +72,8 @@ def run(binary,tmp):
             print(phase,result.returncode,lines,flush=True)
             if result.returncode or 'PASS release check '+phase not in lines:raise RuntimeError('Mac check failed')
             with app.connect() as research:
-                if research.execute("SELECT COUNT(*) FROM credit_entries WHERE kind='settle'").fetchone()[0]!=1:
-                    raise RuntimeError('Expected exactly one charge')
+                if research.execute("SELECT COUNT(*) FROM credit_entries WHERE kind='settle'").fetchone()[0]!=0:
+                    raise RuntimeError('Complimentary unlock charged credits')
                 research.execute('UPDATE preview_access SET expires=?',(now-1,))
         if db.execute("SELECT count(*) FROM activations").fetchone()[0]:raise RuntimeError('Revocation failed')
     finally:

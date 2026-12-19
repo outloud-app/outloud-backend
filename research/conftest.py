@@ -4,6 +4,8 @@ import pytest
 
 @pytest.fixture(autouse=True)
 def isolate_provider_state(monkeypatch,tmp_path):
+    # Legacy HTTP fixtures stub the direct client. MCP contract tests select their own transport.
+    monkeypatch.setenv("OUTLOUD_APIFY_TRANSPORT","direct")
     # Unit fixtures exercise request contracts without touching a real account.
     # Dedicated native_access tests override this and test the preflight boundary.
     for name in ('APIFY_TOKEN', 'GEMINI_API_KEY', 'X_BEARER_TOKEN', 'OUTLOUD_X_BEARER_TOKEN', 'OUTLOUD_PAID_RESEARCH', 'OUTLOUD_MEDIA_START_ALLOWED',

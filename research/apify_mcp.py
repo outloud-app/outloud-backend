@@ -141,7 +141,7 @@ async def call(headers,name,args):
 
 
 async def route(headers, actor, payload, limit, cap, seconds):
-    mode=os.getenv('OUTLOUD_APIFY_TRANSPORT','direct')
+    mode=os.getenv('OUTLOUD_APIFY_TRANSPORT','mcp')
     if mode=='direct':
         return False
     if mode not in ('mcp','fallback'):
@@ -152,6 +152,8 @@ async def route(headers, actor, payload, limit, cap, seconds):
     except Exception:
         # Only allow direct routing before any invocation or reservation.
         if mode=='fallback':
+            import logging
+            logging.getLogger(__name__).warning('Apify MCP preflight failed before submission, using configured direct fallback')
             return False
         raise
     return True

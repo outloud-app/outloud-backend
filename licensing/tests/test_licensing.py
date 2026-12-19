@@ -76,7 +76,7 @@ def test_checkout_returns_to_the_requesting_outloud_domain(setup, monkeypatch, o
  assert c.post('/api/purchase/cancel',headers=headers).status_code==200
 
 def webhook(c,env,paid,kind='checkout.session.completed',eid='evt_fixture'):
- event={'id':eid,'type':kind,'livemode':False,'data':{'object':paid}}
+ event={'id':eid,'type':kind,'livemode':env.PAYMENT_MODE=='live','data':{'object':paid}}
  body=json.dumps(event).encode();t=str(int(time.time()));sig=hmac.new(env.STRIPE_WEBHOOK_SECRET.encode(),t.encode()+b'.'+body,hashlib.sha256).hexdigest()
  return c.post('/webhooks/stripe',content=body,headers={'stripe-signature':f't={t},v1={sig}'})
 
@@ -395,20 +395,26 @@ def test_consent_and_claim_replay(setup):
 
 
 @pytest.mark.parametrize("plan",["launch","growth","scale"])
-def test_verified_cycle_only_once(setup,monkeypatch,plan):
+@pytest.mark.parametrize("live",[False,True])
+def test_verified_cycle_only_once(setup,monkeypatch,plan,live):
  c,e,s=setup
  price=m.PLANS[plan][1]
  e.OUTLOUD_SANDBOX_BILLING="1"
  setattr(e,"STRIPE_"+plan.upper()+"_PRICE","price_monthly")
- e.DB.db.execute("UPDATE release_slots SET issued_at='paid'")
- e.DB.db.commit()
+ if live:
+  e.PAYMENT_MODE='live'
+  e.STRIPE_SECRET_KEY='sk_live_fixture'
+  e.STRIPE_PORTAL_CONFIGURATION='bpc_fixture'
+  e.OUTLOUD_LIVE_BILLING=m.VERSION
+  s.update(id='cs_live_fixture',livemode=True)
+ assert m.catalogue(e)['plans'][plan]['enabled']
  now=int(time.time())
- invoice={'id':'in_1','customer':'cus_fixture','customer_email':'buyer@example.com','livemode':False,
+ invoice={'id':'in_1','customer':'cus_fixture','customer_email':'buyer@example.com','livemode':live,
           'currency':'gbp','amount_paid':price,'status':'paid','billing_reason':'subscription_create',
           'parent':{'subscription_details':{'subscription':'sub_1'}},
           'lines':{'data':[{'quantity':1,'period':{'start':now-120,'end':now+2592000},
                    'pricing':{'price_details':{'price':'price_monthly'}}}]}}
- subscription={'id':'sub_1','customer':'cus_fixture','livemode':False,'latest_invoice':'in_1','status':'active'}
+ subscription={'id':'sub_1','customer':'cus_fixture','livemode':live,'latest_invoice':'in_1','status':'active'}
  async def stripe(env,method,path,data=None,idem=None):
   if method=='POST':
    assert data['mode']=='subscription'
@@ -421,7 +427,9 @@ def test_verified_cycle_only_once(setup,monkeypatch,plan):
   if 'line_items' in path:return {'data':[{'quantity':1,'price':{'id':'price_monthly'}}]}
   return s.copy()
  monkeypatch.setattr(m,'stripe',stripe)
- assert c.post('/api/purchase/start',headers=cancellation_headers(e),json={'plan':plan,'accepted':m.VERSION}).status_code==200
+ for _ in range(2):
+  assert c.post('/api/purchase/start',headers=cancellation_headers(e),json={'plan':plan,'accepted':m.VERSION,'operation':'a'*64}).status_code==200
+ assert e.DB.db.execute("SELECT count(*) FROM billing_orders").fetchone()[0]==1
  s.update(payment_status='paid',status='complete')
  assert webhook(c,e,s).status_code==200
  assert webhook(c,e,invoice,'invoice.paid','evt_invoice').status_code==200
@@ -429,7 +437,7 @@ def test_verified_cycle_only_once(setup,monkeypatch,plan):
  assert webhook(c,e,subscription,'customer.subscription.updated','evt_cancel').status_code==200
  assert e.DB.db.execute("SELECT count(*) FROM billing_periods").fetchone()[0]==1
  assert e.DB.db.execute("SELECT cancelled FROM billing_orders").fetchone()[0]==1
- assert e.DB.db.execute("SELECT count(*) FROM licenses WHERE status='active'").fetchone()[0]==1
+ assert e.DB.db.execute("SELECT count(*) FROM licenses WHERE status='active' AND livemode=?",(int(live),)).fetchone()[0]==1
 
 
 def test_verified_topup_and_refund_only_affects_pack(setup,monkeypatch):
@@ -643,8 +651,8 @@ def test_custom_credit_price_and_replay(setup,monkeypatch,amount):
  async def stripe(env,method,path,data=None,idem=None):
   if method=='POST':
    creates.append(idem)
-   assert data['success_url'].endswith('/billing/return/')
-   assert data['cancel_url'].endswith('/billing/return/?cancelled=1')
+   assert data['success_url'].endswith('/billing/return/#'+m.return_ticket(env,data['client_reference_id'],False))
+   assert data['cancel_url'].endswith('/billing/return/?cancelled=1#'+m.return_ticket(env,data['client_reference_id'],True))
    assert data['line_items[0][price_data][unit_amount]']==str(amount)
    assert data['line_items[0][price_data][currency]']=='gbp'
    assert data['customer']=='cus_fixture'
@@ -714,3 +722,44 @@ def test_live_founder_uses_verified_price_and_reserves_until_delivery(setup,monk
  r=c.post('/admin/release',headers={'authorization':'Bearer '+e.ADMIN_SECRET},json={'session_id':s['id']})
  assert r.json()['status']=='active'
  assert c.get(path,headers=h).json()['access_ends_at']==m.year_after(r.json()['access_starts_at'])
+
+
+def test_single_release_migration():
+ db=Binding().db
+ base=Path(__file__).parents[1]/'migrations'
+ old=(base/'2026-12-16-release.sql').read_text()
+ new=(base/'2026-12-17-single.sql').read_text()
+ db.executescript(old)
+ db.execute("UPDATE release_slots SET session_id='held' WHERE slot=3")
+ with pytest.raises(sqlite3.IntegrityError):
+  db.executescript(new)
+ assert db.execute("SELECT count(*) FROM release_slots").fetchone()[0]==10
+ db.execute("UPDATE release_slots SET session_id=NULL")
+ for script in (new,old,new): db.executescript(script)
+ assert db.execute("SELECT count(*) FROM release_slots").fetchone()[0]==1
+
+
+def test_credit_return_scopes_cancel_and_replays(setup,monkeypatch):
+ c,e,_=setup
+ order='a'*64
+ e.DB.db.execute("""INSERT INTO billing_orders(id,owner_session,plan,price,pence,terms,accepted,customer,environment,session)
+    VALUES(?, 'owner','topup','price_1',1000,?,1,'cus_one','test','cs_test_1')""",(order,m.VERSION))
+ e.DB.db.commit()
+ calls=[]
+ async def stripe(env,method,path,*args):
+  calls.append(method)
+  return dict(livemode=False,customer='cus_one',client_reference_id=order,id='cs_test_1',
+              payment_status='unpaid',status='open' if method=='GET' else 'expired')
+ monkeypatch.setattr(m,'stripe',stripe)
+ def result(cancel,ticket):
+  return c.post('/api/purchase/credit-result',headers={'x-outloud-gateway':e.GATEWAY_SECRET},
+                json={'ticket':ticket,'cancel':cancel})
+ read=m.return_ticket(e,order,False)
+ close=m.return_ticket(e,order,True)
+ assert result(True,read).status_code==403 and not calls
+ assert result(False,read).json()['state']=='pending'
+ assert result(True,close).json()['state']=='expired'
+ assert result(True,close).json()['state']=='expired'
+ assert calls==['GET','GET','POST']
+ e.DB.db.execute("UPDATE billing_orders SET state='paid'")
+ assert result(False,read).json()['state']=='paid'

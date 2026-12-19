@@ -216,7 +216,7 @@ def test_preview_private_claim_without_research(client,monkeypatch):
     with app.connect() as db:
         previews.setup(db)
         db.execute("INSERT INTO preview_access(proof,installation,expires) VALUES(?,?,?)",(digest,'test',now+3600))
-    assert client.post('/desktop/preview',headers=h,json=BRIEF).status_code==403
+    assert client.post('/desktop/preview',headers=h,json=BRIEF).status_code==409
     monkeypatch.setenv('OUTLOUD_PREVIEW_BUDGET_MICROUSD','1000000')
     with app.connect() as db:
         db.execute('BEGIN IMMEDIATE')
@@ -227,22 +227,22 @@ def test_preview_private_claim_without_research(client,monkeypatch):
         db.execute("INSERT INTO desktop_research_jobs VALUES(?,?,?,'partial',1,'{}','model',?,NULL,NULL)",
                    (project['id'],'preview',now,json.dumps(delivery)))
     result=client.get('/desktop/preview',headers=h)
-    assert result.json()['credits']==150 and 'private' not in result.text and 'https' not in result.text
+    assert result.json()['credits']==0 and 'private' not in result.text and 'https' not in result.text
     assert client.get('/desktop/preview').status_code==403
     reply(monkeypatch,plan_id='founding',access_starts_at=datetime.fromtimestamp(now-60,timezone.utc).isoformat(),
           catalogue=dict(version='1.2026.20',costs=wallet.COSTS,plans=dict(founding=dict(name='Founding',credits=3000,projects=3,renewal='none'))))
     h['Authorization']='Bearer '+TOKEN
-    assert client.post('/desktop/preview/claim',headers=h,json={'credits':0}).status_code==409
+    assert client.post('/desktop/preview/claim',headers=h,json={'credits':150}).status_code==409
     for _ in range(2):
-        assert client.post('/desktop/preview/claim',headers=h,json={'credits':150}).json()=={'id':project['id']}
-    assert client.get('/desktop/research/usage',headers=h).json()['included']==2850
+        assert client.post('/desktop/preview/claim',headers=h,json={'credits':0}).json()=={'id':project['id']}
+    assert client.get('/desktop/research/usage',headers=h).json()['included']==3000
     with app.connect() as db:
         db.execute('UPDATE preview_access SET expires=?',(now-1,))
-    assert client.post('/desktop/preview/claim',headers=h,json={'credits':150}).json()=={'id':project['id']}
+    assert client.post('/desktop/preview/claim',headers=h,json={'credits':0}).json()=={'id':project['id']}
     assert client.delete('/desktop/preview',headers=h).status_code==409
-    assert client.get('/desktop/research/usage',headers=h).json()['included']==2850
+    assert client.get('/desktop/research/usage',headers=h).json()['included']==3000
     with app.connect() as db:
-        assert db.execute("SELECT count(*) FROM credit_entries WHERE kind='settle'").fetchone()[0]==1
+        assert db.execute("SELECT count(*) FROM credit_entries WHERE kind='settle'").fetchone()[0]==0
         with pytest.raises(HTTPException):
             previews.claim(db,digest,'another-account',{},150,now)
 
@@ -348,7 +348,7 @@ def test_cached_audit_direct_vs_mcp(monkeypatch,platform,actor,count,useful):
             data={'pricingInfos':[dict(pricingModel='PAY_PER_EVENT',startedAt='2020-01-01T00:00:00Z')]}
         return httpx.Response(200,json={'data':data})
     async def execute(mode):
-        monkeypatch.setenv('OUTLOUD_APIFY_TRANSPORT',mode)
+        monkeypatch.delenv('OUTLOUD_APIFY_TRANSPORT',raising=False) if mode=='mcp' else monkeypatch.setenv('OUTLOUD_APIFY_TRANSPORT',mode)
         async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
             adapter=ApifyPrepaidSearch(client,'fixture',Decimal('.2'),unfiltered=True)
             payload=(dict(startUrls=[{'url':'https://www.reddit.com/r/fitness/new/'}],includeNSFW=False,
@@ -393,11 +393,14 @@ def test_invitation_limit_deletion_and_expiry(client,monkeypatch):
         with pytest.raises(HTTPException):
             previews.access(db,digest,now+48*3600)
     h={'x-outloud-preview':proof}
+    assert client.delete('/desktop/preview',headers=h).status_code==409
+    with app.connect() as db:
+        db.execute("UPDATE complimentary_run SET reserved=0")
     assert client.delete('/desktop/preview',headers=h).json()['deleted']
     assert client.get('/desktop/preview',headers=h).status_code==403
     with app.connect() as db:
         assert not db.execute('SELECT id FROM projects WHERE id=?',(project['id'],)).fetchone()
-        assert db.execute('SELECT sum(ceiling) FROM preview_access').fetchone()[0]==1000000
+        assert db.execute('SELECT sum(ceiling) FROM preview_access').fetchone()[0]==0
 
 
 def test_sandbox_requires_loopback_and_disables_paid_execution(monkeypatch):
@@ -496,3 +499,53 @@ def test_first_project_enrollment_is_idempotent_and_bound(client,monkeypatch):
         assert client.post(url,headers=h,json=body).json()=={'registered':True}
     assert client.post(url,headers=h,json={'installation':'installation-0002'}).status_code==409
     assert client.post(url,headers={'x-outloud-preview':'b'*64},json=body).status_code==409
+
+
+def test_single_global_preview(client,monkeypatch):
+    import app, previews, hashlib, time, json, desktop_research
+    monkeypatch.setenv("OUTLOUD_OPEN_PREVIEWS","1")
+    monkeypatch.setenv("OUTLOUD_DESKTOP_APIFY_PREPAID_USD","1")
+    monkeypatch.setenv("OUTLOUD_PREVIEW_BUDGET_MICROUSD","5000000")
+    now=int(time.time())
+    path='/desktop/preview/availability'
+    with app.connect() as db:
+        proofs=[hashlib.sha256(previews.invite(db,'installation-number-'+str(i),now).encode()).hexdigest() for i in range(8)]
+    assert all(client.get(path).json()['available'] for _ in range(3))
+    def reserve(proof):
+        try:
+            with app.connect() as db:
+                db.execute('BEGIN IMMEDIATE')
+                return proof,previews.create(db,proof,BRIEF,now)['id']
+        except HTTPException as e:
+            assert e.status_code==409
+    with ThreadPoolExecutor(8) as pool:
+        results=list(filter(None,pool.map(reserve,proofs)))
+    assert len(results)==1
+    proof,project=results[0]
+    assert not client.get(path).json()['available']
+    with app.connect() as db:
+        db.execute('BEGIN IMMEDIATE')
+        assert previews.create(db,proof,BRIEF,now)['id']==project
+        assert previews.available(db,now+301)
+        other=next(p for p in proofs if p!=proof)
+        second=previews.create(db,other,BRIEF,now+302)['id']
+        with pytest.raises(HTTPException):
+            previews.create(db,proof,BRIEF,now+303)
+        db.execute("UPDATE complimentary_run SET consumed=?",(now+304,))
+        previews.purge(db,other,now+305)
+        assert not previews.available(db,now+999999)
+
+
+@pytest.mark.parametrize('name,limit,credits',[('founding',3,3000),('launch',1,3000),('growth',3,9000),('scale',None,12000)])
+def test_project_slots_by_plan(client,monkeypatch,name,limit,credits):
+    plan=dict(name=name,credits=credits,projects=limit,renewal='none' if name=='founding' else 'monthly')
+    reply(monkeypatch,plan_id=name,access_starts_at=datetime.now(timezone.utc).replace(day=1,hour=0).isoformat(),
+          catalogue=dict(version='1.2026.20',costs=wallet.COSTS,plans={name:plan}))
+    headers={'Authorization':'Bearer '+TOKEN}
+    for i in range(4):
+        body={**BRIEF,'name':f'Product {i}'}
+        response=client.post('/desktop/research',headers=headers,json=body)
+        assert response.status_code==(409 if limit and i>=limit else 200)
+    usage=client.get('/desktop/research/usage',headers=headers).json()
+    assert usage['project_limit']==limit and usage['saved_projects']==(limit or 4)
+    assert client.post('/desktop/research',headers=headers,json={**BRIEF,'name':'Product 0'}).status_code==200

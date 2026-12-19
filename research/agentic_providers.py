@@ -745,9 +745,14 @@ class ApifyPrepaidSearch:
                 check_status(response,'apify')
                 if response.json()['data']['id'] != accepted:
                     raise ValueError()
-            except BaseException:
+            except asyncio.CancelledError:
                 self.paused[actor]='mcp_start_uncertain'
                 raise
+            except Exception as error:
+                # Streamable HTTP can wrap a rejected tool response in an
+                # ExceptionGroup. Keep the hold and isolate that actor.
+                self.paused[actor]='mcp_start_uncertain'
+                raise ProviderFailure('apify','mcp_start_uncertain') from error
         else:
             response = await self.request('POST', '/acts/'+actor+'/runs', seconds=8,
                                           params={'maxTotalChargeUsd': cap, 'maxItems': limit,
@@ -797,7 +802,11 @@ class ApifyPrepaidSearch:
             if via_mcp:
                 if run.get('defaultDatasetId')!=dataset_id:
                     raise ProviderFailure('apify','dataset_changed')
-                rows=await apify_mcp.items(self.headers,budget_path(),run,limit)
+                try:
+                    rows=await apify_mcp.items(self.headers,budget_path(),run,limit)
+                except Exception as error:
+                    self.paused[actor]='mcp_dataset_unavailable'
+                    raise ProviderFailure('apify','mcp_dataset_unavailable') from error
             else:
                 response = await self.request('GET', '/datasets/'+dataset_id+'/items', seconds=6,
                                               params={'format': 'json', 'clean': 'true', 'limit': limit})

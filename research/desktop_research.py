@@ -186,6 +186,10 @@ def start(project, model, retry, seconds, request_id, terms=None, *, lanes=SECTI
                 if time.time()>=deadline:
                     expire(db,current)
                     return
+                if (project['owner'].startswith('preview:') and state in ('complete','partial')
+                        and wallet.accepted(delivery)):
+                    db.execute("UPDATE complimentary_run SET consumed=? WHERE proof=? AND consumed IS NULL",
+                               (int(time.time()),project['owner'][8:]))
                 if terms and state!='running':
                     passed=wallet.accepted(delivery) if state in ('complete','partial') else set()
                     if state=='complete' and not set(lanes)<=passed:

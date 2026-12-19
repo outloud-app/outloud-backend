@@ -120,6 +120,7 @@ def tick():
         previews.setup(db)
         setup(db)
         db.execute('BEGIN IMMEDIATE')
+        previews.reconcile(db,now)
         for row in db.execute("SELECT proof FROM preview_access WHERE claimed IS NULL AND deleted IS NULL AND expires<=?",(now,)).fetchall():
             previews.purge(db,row['proof'],now)
         for job in db.execute("SELECT * FROM desktop_research_jobs WHERE status='running' AND deadline<=?",(now,)).fetchall():

@@ -419,11 +419,15 @@ def research(project: Project, request: Request):
             count=db.execute('SELECT count(*) FROM projects WHERE owner=?',(identity,)).fetchone()[0]
             if count>=terms['projects']:
                 raise HTTPException(409,'Your plan’s saved project limit has been reached.')
-        consume(db, "global:" + day, DAILY_BUDGET)
-        consume(db, "session:" + identity + day, SESSION_DAILY_LIMIT)
-        # No trust in forwarded IP headers. Supplement with Turnstile before public deployment.
-        ip = hashlib.sha256((request.client.host + day).encode()).hexdigest()
-        consume(db, "ip:" + ip, IP_DAILY_LIMIT)
+        if terms:
+            # Trial quotas and shared proxy IPs must not cap paid accounts.
+            consume(db, "enroll:" + identity + day, 100)
+        else:
+            consume(db, "global:" + day, DAILY_BUDGET)
+            consume(db, "session:" + identity + day, SESSION_DAILY_LIMIT)
+            # No trust in forwarded IP headers. Supplement with Turnstile before public deployment.
+            ip = hashlib.sha256((request.client.host + day).encode()).hexdigest()
+            consume(db, "ip:" + ip, IP_DAILY_LIMIT)
         extracted = db.execute("SELECT data FROM metadata_cache WHERE url=? AND created>?", (project.url,time.time()-21600)).fetchone() if project.url else None
         metadata = json.loads(extracted["data"]) if extracted else {}
         results = match(project, metadata)
@@ -679,6 +683,17 @@ class PreviewInstallation(BaseModel):
     installation:str=Field(pattern=r'^[A-Za-z0-9-]{16,128}$')
 
 
+@app.get("/desktop/preview/availability")
+def preview_availability():
+    import previews
+    from desktop_research import table
+    with connect() as db:
+        table(db)
+        previews.setup(db)
+        db.execute("BEGIN IMMEDIATE")
+        return JSONResponse({"available":previews.available(db,int(time.time()))},headers={"Cache-Control":"no-store"})
+
+
 @app.post("/desktop/preview/register")
 def register_preview(body:PreviewInstallation,request:Request):
     """Enrollment is opt-in. The existing pool also gates every actual dispatch."""
@@ -717,6 +732,9 @@ def create_preview(body:Project,request:Request):
         table(db)
         previews.setup(db)
         db.execute('BEGIN IMMEDIATE')
+        if not db.execute("SELECT 1 FROM preview_access WHERE proof=? AND project IS NOT NULL",(proof,)).fetchone():
+            if not previews.available(db,int(time.time())):
+                raise HTTPException(409,"Complimentary research unavailable.")
         project=previews.create(db,proof,body.model_dump(),int(time.time()))
     start(project,None,False,300,'preview:'+project['id'])
     return preview_status(request)

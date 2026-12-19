@@ -1,4 +1,4 @@
-"""One pre-authorised preview per installation. No public endpoint issues invitations."""
+"""One global complimentary run. Registration alone never takes the slot."""
 import hashlib
 import json
 import os
@@ -14,6 +14,48 @@ def setup(db):
     db.execute("""CREATE TABLE IF NOT EXISTS preview_access(
         proof TEXT PRIMARY KEY, installation TEXT UNIQUE NOT NULL, expires INTEGER NOT NULL,
         project TEXT UNIQUE, ceiling INTEGER, claimed TEXT, deleted INTEGER)""")
+
+
+    db.execute("""CREATE TABLE IF NOT EXISTS complimentary_run(
+        slot INTEGER PRIMARY KEY CHECK(slot=1), proof TEXT UNIQUE NOT NULL,
+        reserved INTEGER NOT NULL, consumed INTEGER)""")
+
+
+def reconcile(db, now):
+    """Caller holds BEGIN IMMEDIATE. Never release a completed or ambiguous run."""
+    from desktop_research import read, expire
+    slot = db.execute("SELECT * FROM complimentary_run").fetchone()
+    if not slot or slot['consumed'] is not None:
+        return
+    row = db.execute("SELECT * FROM preview_access WHERE proof=?", (slot['proof'],)).fetchone()
+    if not row:
+        return
+    job = expire(db,read(db,row['project']))
+    if job and job['status']=='running':
+        return
+    if job and job['status'] in ('complete','partial') and wallet.accepted(json.loads(job['delivery'] or 'null')):
+        db.execute("UPDATE complimentary_run SET consumed=? WHERE slot=1",(now,))
+        return
+    if not job and now-slot['reserved']<300:
+        return
+    # Never return potentially spent funds to the provider pool.
+    if not job:
+        db.execute("UPDATE preview_access SET ceiling=0 WHERE proof=?",(slot['proof'],))
+    db.execute("DELETE FROM desktop_research_usage WHERE project_id=?",(row['project'],))
+    db.execute("DELETE FROM desktop_research_jobs WHERE project_id=?",(row['project'],))
+    db.execute("UPDATE preview_access SET deleted=? WHERE proof=?",(now,slot['proof']))
+    db.execute("DELETE FROM projects WHERE id=? AND owner=?",(row['project'],'preview:'+slot['proof']))
+    db.execute("DELETE FROM complimentary_run WHERE slot=1")
+
+
+def available(db,now):
+    from desktop_research import approved_cap
+    reconcile(db,now)
+    cap=approved_cap()
+    pool=int(os.getenv('OUTLOUD_PREVIEW_BUDGET_MICROUSD','0'))
+    used=db.execute('SELECT coalesce(sum(ceiling),0) FROM preview_access').fetchone()[0]
+    return bool(os.getenv('OUTLOUD_OPEN_PREVIEWS')=='1' and cap and used+micros(cap)<=pool
+                and not db.execute("SELECT 1 FROM complimentary_run").fetchone())
 
 
 def token(request):
@@ -47,6 +89,9 @@ def create(db,proof,brief,now):
         used=db.execute('SELECT coalesce(sum(ceiling),0) FROM preview_access').fetchone()[0]
         if not cap or used+micros(cap)>pool:
             raise HTTPException(403,'Preview unavailable. Save your draft and activate a license.')
+        if not db.execute("INSERT OR IGNORE INTO complimentary_run(slot,proof,reserved) VALUES(1,?,?)",
+                          (proof,now)).rowcount:
+            raise HTTPException(409,'Complimentary research is unavailable.')
         import secrets
         project=secrets.token_urlsafe(16)
         db.execute('UPDATE preview_access SET project=?,ceiling=? WHERE proof=?',(project,micros(cap),proof))
@@ -64,7 +109,7 @@ def summary(db,proof,now):
     if not job:
         return {'status':'pending','credits':0,'sections':[]}
     passed=wallet.accepted(json.loads(job['delivery'] or 'null')) if job['status'] in ('complete','partial') else set()
-    return {'status':job['status'],'credits':sum(wallet.COSTS[l] for l in passed),
+    return {'status':job['status'],'credits':0,
             'sections':sorted(passed),'expires':row['expires']}
 
 
@@ -78,16 +123,13 @@ def claim(db,proof,owner,terms,confirmed,now):
     row=access(db,proof,now)
     project=row['project']
     report=summary(db,proof,now)
-    if not report['credits'] or report['status'] not in ('complete','partial') or report['credits']!=confirmed:
-        raise HTTPException(409,'Review the completed sections and confirm their cost.')
+    if not report['sections'] or report['status'] not in ('complete','partial') or report['credits']!=confirmed:
+        raise HTTPException(409,'Wait for completed research. No credits are required.')
     count=db.execute('SELECT count(*) FROM projects WHERE owner=?',(owner,)).fetchone()[0]
     if terms['projects'] is not None and count>=terms['projects']:
         raise HTTPException(409,'Your saved project limit has been reached.')
     wallet.sync(db,owner,terms,now)
-    if confirmed:
-        job='unlock:'+project
-        wallet.reserve(db,owner,project,job,now,report['sections'],purchased=True)
-        wallet.settle(db,project,job,report['sections'],now)
+    db.execute("UPDATE complimentary_run SET consumed=coalesce(consumed,?) WHERE proof=?",(now,proof))
     if db.execute('UPDATE projects SET owner=? WHERE id=? AND owner=?',(owner,project,'preview:'+proof)).rowcount!=1:
         raise HTTPException(409,'Preview unavailable.')
     db.execute('UPDATE preview_access SET claimed=? WHERE proof=?',(owner,proof))
@@ -96,6 +138,9 @@ def claim(db,proof,owner,terms,confirmed,now):
 
 
 def purge(db,proof,now):
+    reconcile(db,now)
+    if db.execute('SELECT 1 FROM complimentary_run WHERE proof=? AND consumed IS NULL',(proof,)).fetchone():
+        raise HTTPException(409,'Wait for research to finish before deleting.')
     if db.execute("SELECT 1 FROM preview_access WHERE proof=? AND claimed IS NOT NULL",(proof,)).fetchone():
         raise HTTPException(409,'This preview was unlocked. Recover the project before deleting it.')
     row=db.execute('SELECT project FROM preview_access WHERE proof=? AND claimed IS NULL',(proof,)).fetchone()
