@@ -1,5 +1,6 @@
 """Restricted hosted Actor transport. Only the backend constructs tool arguments."""
 import asyncio
+import json
 import os
 import re
 import sqlite3
@@ -132,12 +133,40 @@ async def preflight(headers):
         schemas((await conn.list_tools()).tools)
 
 
+def tool_reply(result):
+    if result.isError:
+        raise ValueError('tool rejected request')
+    data=result.structuredContent
+    if data is None:
+        # Some MCP servers serialize a single JSON object in a text block.
+        blocks=getattr(result,'content',[])
+        if len(blocks)==1 and blocks[0].type=='text':
+            data=json.loads(blocks[0].text)
+    if not isinstance(data,dict):
+        raise ValueError('missing structured result')
+    return data
+
+
 async def call(headers,name,args):
-    async with asyncio.timeout(12), session(headers) as conn:
-        result=await conn.call_tool(name,args)
-        if result.isError or not isinstance(result.structuredContent,dict):
-            raise ValueError('missing structured result')
-        return result.structuredContent
+    # Never repeat call-actor, even when the response cannot be decoded.
+    attempts=2 if name==READ else 1
+    for attempt in range(attempts):
+        try:
+            async with asyncio.timeout(12), session(headers) as conn:
+                result=await conn.call_tool(name,args)
+            return tool_reply(result)
+        except Exception as error:
+            if attempt+1==attempts or not transient_read(error):
+                raise
+            await asyncio.sleep(.25)
+
+
+def transient_read(error):
+    if isinstance(error,ExceptionGroup):
+        return all(transient_read(cause) for cause in error.exceptions)
+    if isinstance(error,httpx.HTTPStatusError):
+        return error.response.status_code in (502,503,504)
+    return isinstance(error,(TimeoutError,httpx.TransportError))
 
 
 async def route(headers, actor, payload, limit, cap, seconds):

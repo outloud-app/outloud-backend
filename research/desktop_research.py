@@ -253,7 +253,7 @@ def snapshot(session, *, final=None):
     for lane, state in report['sections'].items():
         if final is None and lane not in session.worker_state:
             state.update(status='active', completion_seconds=None)
-        elif state['status']=='finished' and state['verified_originals'] < 15:
+        elif state['status']=='finished' and state['verified_originals'] < wallet.MIN_ORIGINALS:
             state['status']='partial'
     delivery=experimental_delivery_snapshot(report)
     for lane in set(SECTIONS)-set(getattr(session,'active_sections',SECTIONS)):

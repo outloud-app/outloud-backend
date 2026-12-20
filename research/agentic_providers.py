@@ -741,6 +741,9 @@ class ApifyPrepaidSearch:
         if via_mcp:
             try:
                 accepted = await apify_mcp.start(self.headers,budget_path(),reservation,actor,payload,limit,cap,seconds,owner=self.owner)
+                # The run is bound to a reservation before the first status read.
+                # Keep it available to receipt reconciliation if polling fails.
+                self.runs[accepted]='accepted'
                 response = await self.request('GET','/actor-runs/'+accepted,seconds=6)
                 check_status(response,'apify')
                 if response.json()['data']['id'] != accepted:

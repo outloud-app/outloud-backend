@@ -2,6 +2,10 @@
 
 This section supersedes the historical notes below. Public version 1.0 and candidate build 20261220. The server contract and terms revision remain 1.2026.20.
 
+- [x] Website e7cad6d on Pages 278b548b. Verified live license count hidden at 390 and 850 px, visible at 851 and 1440 px. Added monthly plan details and refresh equivalents. Build, type checks, waitlist and release checks passed.
+- [x] Fly v5 deployed and healthy with execution and preview off. 722 tests passed including a simulated supplemental search delivering 15 unique qualifying originals. Added focused queries, source rotation, bounded supplemental searches and scoring retries, publisher rechecks and MCP read recovery without replaying paid starts.
+- [ ] Resolve the prior $0.10 hold before another paid benchmark. Archived Tidepool data still has only 13 recent unranked video candidates and no verified competitor posts from 15 leads. Revised queries have only been tested offline.
+
 - [x] Follow-up recording supersedes Tidepool.mp4. See ~/Movies/OutloudQA/Tidepool-Progress.mp4 and Create-Project.mp4. Confirmed Reading, Preparing, Opening, locked results, saved launcher and activation with one simulated research run. Both Mac builds, workspace checks and 708 backend tests passed. The running preview status now returns allowlisted milestone values. Deployed to Fly v3. Preview execution remains disabled.
 - [x] Mac 18f1387. Debug and unsigned universal Release built. Workspace checks passed. Saved onboarding state, light locked feed, free claim after activation, project limits and verified credit sheets. Local QA videos in ~/Movies/OutloudQA (Tidepool.mp4 and Credits.mp4). Use licensing/tools/first_customer.py with the test environment and isolated storage, adding --receipts only for the second recording. The recordings use simulated research and orders.
 - [x] Website b7b5baf deployed to tryoutloud.xyz via Pages 002cc227. Static build, type checks, release, waitlist, analytics and consent checks passed. Verified 390 and 1440 live with 1 remaining and three monthly plans. Open Outloud on the receipt page leaves the browser result available.

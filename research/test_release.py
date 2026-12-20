@@ -556,3 +556,39 @@ def test_project_slots_by_plan(client,monkeypatch,name,limit,credits):
     usage=client.get('/desktop/research/usage',headers=headers).json()
     assert usage['project_limit']==limit and usage['saved_projects']==(limit or 4)
     assert client.post('/desktop/research',headers=headers,json={**BRIEF,'name':'Product 0'}).status_code==200
+
+
+def test_mcp_accepts_only_unambiguous_json_text():
+    from types import SimpleNamespace as Obj
+    block=Obj(type='text',text='{"runId":"abc"}')
+    result=Obj(isError=False,structuredContent=None,content=[block])
+    assert m.tool_reply(result)=={'runId':'abc'}
+    result.isError=True
+    with pytest.raises(ValueError):
+        m.tool_reply(result)
+    result.isError=False
+    result.content.append(block)
+    with pytest.raises(ValueError):
+        m.tool_reply(result)
+
+
+@pytest.mark.parametrize('tool,expected',[(m.START,1),(m.READ,2)])
+def test_mcp_transport_retries_only_reads(monkeypatch,tool,expected):
+    from contextlib import asynccontextmanager
+    from types import SimpleNamespace as Obj
+    calls=[]
+    async def invoke(name,args):
+        calls.append(name)
+        if len(calls)==1:
+            raise ExceptionGroup('transport',[TimeoutError()])
+        return Obj(isError=False,structuredContent={'items':[]})
+    @asynccontextmanager
+    async def connection(headers):
+        yield Obj(call_tool=invoke)
+    monkeypatch.setattr(m,'session',connection)
+    if tool==m.START:
+        with pytest.raises(ExceptionGroup):
+            asyncio.run(m.call({},tool,{}))
+    else:
+        assert asyncio.run(m.call({},tool,{}))=={'items':[]}
+    assert calls==[tool]*expected

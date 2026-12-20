@@ -124,6 +124,24 @@ def settle(db,project,job,success,now):
             remove_reversed(db,owner,lot,now)
 
 
+MIN_ORIGINALS = 15
+
+
+def qualifying_identity(lane, url, original, ranking, attribution):
+    if not original:
+        return None
+    if lane=='competitors' and not any(x.get('competitor_id') and x.get('attribution_evidence')
+                                       for x in attribution):
+        return None
+    if lane=='for_you' and not any(type(n)==int and n>0 for n in
+                                   (original.get('metrics') or {}).values()):
+        return None
+    score=(ranking or {}).get('score')
+    if type(score) not in (int,float) or not .5<=score<=1:
+        return None
+    return original_key(url) or media_key(url)
+
+
 def accepted(delivery):
     result=set()
     if not delivery:
@@ -137,19 +155,11 @@ def accepted(delivery):
             if not row or not row.get('original') or lane not in row['sections']:
                 continue
             member=row['sections'][lane]
-            if lane=='competitors' and not any(x.get('competitor_id') and x.get('attribution_evidence')
-                                               for x in member.get('attribution',[])):
-                continue
-            if lane=='for_you' and not any(type(n)==int and n>0 for n in
-                    (row['original'].get('metrics') or {}).values()):
-                continue
-            score=(member.get('ranking') or {}).get('score')
-            if type(score) not in (int,float) or not .5<=score<=1:
-                continue
-            identity=original_key(row['url']) or media_key(row['url'])
+            identity=qualifying_identity(lane,row['url'],row['original'],member.get('ranking'),
+                                         member.get('attribution',[]))
             if identity:
                 identities.add(identity)
-        if len(identities)>=15:
+        if len(identities)>=MIN_ORIGINALS:
             result.add(lane)
         else:
             section['status']='partial'

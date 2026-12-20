@@ -485,3 +485,156 @@ def test_sentence_length_x_brief_is_rejected_before_actor_start():
     query = XSearch(query='freelancer struggling to build consistent work habits without to do list')
     result = asyncio.run(run.dispatch_section('search_x', query))
     assert result == {'error':'shorten_x_query_to_one_distinctive_phrase','unique_added':0}
+
+
+def test_targeted_queries_keep_scopes_and_remove_excess_terms():
+    from agentic_workers import CompetitorPostSearch
+    from agentic_research import XSearch
+    run=SpecializedResearchSession(PRODUCT,WorkerModel(),TestSources())
+    run.competitor_targets['a']={'name':'Countly'}
+    args=CompetitorPostSearch(platform='Reddit',mode='native',purpose=PURPOSE,
+                              query='Countly app iPhone iPad Mac launch')
+    assert run.compact_native_query('search_competitor_posts',args)=='Countly'
+    args=XSearch(query='small stores struggling with stock count after closing')
+    assert run.compact_native_query('search_x',args)=='stock count'
+    scoped=XSearch(query='from:shopkeeper small stores struggling with stock count after closing')
+    assert run.compact_native_query('search_x',scoped)==scoped.query
+
+
+def test_late_publisher_verification_reuses_only_matching_originals():
+    run=SpecializedResearchSession(PRODUCT,WorkerModel(),TestSources())
+    for key,owner in [('post1','maker'),('post2','other')]:
+        row=post(key,author=owner,text='I launched InventoryKit today for stores tracking their stock after closing.')
+        run.competitor_post_leads[key]={'original':row}
+    run.competitor_post_leads['snippet']={'original':None}
+    run.reuse_competitor_originals()
+    assert not run.rows_for('competitors')
+    run.products['vendor']={'id':'vendor','title':'InventoryKit','website':WEBSITE,
+        'profiles':{'Reddit':[{'handle':'maker','url':'https://www.reddit.com/user/maker',
+                               'role':'founder','evidence':[WEBSITE]}]}}
+    run.reuse_competitor_originals()
+    run.reuse_competitor_originals()
+    rows=run.rows_for('competitors')
+    assert len(rows)==1 and len(run.rank_queues['competitors'])==1
+    assert run.coverage('competitors')['qualified']==0
+    run.ranking['competitors'][rows[0]['id']]={'score':.9}
+    assert run.coverage('competitors')['qualified']==1
+    assert not run.sources.paid
+
+
+def test_early_submission_is_bounded_and_requests_another_direction():
+    from agentic_workers import FiveMinuteLimits
+    class Early(WorkerModel):
+        async def complete(self,messages,tools,*,forced_tool=None):
+            seen.append(json.loads(messages[-1]['content']))
+            return call('submit_results')
+    seen=[]
+    run=SpecializedResearchSession(PRODUCT,Early(),TestSources(),FiveMinuteLimits())
+    assert asyncio.run(run.work('conversations'))=='submitted'
+    assert len(seen)==3
+    assert seen[1]['coverage']['shortfall']==15 and 'next_step' in seen[1]
+
+
+def test_x_query_uses_a_shared_phrase_without_adding_private_details():
+    from agentic_research import XSearch
+    run=SpecializedResearchSession(PRODUCT,WorkerModel(),TestSources())
+    query=XSearch(query='how do teams track stock counts every morning with no software')
+    assert run.compact_native_query('search_x',query)=='stock counts'
+
+
+def test_recover_only_missing_ranking_ids_without_refetching():
+    from agentic_workers import FiveMinuteLimits
+    class Partial(WorkerModel):
+        async def complete(self,messages,tools,*,forced_tool=None):
+            ids=[p['id'] for p in json.loads(messages[-1]['content'])['publications']]
+            batches.append(ids)
+            return call('rank_publications',rankings=[{'id':ids[0],'score':.8,
+                        'reason':'Directly relevant evidence','routes':[]}])
+    batches=[]
+    run=SpecializedResearchSession(PRODUCT,Partial(),TestSources(),FiveMinuteLimits())
+    run.collect([post('abc12'),post('abc13')])
+    run.inference.active.clear()
+    asyncio.run(run.rank_worker())
+    assert len(batches)==2 and batches[1]==batches[0][1:]
+    assert run.coverage('conversations')['qualified']==2
+    assert not run.sources.paid
+
+
+def test_zero_x_results_force_source_rotation_before_another_x_request():
+    class Empty(TestSources):
+        async def search_x(self,query,limit):
+            calls.append(query)
+            return []
+        async def search_reddit(self,query,scope,limit):
+            return [post()]
+    calls=[]
+    source=Empty()
+    source.native=ApifyPrepaidSearch(None,"fixture",Decimal("1"))
+    run=SpecializedResearchSession(PRODUCT,WorkerModel(),source)
+    async def search():
+        for name,query in [('search_x','handoff problem'),('search_x','shift notes'),
+                           ('search_reddit','stock records'),('search_x','missing count')]:
+            await run.execute(name,json.dumps(dict(query=query,purpose='Find evidence for '+query)))
+    asyncio.run(search())
+    assert calls==['handoff problem','missing count']
+
+
+def test_keyword_overlap_breaks_ties_between_brief_phrases():
+    from agentic_research import XSearch
+    project={**PRODUCT,'description':'Plan daily routines and track habits.',
+             'keywords':['daily routines','habit tracking']}
+    run=SpecializedResearchSession(project,WorkerModel(),TestSources())
+    query=XSearch(query='Mac app plan daily routine track habits no to do list distraction free')
+    assert run.compact_native_query('search_x',query)=='track habits'
+
+
+def test_underfilled_lane_checks_actual_scores_before_requesting_more():
+    from agentic_workers import FiveMinuteLimits
+    async def exercise():
+        run=SpecializedResearchSession(PRODUCT,WorkerModel(),TestSources(),FiveMinuteLimits())
+        run.collect([post('post'+str(i)) for i in range(15)])
+        assert run.coverage('conversations')['unranked_originals']==15
+        async def rank():
+            await asyncio.sleep(0)
+            for i,row in enumerate(run.rows_for('conversations')):
+                run.ranking['conversations'][row['id']]={'score':.4 if i==0 else .8}
+            run.scores_updated['conversations'].set()
+        await asyncio.wait_for(asyncio.gather(run.await_scores('conversations'),rank()),1)
+        assert run.coverage('conversations')['shortfall']==1
+        assert run.needs_more_evidence('conversations')
+        run.ranking['conversations'][run.rows_for('conversations')[0]['id']]={'score':.8}
+        assert not run.needs_more_evidence('conversations')
+    asyncio.run(exercise())
+
+
+def test_supplemental_search_reaches_delivery_threshold_after_deduplication():
+    from agentic_workers import FiveMinuteLimits
+    from desktop_research import snapshot
+    from wallet import accepted
+
+    queries=[]
+    class TwoPages(TestSources):
+        async def search_reddit(self,query,community,limit=6):
+            offset=len(queries)*7
+            queries.append(query)
+            return [post('item'+str(i)) for i in range(offset,offset+8)]
+
+    class Supplement(WorkerModel):
+        async def complete(self,messages,tools,*,forced_tool=None):
+            if forced_tool:
+                return await super().complete(messages,tools,forced_tool=forced_tool)
+            state=json.loads(messages[-1]['content'])
+            if not queries or (len(queries)==1 and state.get('next_step')):
+                return call('search_reddit',query=['stock sheets','shift handoff'][len(queries)],
+                            purpose=PURPOSE,limit=10)
+            return call('submit_results')
+
+    async def exercise():
+        run=SpecializedResearchSession(PRODUCT,Supplement(),TwoPages(),FiveMinuteLimits())
+        run.active_sections=('conversations',)
+        run.inference.active={'conversations'}
+        report=await asyncio.wait_for(run.run(),4)
+        assert queries==['stock sheets','shift handoff']
+        assert run.coverage('conversations')['qualified']==15
+        assert accepted(snapshot(run,final=report))=={'conversations'}
+    asyncio.run(exercise())
