@@ -239,3 +239,25 @@ def test_landing_icon_prefers_highest_resolution_publisher_asset():
                 '<link rel="icon" href="/icon192.png" sizes="192x192">'
                 '<link rel="stylesheet" href="/not-artwork.css">')
     assert parser.icon == '/icon192.png'
+
+
+def test_interrupted_research_reconciles_known_runs(monkeypatch):
+    import pytest
+    from unittest.mock import AsyncMock
+
+    monkeypatch.setenv('OUTLOUD_DESKTOP_AGENTIC_LIVE','1')
+    monkeypatch.delenv('OUTLOUD_TEST_LICENSING', raising=False)
+    monkeypatch.setenv('OUTLOUD_DESKTOP_APIFY_PREPAID_USD','0.75')
+    for key in ('APIFY_TOKEN','OPENROUTER_API_KEY'):
+        monkeypatch.setenv(key,'test-placeholder')
+    monkeypatch.setattr(desktop,'within_budget',lambda _:None)
+    monkeypatch.setattr(desktop,'hosted_exa_remaining',lambda:10)
+    monkeypatch.setattr(desktop.OpenRouterFreeModel,"remaining",lambda _:30)
+    monkeypatch.setattr(desktop.OpenRouterFreeModel,'preflight',AsyncMock(return_value={'local_daily_remaining':30}))
+    monkeypatch.setattr(desktop.ApifyPrepaidSearch,'preflight',AsyncMock(return_value={'account_remaining_usd':1}))
+    reconcile=AsyncMock()
+    monkeypatch.setattr(desktop.ApifyPrepaidSearch,'reconcile',reconcile)
+    monkeypatch.setattr(desktop.SpecializedResearchSession,'run',AsyncMock(side_effect=RuntimeError('interrupted')))
+    with pytest.raises(RuntimeError,match='interrupted'):
+        asyncio.run(desktop.run_engine(BRIEF,{},desktop.DEFAULT_MODEL,time.time()+60,lambda _:None))
+    reconcile.assert_awaited_once()

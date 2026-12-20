@@ -477,3 +477,11 @@ def test_memo23_keeps_observed_engagement_and_rejects_inconsistent_identity():
     assert original['evidence']['engagement_verified']
     assert {key:original['metrics'][key] for key in ('views','likes','comments','shares','quotes','bookmarks')}=={
         'views':63,'likes':0,'comments':2,'shares':1,'quotes':0,'bookmarks':3}
+
+
+def test_sentence_length_x_brief_is_rejected_before_actor_start():
+    from agentic_research import XSearch
+    run = SpecializedResearchSession(PRODUCT, WorkerModel(), TestSources(), Limits(duration=6, model_requests=12))
+    query = XSearch(query='freelancer struggling to build consistent work habits without to do list')
+    result = asyncio.run(run.dispatch_section('search_x', query))
+    assert result == {'error':'shorten_x_query_to_one_distinctive_phrase','unique_added':0}

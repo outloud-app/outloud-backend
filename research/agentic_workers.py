@@ -298,9 +298,14 @@ class SpecializedResearchSession(UnifiedResearchSession):
                               if name!='media' or lane!='conversations'}
         if self.unusable_social_searches[lane] >= 2:
             state['social_index_feedback'] = 'Two Exa searches returned no usable social post URLs. Use available native search and explore a different circumstance.'
+        state['delivery_goal'] = ('Aim for at least 15 distinct qualified original posts in this section. '
+                                  'Product pages, duplicate posts and unverified leads do not count. '
+                                  'Never pad results. Stop when no productive route remains.')
         if lane == 'conversations':
             state['observed_communities'] = sorted(self.communities)[:22]
-            state['native_search_feedback'] = ('Use short Reddit queries with the strongest terms describing the '
+            state['native_search_feedback'] = ('For X, search 2–4 words a customer might actually type. '
+                                               'Avoid stacking platform, audience and features. After zero X results, '
+                                               'try a different problem on Reddit if available. Use short queries describing the '
                                                'problem. A successful crawl can still return loosely matched posts. '
                                                'Use the observed titles to change the circumstance or scope.')
         elif lane == 'for_you':
@@ -316,6 +321,10 @@ class SpecializedResearchSession(UnifiedResearchSession):
                  'examples':sorted(items,key=lambda i:-i['counts'][basis])[:2]}
                 for (platform,basis),items in measurements.items()]
         elif lane == 'competitors':
+            state['publisher_search_feedback'] = (
+                'Use a verified publisher when known. Otherwise search the distinctive product name '
+                'without a list of device names. Inspect author and product links from relevant launch '
+                'posts to identify additional competitors. Verify attribution before counting a post.')
             sites = []
             pending = sorted(self.product_leads.items(),key=lambda pair: (
                 ('verify_competitor',pair[0]) in self.operations,
@@ -820,6 +829,13 @@ class SpecializedResearchSession(UnifiedResearchSession):
         return {'returned':len(self.lane_posts['competitors'])-count,'source_ids':[product['id']]}
 
     async def dispatch_section(self,name,arguments):
+        # Avoid paying an actor start fee for an entire brief used as a conjunction.
+        # Keep explicit search syntax, quoted phrases and indexed searches intact.
+        if name=='search_x' or (name=='search_competitor_posts' and arguments.mode=='native'
+                                and arguments.platform=='X'):
+            words=arguments.query.split()
+            if len(words)>6 and not any(w=='OR' or ':' in w or '"' in w for w in words):
+                return {'error':'shorten_x_query_to_one_distinctive_phrase','unique_added':0}
         if name=='search_competitor_posts':
             return await self.search_competitor_posts(arguments)
         if name=='attribute_competitor_post':

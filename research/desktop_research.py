@@ -360,19 +360,33 @@ async def run_engine(data, metadata, model_id, deadline, update, lanes=SECTIONS)
             native.lane_floors={k:v for k,v in native.lane_floors.items() if k in lanes}
         progress.update({lane:'active' for lane in lanes})
         update(progress)
-        report = await session.run()
-        delivery = snapshot(session, final=report)
-        progress = {**progress, **states(delivery), 'organization':'active'}
-        update(progress, delivery)
         try:
-            async with asyncio.timeout_at(cutoff):
-                await native.reconcile()
-        except (TimeoutError, ProviderFailure, httpx.HTTPError):
-            logging.getLogger(__name__).info('Provider reconciliation deferred to the existing ledger')
+            report = await session.run()
+            delivery = snapshot(session, final=report)
+            progress = {**progress, **states(delivery), 'organization':'active'}
+            update(progress, delivery)
         finally:
+            # Even interrupted sessions can have billable, completed actor runs.
+            # Only read known run IDs. Never replay an ambiguous submission.
+            try:
+                async with asyncio.timeout_at(cutoff):
+                    await native.reconcile()
+            except (TimeoutError, ProviderFailure, httpx.HTTPError):
+                logging.getLogger("uvicorn.research").info('Provider reconciliation deferred to the existing ledger')
             usage = native.usage()
-            logging.getLogger(__name__).info('Desktop research cost %s USD, outstanding %s USD',
+            logging.getLogger("uvicorn.research").info('Desktop research cost %s USD, outstanding %s USD',
                         usage['receipt_cost_usd'], usage['outstanding_reservations_usd'])
+        for lane in lanes:
+            stats = report['sections'][lane]
+            # No project text, social handles, queries or provider payloads in operational logs.
+            reason = stats.get('stop_reason')
+            if reason not in {'submitted','no_strategy_progress','no_available_tools','deadline',
+                              'project_tool_limit','operations_reserved_for_other_workers','workers_finished'}:
+                reason = 'other'
+            logging.getLogger("uvicorn.research").info(
+                'Research section=%s stop=%s distinct=%s verified=%s unranked=%s errors=%s delivery=%s',
+                lane, reason, stats.get('distinct'), stats.get('verified_originals'), stats.get('unranked'),
+                sum(stats.get('errors',{}).values()), delivery['sections'][lane]['status'])
         originals = any(row.get('original') for row in delivery['publications'].values())
         complete = originals and all(progress.get(lane)=='complete' for lane in lanes)
         result = 'complete' if complete else 'partial' if originals or report['stop_reason']=='deadline' else 'failed'
