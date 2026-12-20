@@ -90,6 +90,10 @@ class UnifiedSources(PublicConversationSources):
             return 'media_collection_not_enabled'
         if platform == 'TikTok' and not self.tiktok_approved:
             return 'tiktok_run_ceiling_not_authorized'
+        if platform=='Instagram' and action=='publisher':
+            profile_status=self.media_status(platform,'profile_posts')
+            if profile_status in {'available','http_401','http_403','http_429'}:
+                return profile_status
         status = self.media_errors.get(actor) or self.native.paused.get(actor)
         if status:
             return status
@@ -108,7 +112,7 @@ class UnifiedSources(PublicConversationSources):
 
     @staticmethod
     def media_actor(platform, action):
-        if action == 'publisher':
+        if action in ('publisher','publisher_reels'):
             return PUBLISHER_ACTORS[platform]
         if action == 'keyword' and platform == 'Instagram':
             return 'apify~instagram-hashtag-scraper'
@@ -156,7 +160,8 @@ class UnifiedSources(PublicConversationSources):
         editorial = not at_store and (bool(EDITORIAL_PATHS.intersection(path)) or (
             not app.get('name') and DIRECTORY_DESCRIPTION.search(metadata['title']+' '+metadata['description'])))
         explicit = {publisher_profile(link) for link in structured}
-        labels = {brand(urlsplit(actual).hostname.removeprefix('www.').split('.')[0]),
+        host = urlsplit(actual).hostname.removeprefix('www.')
+        labels = {brand(host.split('.')[0]),brand(host),
                   brand(app.get('name') or ''),brand(metadata['title'])}
         for link in (*metadata.get('social_links', []), *structured):
             if identity := publisher_profile(link):
@@ -170,7 +175,7 @@ class UnifiedSources(PublicConversationSources):
             for handle,link in attributed:
                 account = {'handle':handle,'url':link}
                 if (platform,handle) in explicit:
-                    account.update(role='brand' if any(brand(handle)==label for label in labels) else 'affiliate',
+                    account.update(role='brand' if any(len(label)>=3 and brand(handle) in (label,label+'official') for label in labels) else 'affiliate',
                                    evidence_url=actual, verification_basis='first_party_structured_profile')
                 confirmed.setdefault(platform,[]).append(account)
         return {'website':actual, 'title':metadata['title'], 'description':metadata['description'],
@@ -268,10 +273,30 @@ class UnifiedSources(PublicConversationSources):
         availability = self.media_status(platform, action)
         if availability != 'available':
             raise ProviderFailure('apify', availability)
+        if platform=='Instagram' and action=='publisher':
+            try:
+                result=await self.collect_media(platform,'profile_posts',target,limit,lane)
+                if result[0]:
+                    return result
+            except ProviderFailure as error:
+                if error.status not in {'pending_actor_reservation','mcp_start_uncertain','mcp_preflight',
+                                         'mcp_dataset_unavailable','incomplete_actor_execution','run_failed',
+                                         'malformed_dataset','actor_charge_cap_unverified'}:
+                    raise
+            except TimeoutError:
+                # A second actor gets a distinct reservation. Never replay the timed-out start.
+                pass
+            action='publisher_reels'
+            status=self.media_status(platform,action)
+            if status!='available':
+                raise ProviderFailure('apify',status)
         actor = self.media_actor(platform, action)
-        if action == 'lookup':
+        if action=='profile_posts':
+            from apify_mcp import instagram_profile_input
+            payload=instagram_profile_input(target,limit)
+        elif action == 'lookup':
             payload = media_lookup_input(platform, target)
-        elif action == 'publisher':
+        elif action in ('publisher','publisher_reels'):
             payload = actor_input(platform, target, True)
             payload.update({'resultsLimit':limit} if platform == 'Instagram' else {'resultsPerPage':limit})
         elif platform == 'TikTok':

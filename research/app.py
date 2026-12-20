@@ -736,7 +736,7 @@ def create_preview(body:Project,request:Request):
             if not previews.available(db,int(time.time())):
                 raise HTTPException(409,"Complimentary research unavailable.")
         project=previews.create(db,proof,body.model_dump(),int(time.time()))
-    start(project,None,False,300,'preview:'+project['id'])
+    start(project,None,False,RESEARCH_WINDOW_SECONDS,'preview:'+project['id'])
     return preview_status(request)
 
 
@@ -889,11 +889,14 @@ def schedule(project_id:str,request:Request,body:schedules.Schedule|None=None,id
                 'included':funds['included'],'allowance':terms['credits']}
 
 
+from agentic_workers import RESEARCH_WINDOW_SECONDS
+
+
 class DesktopResearchStart(BaseModel):
     section: str | None = Field(default=None, pattern='^(conversations|competitors|for_you)$')
     model: str | None = Field(default=None, max_length=120)
     retry: bool = False
-    seconds_remaining: float = Field(default=300, gt=0, le=300)
+    seconds_remaining: float = Field(default=RESEARCH_WINDOW_SECONDS, gt=0, le=RESEARCH_WINDOW_SECONDS)
     request_id: str | None = Field(default=None, pattern=r'^[0-9a-fA-F-]{36}$')
 
 

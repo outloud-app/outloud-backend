@@ -21,6 +21,14 @@ BUILDS = {REDDIT:'0.0.850', X:'0.1.37', IG:'0.0.906', TAG:'0.0.781',
 CAPS = {REELS:.1, REDDIT:.1, X:.03, IG:.1, TAG:.1, TT:.5}
 
 
+def instagram_profile_input(handle, limit):
+    if (not re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_.]{0,29}',handle)
+            or handle.lower() in {'p','reels','reel','explore','stories','accounts','tv','direct','tags'}):
+        raise ValueError('invalid Instagram profile')
+    return dict(directUrls=[f'https://www.instagram.com/{handle}/'],resultsType='posts',
+                resultsLimit=limit,onlyPostsNewerThan='365 days',addParentData=True)
+
+
 def validate(actor, payload, limit, cap, seconds):
     if (actor not in CAPS or not 0 < float(cap) <= CAPS[actor] or type(limit)!=int
             or not 1 <= limit <= 100 or not 1 <= seconds <= 120):
@@ -50,6 +58,10 @@ def validate(actor, payload, limit, cap, seconds):
                 return
             raise ValueError('invalid profile')
         urls=payload.get('postURLs') or payload.get('directUrls')
+        if actor==IG and isinstance(urls,list) and len(urls)==1 and isinstance(urls[0],str):
+            match=re.fullmatch(r'https://www\.instagram\.com/([A-Za-z0-9_.]+)/',urls[0])
+            if match and payload==instagram_profile_input(match[1],limit):
+                return
         if urls and (actor==TT or '/explore/tags/' not in urls[0]):
             from live_discovery import post_identity
             if (len(urls)<=limit and all((post_identity(u) or (None,))[0]==platform for u in urls)

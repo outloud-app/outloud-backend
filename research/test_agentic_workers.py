@@ -530,7 +530,7 @@ def test_early_submission_is_bounded_and_requests_another_direction():
             return call('submit_results')
     seen=[]
     run=SpecializedResearchSession(PRODUCT,Early(),TestSources(),FiveMinuteLimits())
-    assert asyncio.run(run.work('conversations'))=='submitted'
+    assert asyncio.run(run.work('conversations'))=='no_strategy_progress'
     assert len(seen)==3
     assert seen[1]['coverage']['shortfall']==15 and 'next_step' in seen[1]
 
@@ -555,7 +555,9 @@ def test_recover_only_missing_ranking_ids_without_refetching():
     run.collect([post('abc12'),post('abc13')])
     run.inference.active.clear()
     asyncio.run(run.rank_worker())
-    assert len(batches)==2 and batches[1]==batches[0][1:]
+    # IDs are request-local. Both underlying rows must be ranked exactly once.
+    assert [len(batch) for batch in batches]==[2,1]
+    assert set(run.ranking['conversations'])=={r['id'] for r in run.rows_for('conversations')}
     assert run.coverage('conversations')['qualified']==2
     assert not run.sources.paid
 
@@ -743,3 +745,56 @@ def test_repeated_search_can_end_fully_ranked_section_only(score,error,expected)
         return {'error':error}
     run.execute=repeat
     assert asyncio.run(run.work('conversations'))==expected
+
+
+def test_malformed_ranking_recovers_in_smaller_batches_without_refetching():
+    from agentic_workers import DesktopLimits
+    batches=[]
+    class Model(WorkerModel):
+        async def complete(self,messages,tools,*,forced_tool=None):
+            batch=json.loads(messages[-1]['content'])['publications']
+            batches.append(len(batch))
+            if len(batch)>8:
+                return {'content':'unusable'}
+            return {'content':json.dumps({'rankings':[
+                {'id':r['id'],'score':.85,'reason':'Relevant original'} for r in reversed(batch)]})}
+    run=SpecializedResearchSession(PRODUCT,Model(),TestSources(),DesktopLimits())
+    run.collect([post('rank'+str(i)) for i in range(16)])
+    run.inference.active.clear()
+    asyncio.run(run.rank_worker())
+    assert batches==[16,8,8]
+    assert run.rank_batches[0]['error']=='no_valid_ranking_ids'
+    assert run.coverage('conversations')['qualified']==16
+    assert not run.sources.paid
+
+
+def test_for_you_switches_after_twenty_low_ranked_videos_until_fifteen_qualify():
+    from agentic_workers import DesktopLimits
+    events=[]
+    class Media(TestSources):
+        async def collect_media(self,platform,action,target,limit,lane):
+            events.append((action,target))
+            offset=0 if action=='keyword' else 20
+            caption='unrelated' if not offset else 'inventory handoff'
+            data=[media(i+offset,owner=f'worker{i+offset}',caption=caption) for i in range(1,limit+1)]
+            return sources_from_media_rows(data,platform,unfiltered=True),len(data),{'status':'SUCCEEDED'}
+    class Strategy(WorkerModel):
+        async def complete(self,messages,tools,*,forced_tool=None):
+            state=json.loads(messages[-1]['content'])
+            if forced_tool:
+                return call('rank_publications',rankings=[
+                    {'id':r['id'],'score':.9 if r['text']=='inventory handoff' else .1,
+                     'reason':'Workflow comparison'} for r in state['publications']])
+            if events:
+                return call('submit_results')
+            return call('search_media',purpose=PURPOSE,query='warehouse handoff',
+                        mode='keyword',platform='Instagram',alternate='#stocktaking')
+    async def exercise():
+        run=SpecializedResearchSession(PRODUCT,Strategy(),Media(),DesktopLimits())
+        run.active_sections=('for_you',)
+        run.inference.active={'for_you'}
+        await asyncio.wait_for(run.run(),25)
+        assert events==[('keyword','warehouse handoff'),('search','#stocktaking')]
+        assert run.coverage('for_you')['qualified']==20
+        assert len(run.rows_for('for_you'))==40
+    asyncio.run(exercise())

@@ -135,7 +135,7 @@ def tick():
     try:
         terms=authorize(pending['owner'])
         lanes=tuple(COSTS) if pending['lane']=='all' else (pending['lane'],)
-        jobs.start(pending,None,True,300,'schedule:%s:%s:%s'%key,terms,lanes=lanes,occurrence=key)
+        jobs.start(pending,None,True,jobs.RESEARCH_WINDOW_SECONDS,'schedule:%s:%s:%s'%key,terms,lanes=lanes,occurrence=key)
     except (HTTPException,httpx.HTTPError,KeyError,ValueError) as exc:
         reason=exc.detail if isinstance(exc,HTTPException) else 'License verification unavailable.'
         with connect() as db:

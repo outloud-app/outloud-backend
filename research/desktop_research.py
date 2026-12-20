@@ -21,13 +21,13 @@ from agentic_providers import (DEFAULT_MODEL, ApifyPrepaidSearch, OpenRouterFree
                                hosted_exa_remaining)
 from agentic_unified import SECTIONS, experimental_delivery_snapshot
 from agentic_unified_sources import UnifiedSources
-from agentic_workers import FiveMinuteLimits, SpecializedResearchSession
+from agentic_workers import DesktopLimits, RESEARCH_WINDOW_SECONDS, SpecializedResearchSession
 from product_profile import research_project
 from provider_budget import (BudgetExceeded, budget_path, check_capacity, micros, monthly_limit, setup)
 
 MODELS = {DEFAULT_MODEL: {'id': DEFAULT_MODEL, 'label': 'Nemotron 3.5 Super VL', 'free': True}}
 FAILURE = 'Research was interrupted. Your project and available results are saved.'
-DEADLINE = 'Initial research reached five minutes. Your available results are saved.'
+DEADLINE = 'Research reached its time limit. Your available results are saved.'
 MILESTONES = ('product', 'audience', *SECTIONS, 'organization')
 
 
@@ -165,7 +165,7 @@ def start(project, model, retry, seconds, request_id, terms=None, *, lanes=SECTI
                 due=schedules.next_due(started,row['days'],row['zone'])
                 db.execute("UPDATE research_schedule SET due=?,reason=NULL WHERE project=? AND lane=? AND due=?",(due,*occurrence))
             wallet.reserve(db,project['owner'],project_id,attempt,int(started),lanes,purchased=purchased)
-        deadline = started+min(300,seconds)
+        deadline = started+min(RESEARCH_WINDOW_SECONDS,seconds)
         progress = dict.fromkeys(MILESTONES, 'pending') | {'product':'active'}
         revision = (previous['revision'] if previous else 0)+1
         prior = available_delivery(previous) if previous else None
@@ -198,9 +198,10 @@ def start(project, model, retry, seconds, request_id, terms=None, *, lanes=SECTI
                         milestones={**milestones,**states(delivery)}
                     wallet.settle(db,project_id,attempt,passed,int(time.time()))
                 db.execute("""UPDATE desktop_research_jobs SET revision=revision+1, progress=?,
+                    deadline=CASE WHEN ?='running' THEN deadline ELSE MIN(deadline,?) END,
                     delivery=COALESCE(?,delivery), status=?, error=?
                     WHERE project_id=? AND attempt=? AND status='running'""",
-                    (json.dumps(milestones), json.dumps(delivery) if delivery is not None else None,
+                    (json.dumps(milestones), state, started+300, json.dumps(delivery) if delivery is not None else None,
                      state, error, project_id, attempt))
 
         try:
@@ -358,7 +359,7 @@ async def run_engine(data, metadata, model_id, deadline, update, lanes=SECTIONS)
             update(progress, delivery)
 
         session = SpecializedResearchSession(project, model, sources,
-                    FiveMinuteLimits(duration=seconds, model_requests=requests), on_progress=publish)
+                    DesktopLimits(duration=seconds, model_requests=requests), on_progress=publish)
         if lanes!=SECTIONS:
             session.active_sections=lanes
             session.inference.active=set(lanes)

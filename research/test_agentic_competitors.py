@@ -235,3 +235,52 @@ def test_delivery_keeps_original_identity_and_explicit_section_membership():
     competitor=exclusive_sections['competitors']
     assert competitor['ranking']=={'score':9}
     assert result['competitors'][competitor['attribution'][0]['competitor_id']]['title']=='InventoryKit'
+
+
+def test_carousel_is_competitor_evidence_only_with_original_and_matching_author():
+    from agentic_competitors import video_original
+    card=post('Instagram','inventory','New barcode scanning feature')
+    card.update(kind='Image',url='https://www.instagram.com/p/Inventory_12/')
+    account={'handle':'inventory','role':'brand'}
+    assert publisher_marketing(card,{},account)
+    assert not video_original(card)
+    assert not publisher_marketing(dict(card,author='fan'),{},account)
+    assert not publisher_marketing(dict(card,evidence={}),{},account)
+    assert not publisher_marketing(dict(card,summary='',title=''),{},account)
+    assert not publisher_marketing(dict(card,url='https://www.instagram.com/inventory/'),{},account)
+
+
+@pytest.mark.parametrize('failure',[None,'mcp_start_uncertain','pending_actor_reservation','http_429'])
+def test_publisher_actor_switch_respects_limits(failure):
+    import apify_mcp as mcp
+    calls=[]
+    class Native:
+        paused={}
+        def remaining_usd(self):
+            return .25
+        async def run_dataset(self,actor,purpose,cap,payload,limit,platform,*,lane):
+            mcp.validate(actor,payload,limit,cap,50)
+            calls.append(actor)
+            if actor==mcp.IG and failure:
+                raise ProviderFailure('apify',failure)
+            return [],0,{'status':'SUCCEEDED'}
+    sources=UnifiedSources(None,Native())
+    sources.media_start_allowed=sources.media_search_allowed=True
+    operation=sources.collect_media('Instagram','publisher','inventory.app',20,'competitors')
+    if failure=='http_429':
+        with pytest.raises(ProviderFailure):
+            asyncio.run(operation)
+        assert calls==[mcp.IG]
+    else:
+        asyncio.run(operation)
+        assert calls==[mcp.IG,mcp.REELS]
+
+
+def test_mcp_profile_payload_is_narrow():
+    import apify_mcp as mcp
+    good=mcp.instagram_profile_input('inventory.app',20)
+    mcp.validate(mcp.IG,good,20,.1,50)
+    for extra in [{'resultsLimit':21},{'proxy':True},{'directUrls':['https://www.instagram.com/explore/']},
+                  {'directUrls':['https://example.org/inventory/']},{'directUrls':good['directUrls']*2}]:
+        with pytest.raises(ValueError):
+            mcp.validate(mcp.IG,{**good,**extra},20,.1,50)

@@ -54,6 +54,16 @@ def video_original(source):
     return source['platform']!='TikTok' or bool(re.search(r'/video/\d+',urlsplit(source['url']).path))
 
 
+def publisher_original(source):
+    # A product announcement can be an original photo or carousel. Do not
+    # admit unverified profile links, index snippets or third-party mentions.
+    return video_original(source) or (
+        source['platform']=='Instagram' and source.get('kind')=='Image'
+        and source.get('evidence',{}).get('type')=='original_platform_post'
+        and re.fullmatch(r'/p/[A-Za-z0-9_-]+/?',urlsplit(source['url']).path) is not None
+        and bool(product_text(source).strip()))
+
+
 def product_text(source):
     return '\n'.join(source.get(key) or '' for key in ('title','summary','excerpt','description'))
 
@@ -94,7 +104,7 @@ def refers_to_product(source, product):
 
 
 def publisher_marketing(source, product, account):
-    if (source_handle(source)!=account['handle'] or not video_original(source)
+    if (source_handle(source)!=account['handle'] or not publisher_original(source)
             or source['platform']=='Reddit' and (original_key(source['url']) or ('',))[0]!='Reddit'):
         return False
     text = source.get('summary') or source.get('title') or ''

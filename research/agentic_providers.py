@@ -796,7 +796,7 @@ class ApifyPrepaidSearch:
         # a global slot so an unrelated actor can still make progress.
         lock = (nullcontext() if os.getenv('OUTLOUD_APIFY_TRANSPORT')=='direct'
                 else self.actor_locks.setdefault(actor,asyncio.Lock()))
-        async with lock, self.slots, asyncio.timeout(NATIVE_TIMEOUT):
+        async with lock, self.slots, asyncio.timeout(max(NATIVE_TIMEOUT, seconds+55)):
             async with self.start_lock:
                 run, run_id, dataset_id, via_mcp = await self.start_dataset(actor,purpose,cap,payload,limit,lane,seconds)
             async with asyncio.timeout(seconds+5):

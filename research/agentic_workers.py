@@ -31,7 +31,9 @@ OBJECTIVES = {
                     'expand to the next business before deepening an already covered account. Use roundups and '
                     'directories to identify products, then resolve the named product from the citing source. '
                     'Prioritize supplied targets and uncollected publishers. You can start with product names, '
-                    'original posts, or known publisher accounts. Use Reddit, X, Instagram Reels and TikTok '
+                    'official websites, or known publisher accounts. Search for the core task across platforms. '
+                    'Prioritize official sites with Instagram profiles and collect their launches, product '
+                    'carousels and demos. Use Reddit, X, Instagram and TikTok '
                     'where they are productive. Verify the author’s real affiliation before using a post. '
                     'Use an original first-party announcement and independent corroboration to establish '
                     'a founder or product team without requiring a company website.'),
@@ -55,9 +57,17 @@ FINAL_RANKING_SECONDS = 25
 SOCIAL_INDEX_TOOLS = {'search_web', 'search_media_index'}
 
 
-class FiveMinuteLimits(Limits):
-    duration: float = Field(default=300, gt=0, le=300)
+# Outer watchdog allows serialized actor, model and settlement work.
+# The normal stopping conditions are evidence, spend and quota.
+RESEARCH_WINDOW_SECONDS = 40 * (120 + 55 + 35) + 60
+
+
+class DesktopLimits(Limits):
+    duration: float = Field(default=RESEARCH_WINDOW_SECONDS, gt=0, le=RESEARCH_WINDOW_SECONDS)
     model_requests: int = Field(default=40, ge=1, le=40)
+
+
+FiveMinuteLimits = DesktopLimits  # compatibility with existing analysis scripts
 
 
 class FindPublisher(Arguments):
@@ -157,7 +167,7 @@ class SpecializedResearchSession(UnifiedResearchSession):
         self.inference = InferenceBudget(available)
         self.active_sections = ('competitors',) if competitors_only else SECTIONS
         self.inference.active = set(self.active_sections)
-        if isinstance(self.limits,FiveMinuteLimits) and available>=35:
+        if isinstance(self.limits,DesktopLimits) and available>=35:
             self.inference.priority_turns = 5
         self.model_slots = asyncio.Semaphore(2)
         self.worker_usage = {lane:Counter() for lane in (*SECTIONS,'ranking')}
@@ -195,7 +205,7 @@ class SpecializedResearchSession(UnifiedResearchSession):
         if self.native:
             if competitors_only:
                 self.native.lane_floors = {}
-            if isinstance(self.limits, FiveMinuteLimits):
+            if isinstance(self.limits, DesktopLimits):
                 self.native.deadline = self.started+self.limits.duration
             for lane in self.native.lane_floors:
                 self.native.lane_floors[lane] *= 2
@@ -269,13 +279,13 @@ class SpecializedResearchSession(UnifiedResearchSession):
                     raise StopResearch('account_request_limit')
                 wait = getattr(self.model,'minute_wait',lambda:0)()
                 remaining_seconds = self.limits.duration-self.seconds()
-                reserve = FINAL_RANKING_SECONDS if lane != 'ranking' and isinstance(self.limits, FiveMinuteLimits) else 0
+                reserve = FINAL_RANKING_SECONDS if lane != 'ranking' and isinstance(self.limits, DesktopLimits) else 0
                 if wait and wait+.05+reserve >= remaining_seconds:
                     raise StopResearch('local_minute_limit_before_deadline')
                 if wait:
                     await asyncio.sleep(wait+.05)
                     continue
-                if isinstance(self.limits, FiveMinuteLimits) and remaining_seconds <= reserve+1:
+                if isinstance(self.limits, DesktopLimits) and remaining_seconds <= reserve+1:
                     raise StopResearch('final_ranking_window')
                 self.inference.calls[lane] += 1
                 self.requests += 1
@@ -363,7 +373,7 @@ class SpecializedResearchSession(UnifiedResearchSession):
         if self.unusable_social_searches[lane] >= 2:
             state['social_index_feedback'] = 'Two Exa searches returned no usable social post URLs. Use available native search and explore a different circumstance.'
         state['coverage'] = self.coverage(lane)
-        if self.coverage_retries[lane]:
+        if self.coverage_retries[lane] or (matching and state['coverage']['shortfall']):
             state['next_step'] = {
                 'conversations':'Switch source or investigate a different failed workaround in the customer’s own words.',
                 'competitors':'Verify authors of already collected originals before searching another product. Use published evidence, never infer an affiliation from a mention.',
@@ -378,7 +388,7 @@ class SpecializedResearchSession(UnifiedResearchSession):
                 item['reason']=score.get('reason')
         state['delivery_goal'] = ('Aim for at least 15 distinct qualified original posts in this section. '
                                   'Product pages, duplicate posts and unverified leads do not count. '
-                                  'Never pad results. Stop when no productive route remains.')
+                                  'Rotate to another available actor, account or query while short. Never pad results.')
         if lane == 'conversations':
             state['observed_communities'] = sorted(self.communities)[:22]
             state['native_search_feedback'] = ('For X, search 2–4 words a customer might actually type. '
@@ -409,9 +419,14 @@ class SpecializedResearchSession(UnifiedResearchSession):
                 'without a list of device names. Inspect author and product links from relevant launch '
                 'posts to identify additional competitors. Verify attribution before counting a post.')
             sites = []
+            def has_publisher(url):
+                task = self.site_reads.get(url)
+                return (task and task.done() and not task.cancelled() and task.exception() is None
+                        and task.result().get('profiles'))
             pending = sorted(self.product_leads.items(),key=lambda pair: (
                 ('verify_competitor',pair[0]) in self.operations,
                 pair[0] in self.site_errors,
+                not has_publisher(pair[0]),
                 urlsplit(pair[0]).path not in ('','/')))
             for url,row in pending[:10]:
                 task = self.site_reads.get(url)
@@ -488,12 +503,6 @@ class SpecializedResearchSession(UnifiedResearchSession):
                        (product['id'],platform) not in self.publisher_profile_probes and media[platform]['search']=='available'
                        for product in self.products.values() for platform in media):
                 choices.discard('find_publisher')
-            if (len(self.products)>=3 and not self.lane_posts['competitors']
-                    and not self.competitor_post_leads and 'search_competitor_posts' in choices
-                    and self.switch_from.get(lane)!='search_competitor_posts'):
-                # Leave a path to resolve evidence, but don't spend the whole
-                # operation allowance collecting more domains with no posts.
-                choices -= {'search_products','verify_competitor','investigate_competitors'}
             if self.product_search_streak>=2 and choices & {'verify_competitor','resolve_competitor','search_competitor_posts',
                                                           'attribute_competitor_post','publisher_posts'}:
                 choices.discard('search_products')
@@ -562,7 +571,7 @@ class SpecializedResearchSession(UnifiedResearchSession):
         existing = set(self.product_leads) if name=='search_products' else set(self.lane_posts['for_you'])
         outcome = await super().discover(name,arguments)
         if name=='search_products':
-            urls = [url for url in self.product_leads if url not in existing][:4]
+            urls = [url for url in self.product_leads if url not in existing][:8]
             await self.prepare_sites(urls)
         else:
             candidates = [key for key in self.lane_posts['for_you'] if key not in existing]
@@ -589,7 +598,7 @@ class SpecializedResearchSession(UnifiedResearchSession):
 
     def available_publisher_posts(self,product):
         available = []
-        for platform in sorted(PUBLISHER_CAPS,key=PUBLISHER_CAPS.get):
+        for platform in sorted(PUBLISHER_CAPS,key=lambda p:(p!='Instagram',PUBLISHER_CAPS[p])):
             if not product['profiles'].get(platform):
                 continue
             status = (self.sources.competitor_status(platform) if hasattr(self.sources,'competitor_status')
@@ -605,6 +614,10 @@ class SpecializedResearchSession(UnifiedResearchSession):
         for platform,account in self.available_publisher_posts(self.products[product_id])[:2]:
             args = PublisherSearch(competitor_id=product_id,platform=platform,handle=account['handle'],purpose=purpose)
             result = await self.execute('publisher_posts',args.model_dump_json())
+            if isinstance(self.limits,DesktopLimits) and result.get('unique_added'):
+                await self.await_scores('competitors')
+                if not self.needs_more_evidence('competitors'):
+                    return
             if result.get('error') in {'tool_call_limit','apify: experiment_reservation_limit','apify: existing_budget_limit'}:
                 return
 
@@ -1001,7 +1014,7 @@ class SpecializedResearchSession(UnifiedResearchSession):
     async def alternate_media(self,raw,result):
         # The model supplies both search terms. Execute the alternate through
         # the normal dispatcher so it has its own trace, limits and receipt.
-        if result.get('error') in REPEAT_ERRORS or result.get('unique_added',0)>=MIN_ORIGINALS:
+        if result.get('error') in REPEAT_ERRORS:
             return None
         try:
             plan=MediaPlan.model_validate_json(raw)
@@ -1011,7 +1024,7 @@ class SpecializedResearchSession(UnifiedResearchSession):
             return None
         if result.get('error') and result['error'] not in {
                 'apify: mcp_preflight','apify: mcp_dataset_unavailable','apify: incomplete_actor_execution',
-                'apify: run_failed','apify: pending_actor_reservation','TimeoutError'}:
+                'apify: run_failed','apify: mcp_start_uncertain','apify: pending_actor_reservation','TimeoutError'}:
             return None
         mode='hashtag' if plan.mode=='keyword' else 'keyword'
         action='search' if mode=='hashtag' else 'keyword'
@@ -1098,17 +1111,17 @@ class SpecializedResearchSession(UnifiedResearchSession):
     async def await_scores(self,lane):
         # If pending originals could meet the target, give the ranker a chance
         # to score them before deciding whether to buy another search.
-        if not isinstance(self.limits,FiveMinuteLimits):
+        if not isinstance(self.limits,DesktopLimits):
             return
         remaining=self.limits.duration-self.seconds()-FINAL_RANKING_SECONDS
         if remaining<=0 or not self.inference.available('ranking'):
             return
         updated=self.scores_updated[lane]
         try:
-            async with asyncio.timeout(min(12,remaining)):
+            async with asyncio.timeout(min(self.limits.model_seconds+5,remaining)):
                 while True:
                     counts=self.coverage(lane)
-                    if not 0 < counts['shortfall'] <= counts['unranked_originals']:
+                    if not self.inference.available('ranking') or not 0 < counts['shortfall'] <= counts['unranked_originals']:
                         return
                     updated.clear()
                     self.rank_event.set()
@@ -1117,9 +1130,8 @@ class SpecializedResearchSession(UnifiedResearchSession):
             return
 
     def needs_more_evidence(self,lane):
-        # Only the full desktop workflow gets a bounded second pass. Each turn
-        # still uses the shared request, provider, operation and time limits.
-        if (not isinstance(self.limits,FiveMinuteLimits) or self.coverage_retries[lane]>=2
+        # Route changes share the same ledger and model allowance.
+        if (not isinstance(self.limits,DesktopLimits) or self.tool_calls_used()>=self.limits.tool_calls
                 or self.limits.duration-self.seconds()<=FINAL_RANKING_SECONDS+15
                 or self.inference.available(lane) is not True or self.requests_left()<=1):
             return False
@@ -1131,6 +1143,8 @@ class SpecializedResearchSession(UnifiedResearchSession):
 
     async def work(self,lane):
         stale_turns = 0
+        empty_submissions = 0
+        stalled_calls = set()
         upstream_retry = True
         try:
             while not self.fatal:
@@ -1146,7 +1160,7 @@ class SpecializedResearchSession(UnifiedResearchSession):
                 except ProviderFailure as error:
                     if (not upstream_retry or error.provider != 'openrouter'
                             or error.status not in {'http_502','http_503','http_504','TimeoutError','ReadTimeout'}
-                            or (isinstance(self.limits,FiveMinuteLimits) and
+                            or (isinstance(self.limits,DesktopLimits) and
                                 self.limits.duration-self.seconds()<=FINAL_RANKING_SECONDS+10)):
                         raise
                     upstream_retry = False
@@ -1155,7 +1169,7 @@ class SpecializedResearchSession(UnifiedResearchSession):
                 exposed = {item['function']['name'] for item in tools}
                 outcomes = []
                 retry_coverage = False
-                batch_limit=3 if isinstance(self.limits,FiveMinuteLimits) else 8
+                batch_limit=3 if isinstance(self.limits,DesktopLimits) else 8
                 for call in (reply.get('tool_calls') or [])[:batch_limit]:
                     if not isinstance(call,dict) or not isinstance(function := call.get('function'),dict):
                         continue
@@ -1164,6 +1178,10 @@ class SpecializedResearchSession(UnifiedResearchSession):
                         await self.await_scores(lane)
                         if not self.needs_more_evidence(lane):
                             return 'submitted'
+                        # Do not loop forever if the model refuses to take any action.
+                        empty_submissions = 0 if outcomes else empty_submissions+1
+                        if empty_submissions>=3:
+                            return 'no_strategy_progress'
                         self.coverage_retries[lane]+=1
                         retry_coverage=True
                         outcomes.append({'tool':name,'error':'insufficient_evidence_try_another_route'})
@@ -1171,13 +1189,14 @@ class SpecializedResearchSession(UnifiedResearchSession):
                     if name not in exposed:
                         outcomes.append({'tool':name,'error':'tool_unavailable'})
                         continue
+                    empty_submissions=0
                     result = await self.execute(name,function.get('arguments'))
                     outcomes.append({'tool':name,'error':result.get('error'),
                                      'added':result.get('unique_added',result.get('returned'))})
                     # Revisit newly found originals before buying another
                     # competitor search. The current plan cannot see them yet.
                     if (name=='search_competitor_posts' and result.get('unique_added')
-                            and isinstance(self.limits,FiveMinuteLimits)):
+                            and isinstance(self.limits,DesktopLimits)):
                         self.switch_from[lane]='search_competitor_posts'
                         self.route_feedback[lane]={'last_tool':name,
                             'action':'Inspect the new launches now. Resolve the actual products mentioned, '
@@ -1191,7 +1210,7 @@ class SpecializedResearchSession(UnifiedResearchSession):
                                              'added':fallback.get('unique_added',0)})
                     # Replan as soon as a route breaks. The remaining batch was
                     # proposed before the model could see this failure.
-                    if (isinstance(self.limits,FiveMinuteLimits)
+                    if (isinstance(self.limits,DesktopLimits)
                             and (result.get('error') or result.get('unique_added')==0)):
                         if name in {'search_x','search_reddit','explore_reddit_community','search_web',
                                     'search_media_index','publisher_posts','search_competitor_posts'}:
@@ -1207,21 +1226,26 @@ class SpecializedResearchSession(UnifiedResearchSession):
                 if retry_coverage:
                     continue
                 progressed = any(not result['error'] and result['added'] != 0 for result in outcomes)
-                stale_turns = 0 if progressed else stale_turns+1
+                if progressed:
+                    stalled_calls.clear()
+                    stale_turns = 0
+                else:
+                    # Ignore the provider's changing tool-call IDs.
+                    signature=tuple(json.dumps(f.get('function'),sort_keys=True)
+                                    for f in reply.get('tool_calls') or [] if isinstance(f,dict))
+                    stale_turns = stale_turns+1 if signature in stalled_calls else 0
+                    stalled_calls.add(signature)
                 if stale_turns >= 3:
                     # A fully ranked, qualifying section can finish normally
                     # even when the model repeats its last search. Never convert
                     # a deadline, interruption or a failed provider into success.
                     counts=self.coverage(lane)
-                    if (isinstance(self.limits,FiveMinuteLimits) and not self.fatal
+                    if (isinstance(self.limits,DesktopLimits) and not self.fatal
                             and not counts['shortfall'] and not counts['unranked_originals']
                             and outcomes and all(o.get('error') in REPEAT_ERRORS or
                                 (not o.get('error') and o.get('added')==0) for o in outcomes)):
                         return 'submitted'
-                    if not self.needs_more_evidence(lane):
-                        return 'no_strategy_progress'
-                    self.coverage_retries[lane]+=1
-                    stale_turns=0
+                    return 'no_strategy_progress'
             return self.fatal
         except (StopResearch,ProviderFailure) as error:
             return str(error)
@@ -1286,7 +1310,10 @@ class SpecializedResearchSession(UnifiedResearchSession):
                 await self.inference.changed.wait()
                 continue
             lane,q = min(ready,key=lambda item:(ranked_batches[item[0]],item[1][0][0]))
-            batch = [q.popleft()[1] for _ in range(min(BATCH_SIZE,len(q)))]
+            # Retry missing IDs in smaller groups, without any new acquisition.
+            retrying = (lane,q[0][1]['id']) in self.rank_retries
+            size = BATCH_SIZE//2 if retrying else BATCH_SIZE
+            batch = [q.popleft()[1] for _ in range(min(size,len(q)))]
             if lane=='competitors':
                 batch = with_competitive_relationships(batch,self.products.values())
             timestamp = self.seconds()
@@ -1297,7 +1324,9 @@ class SpecializedResearchSession(UnifiedResearchSession):
                 ranking,usage = await rank_batch(inference,self.project,lane,batch)
                 self.ranking[lane].update(ranking)
                 self.route_ranked(lane,batch,ranking)
-                event.update(ranked=len(ranking),usage=usage)
+                event.update(ranked=len(ranking),missing=len(batch)-len(ranking),usage=usage)
+                if not ranking:
+                    event['error']='no_valid_ranking_ids'
                 if ranking and self.on_progress:
                     self.ranking_revision[lane] += 1
                     self.on_progress({'section':lane,'at_seconds':round(self.seconds(),3),
@@ -1310,7 +1339,7 @@ class SpecializedResearchSession(UnifiedResearchSession):
                 self.rank_batches.append(event)
                 self.scores_updated[lane].set()
                 # Retry missing scores once, never refetch the publications.
-                if isinstance(self.limits,FiveMinuteLimits) and not self.fatal:
+                if isinstance(self.limits,DesktopLimits) and not self.fatal:
                     for row in batch:
                         key=(lane,row['id'])
                         if row['id'] not in self.ranking[lane] and key not in self.rank_retries:

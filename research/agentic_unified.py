@@ -9,7 +9,7 @@ from urllib.parse import urlsplit
 
 from pydantic import Field, StringConstraints, model_validator
 
-from agentic_competitors import publisher_marketing, video_original
+from agentic_competitors import publisher_marketing, publisher_original, video_original
 from agentic_intent import Purpose, lead_identifier
 from agentic_providers import ProviderFailure, original_key
 from agentic_research import Arguments, PARALLEL_SEARCHES, Query, RedditSearch, tool
@@ -78,13 +78,13 @@ class PublisherSearch(Arguments):
     platform: PublisherPlatform
     handle: Identity
     purpose: Purpose
-    limit: int = Field(default=12, ge=1, le=20)
+    limit: int = Field(default=20, ge=1, le=20)
 
 
 class MediaSearch(IndexSearch):
     platform: Platform
     mode: Literal['phrase', 'hashtag', 'keyword']
-    limit: int = Field(default=12, ge=1, le=20)
+    limit: int = Field(default=20, ge=1, le=20)
 
 
 class MediaLookup(Arguments):
@@ -316,6 +316,8 @@ class UnifiedResearchSession(UnfilteredResearchSession):
 
     def link_media(self, lane, key, event):
         row = self.media_records[key]
+        if lane=='for_you' and row['original'] and not video_original(row['original']):
+            return
         evidence = self.lane_posts[lane].setdefault(key, [])
         if event not in evidence:
             evidence.append(event)
@@ -333,6 +335,9 @@ class UnifiedResearchSession(UnfilteredResearchSession):
         if original is not None and row['original'] is None:
             row['original'] = original
             row['retrieval_status'] = 'verified_original'
+            if not video_original(original):
+                self.lane_posts['for_you'].pop(key,None)
+                row['sections'].pop('for_you',None)
         self.link_media(lane, key, event)
         return row
 
@@ -464,7 +469,7 @@ class UnifiedResearchSession(UnfilteredResearchSession):
             if not publication_is_verified(original.get('published_at'), days=MEDIA_DAYS[lane]):
                 exclusions['unverified_or_stale_date'] += 1
                 continue
-            if not video_original(original):
+            if not (publisher_original(original) if publisher else video_original(original)):
                 exclusions['unsupported_publication_format'] += 1
                 continue
             if publisher and not publisher_marketing(original,self.products[arguments.competitor_id],publisher):
@@ -521,6 +526,8 @@ class UnifiedResearchSession(UnfilteredResearchSession):
         reused = []
         for key,url in requested.items():
             if self.media_records[key]['original']:
+                if not video_original(self.media_records[key]['original']):
+                    continue
                 self.link_media('for_you',key,event)
                 reused.append(self.media_records[key]['id'])
             elif key not in self.attempted_media:
@@ -579,7 +586,7 @@ class UnifiedResearchSession(UnfilteredResearchSession):
         if name == 'reuse_for_you':
             key = next((k for k,row in self.media_records.items() if row['id'] == arguments.id),None)
             original = self.media_records.get(key,{}).get('original')
-            if not original or not original['evidence'].get('engagement_verified') or not publication_is_verified(
+            if not original or not video_original(original) or not original['evidence'].get('engagement_verified') or not publication_is_verified(
                     original.get('published_at'),days=MEDIA_DAYS['for_you']):
                 return {'error':'destination_evidence_unavailable'}
             self.once('reuse_for_you',key)
