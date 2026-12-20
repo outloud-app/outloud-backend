@@ -15,7 +15,7 @@ from agentic_competitors import (DOMAINS, PUBLISHER_CAPS, add_account, mentions_
 from agentic_ranking import BATCH_SIZE, media_attention, rank_batch, ranked_ids, rank_payload, with_competitive_relationships
 from agentic_research import Arguments, Limits, StopResearch, tool
 from agentic_unfiltered import SEARCH_INSTRUCTIONS
-from agentic_unified import (SECTIONS, CompetitorSite, Identity, IndexSearch, MediaLookup,
+from agentic_unified import (SECTIONS, CompetitorSite, Identity, IndexSearch, MediaLookup, MediaSearch,
                             Platform, PublisherPlatform, PublisherSearch, UnifiedResearchSession, URL)
 from agentic_unified_sources import MEDIA_CAPS, media_key, product_name_matches, website_url
 from agentic_intent import Purpose, lead_identifier
@@ -76,6 +76,11 @@ class ResolveCompetitor(Arguments):
     supplied_id: Identity | None = None
     relation: Literal['direct','substitute']
     purpose: Purpose
+
+
+class MediaPlan(MediaSearch):
+    alternate: str | None = Field(default=None, max_length=120,
+        description='Instagram only. Pair a keyword with a specific #hashtag, or a hashtag with a 2–8 word keyword phrase. Used only if the first actor fails or yields too few usable originals.')
 
 
 class CompetitorPostSearch(IndexSearch):
@@ -144,6 +149,9 @@ class SpecializedResearchSession(UnifiedResearchSession):
             'Use an observed original and independent corroboration to establish the competing product and publisher affiliation.')
         for name in ('search_competitor_posts','attribute_competitor_post'):
             self.names.append(tool(name,*self.definitions[name]))
+        self.definitions['search_media'] = (MediaPlan, self.definitions['search_media'][1])
+        self.names = [tool('search_media',*self.definitions['search_media'])
+                      if item['function']['name']=='search_media' else item for item in self.names]
         self.by_name = {definition['function']['name']:definition for definition in self.names}
         available = self.limits.model_requests if model is None else min(self.limits.model_requests,model.remaining())
         self.inference = InferenceBudget(available)
@@ -156,6 +164,10 @@ class SpecializedResearchSession(UnifiedResearchSession):
         self.worker_state = {}
         self.coverage_retries = Counter()
         self.rotate_from_x = False
+        self.route_feedback = {}
+        self.switch_from = {}
+        self.repeated_posts = {}
+        self.crossposts = {}
         self.rank_retries = set()
         self.scores_updated = {lane:asyncio.Event() for lane in SECTIONS}
         self.worker_last = {lane:[] for lane in SECTIONS}
@@ -195,9 +207,39 @@ class SpecializedResearchSession(UnifiedResearchSession):
             return 'competitors'
         return UnifiedResearchSession.lane_for(name)
 
+    def collect(self,sources,**kwargs):
+        before=len(self.crossposts)
+        result=super().collect(sources,**kwargs)
+        if len(self.crossposts)>before:
+            count=len(self.crossposts)-before
+            result['exclusions']['crossposts']=count
+            result['source_ids']=[key for key in result['source_ids'] if key not in self.crossposts]
+            result['unique_added']=max(0,result['unique_added']-count)
+        return result
+
+    def attach_original(self,entry,original,status):
+        # Reddit crossposts can have different URLs and trailing edits. Require
+        # the same author plus either a shared title and opening, or a long
+        # post reproduced in full under a different title.
+        if original.get('platform')=='Reddit':
+            author=(original.get('author') or '').strip().casefold()
+            title=' '.join((original.get('title') or '').casefold().split())
+            body=' '.join((original.get('summary') or '').casefold().split())
+            if author not in {'','deleted','[deleted]','unknown'} and title and len(body)>=160:
+                group=self.repeated_posts.setdefault((author,body[:160]),{})
+                for first,(old_title,old_body) in group.items():
+                    copied=min(len(body),len(old_body))>=320 and (
+                        body.startswith(old_body) or old_body.startswith(body))
+                    if first!=entry['id'] and (title==old_title or copied):
+                        self.crossposts[entry['id']]=first
+                        entry['retrieval_status']='crosspost'
+                        return
+                group[entry['id']]=(title,body)
+        super().attach_original(entry,original,status)
+
     def rows_for(self, lane):
         if lane == 'conversations':
-            return [row for row in self.entries.values() if row['retrieval_status'] != 'stale_original']
+            return [row for row in self.entries.values() if row['retrieval_status'] not in {'stale_original','crosspost'}]
         return [self.media_records[key] for key in self.lane_posts[lane]]
 
     def progress(self, lane, entry=None):
@@ -327,6 +369,13 @@ class SpecializedResearchSession(UnifiedResearchSession):
                 'competitors':'Verify authors of already collected originals before searching another product. Use published evidence, never infer an affiliation from a mention.',
                 'for_you':'Try a different audience task or creative format. Skip broad hashtags and overlapping keywords.'
             }[lane]
+        state['route_feedback']=self.route_feedback.get(lane)
+        # Make the last search's actual relevance visible to the planner, not
+        # just how many URLs were returned. Include weak matches for contrast.
+        for item in for_context:
+            if score:=self.ranking[lane].get(item['id']):
+                item['score']=score.get('score')
+                item['reason']=score.get('reason')
         state['delivery_goal'] = ('Aim for at least 15 distinct qualified original posts in this section. '
                                   'Product pages, duplicate posts and unverified leads do not count. '
                                   'Never pad results. Stop when no productive route remains.')
@@ -338,6 +387,8 @@ class SpecializedResearchSession(UnifiedResearchSession):
                                                'problem. A successful crawl can still return loosely matched posts. '
                                                'Use the observed titles to change the circumstance or scope.')
         elif lane == 'for_you':
+            state['native_plan'] = ('Supply an alternate search for the other Instagram actor. Use a short '
+                                    'activity phrase and a real community hashtag. Avoid product feature lists.')
             measurements = {}
             for row in rows:
                 if row['original']:
@@ -351,6 +402,9 @@ class SpecializedResearchSession(UnifiedResearchSession):
                 for (platform,basis),items in measurements.items()]
         elif lane == 'competitors':
             state['publisher_search_feedback'] = (
+                'If verified accounts return no posts, search native Reddit or X for first-party launches. '
+                'Keep the original URL and verify the author through a second source. Finding more sites '
+                'alone does not address a shortage of attributable posts. '
                 'Use a verified publisher when known. Otherwise search the distinctive product name '
                 'without a list of device names. Inspect author and product links from relevant launch '
                 'posts to identify additional competitors. Verify attribution before counting a post.')
@@ -381,7 +435,10 @@ class SpecializedResearchSession(UnifiedResearchSession):
             state['verified_competitors'] = [{**p,'description':p['description'][:150],
                                                'publisher_collections':list(self.publisher_outcomes.get(p['id'],{}).values())}
                                               for p in list(self.products.values())[-8:]]
-        instructions = (OBJECTIVES[lane]+' Work only on this section. Choose tools from your available routes. '
+        instructions = (OBJECTIVES[lane]+
+                        ' Choose independent searches rooted in the brief. For native discovery request up to 20 '
+                        'originals per search. Try a different available actor after a failure or weak results. '
+                        'Use at most three calls per turn and adapt to their results.'+' Work only on this section. Choose tools from your available routes. '
                         'If a search repeats or contributes no new evidence, investigate a materially different '
                         'customer circumstance, provider, or research step. Rearranging words, changing limits, and '
                         'paraphrasing the same need do not count. Use native search when Exa reports zero raw social '
@@ -396,6 +453,10 @@ class SpecializedResearchSession(UnifiedResearchSession):
                 and MEMO23_ACTOR not in self.native.paused and not self.rotate_from_x):
             choices.add('search_x')
         caps = self.sources.capabilities()
+        if lane=='conversations' and self.native:
+            from apify_mcp import REDDIT
+            if REDDIT in self.native.paused:
+                choices -= {'search_reddit','explore_reddit_community'}
         if self.exa_unavailable(lane):
             choices -= {'search_web','search_products','search_media_index','resolve_competitor'}
             if lane=='competitors' and 'available' not in caps.get('competitor_publishers',{}).values():
@@ -427,11 +488,24 @@ class SpecializedResearchSession(UnifiedResearchSession):
                        (product['id'],platform) not in self.publisher_profile_probes and media[platform]['search']=='available'
                        for product in self.products.values() for platform in media):
                 choices.discard('find_publisher')
+            if (len(self.products)>=3 and not self.lane_posts['competitors']
+                    and not self.competitor_post_leads and 'search_competitor_posts' in choices
+                    and self.switch_from.get(lane)!='search_competitor_posts'):
+                # Leave a path to resolve evidence, but don't spend the whole
+                # operation allowance collecting more domains with no posts.
+                choices -= {'search_products','verify_competitor','investigate_competitors'}
             if self.product_search_streak>=2 and choices & {'verify_competitor','resolve_competitor','search_competitor_posts',
                                                           'attribute_competitor_post','publisher_posts'}:
                 choices.discard('search_products')
         elif not self.communities:
             choices.discard('explore_reddit_community')
+        # Temporarily withdraw a failed route only when another search is
+        # available. One different attempt reopens it, including after zero X hits.
+        failed=self.switch_from.get(lane)
+        if failed and choices & ({'search_x','search_reddit','explore_reddit_community',
+                                 'search_web','search_media','search_media_index',
+                                 'publisher_posts','search_competitor_posts'}-{failed}):
+            choices.discard(failed)
         alternatives = (choices-{'search_web','search_products','search_media_index','search_reddit'})
         repeated = {item['tool'] for item in self.worker_last[lane] if item['error'] in REPEAT_ERRORS}
         if repeated and alternatives-repeated:
@@ -456,9 +530,9 @@ class SpecializedResearchSession(UnifiedResearchSession):
         if name=='search_x' and self.rotate_from_x:
             return {'error':'empty_x_search_try_another_source'}
         outcome = await super().execute(name,raw_arguments,trigger=trigger)
-        if name=='search_x' and outcome.get('unique_added')==0 and not outcome.get('error'):
+        if name=='search_x' and (outcome.get('unique_added')==0 or outcome.get('error')):
             self.rotate_from_x=True
-        elif name in ('search_reddit','explore_reddit_community','search_web') and not outcome.get('error'):
+        elif name in ('search_reddit','explore_reddit_community','search_web') and outcome.get('error') not in REPEAT_ERRORS:
             self.rotate_from_x=False
         if lane=='competitors':
             if name=='search_products' and 'executed_query' in outcome:
@@ -891,6 +965,12 @@ class SpecializedResearchSession(UnifiedResearchSession):
         # Only shorten to a specific phrase already present in the requested search.
         if name!='search_competitor_posts':
             matches=[phrase for phrase in matches if len(phrase.split())>=2]
+        if name=='search_competitor_posts':
+            # A project keyword that also happens to be a product (e.g. Focus)
+            # must not replace an entire category query.
+            matches=[m for m in matches if m.casefold() not in
+                     {keyword.casefold() for keyword in self.project.get('keywords',[])}
+                     and (len(m.split())>1 or m in words and m[0].isupper())]
         if len(matches)==1:
             return matches[0]
         if name=='search_x' and not matches and len(words)>6:
@@ -912,6 +992,41 @@ class SpecializedResearchSession(UnifiedResearchSession):
             if phrases:
                 return max(phrases,key=lambda item:item[:2])[2]
         return query
+
+    async def media_search(self,arguments):
+        if arguments.platform=='Instagram' and arguments.mode=='hashtag':
+            arguments=arguments.model_copy(update={'query':'#'+arguments.query.lstrip('#')})
+        return await super().media_search(arguments)
+
+    async def alternate_media(self,raw,result):
+        # The model supplies both search terms. Execute the alternate through
+        # the normal dispatcher so it has its own trace, limits and receipt.
+        if result.get('error') in REPEAT_ERRORS or result.get('unique_added',0)>=MIN_ORIGINALS:
+            return None
+        try:
+            plan=MediaPlan.model_validate_json(raw)
+        except (ValueError,TypeError):
+            return None
+        if plan.platform!='Instagram' or not plan.alternate or plan.mode not in {'keyword','hashtag'}:
+            return None
+        if result.get('error') and result['error'] not in {
+                'apify: mcp_preflight','apify: mcp_dataset_unavailable','apify: incomplete_actor_execution',
+                'apify: run_failed','apify: pending_actor_reservation','TimeoutError'}:
+            return None
+        mode='hashtag' if plan.mode=='keyword' else 'keyword'
+        action='search' if mode=='hashtag' else 'keyword'
+        if self.sources.media_status('Instagram',action)!='available':
+            return None
+        query=plan.alternate.strip()
+        if mode=='hashtag' and not re.fullmatch(r'#?[A-Za-z][A-Za-z0-9_]{2,49}',query):
+            return None
+        if mode=='keyword' and not 2<=len(query.split())<=8:
+            return None
+        await self.await_scores('for_you')
+        if not self.needs_more_evidence('for_you'):
+            return None
+        fallback=plan.model_copy(update={'query':query,'mode':mode,'alternate':None})
+        return await self.execute('search_media',fallback.model_dump_json())
 
     async def dispatch_section(self,name,arguments):
         if name in ('search_reddit','search_x') or (name=='search_competitor_posts'
@@ -1029,7 +1144,10 @@ class SpecializedResearchSession(UnifiedResearchSession):
                 try:
                     reply = await self.infer(lane,self.worker_prompt(lane),tools)
                 except ProviderFailure as error:
-                    if not upstream_retry or error.provider != 'openrouter' or error.status not in {'http_502','http_503','http_504'}:
+                    if (not upstream_retry or error.provider != 'openrouter'
+                            or error.status not in {'http_502','http_503','http_504','TimeoutError','ReadTimeout'}
+                            or (isinstance(self.limits,FiveMinuteLimits) and
+                                self.limits.duration-self.seconds()<=FINAL_RANKING_SECONDS+10)):
                         raise
                     upstream_retry = False
                     await asyncio.sleep(0.5)
@@ -1037,7 +1155,8 @@ class SpecializedResearchSession(UnifiedResearchSession):
                 exposed = {item['function']['name'] for item in tools}
                 outcomes = []
                 retry_coverage = False
-                for call in (reply.get('tool_calls') or [])[:8]:
+                batch_limit=3 if isinstance(self.limits,FiveMinuteLimits) else 8
+                for call in (reply.get('tool_calls') or [])[:batch_limit]:
                     if not isinstance(call,dict) or not isinstance(function := call.get('function'),dict):
                         continue
                     name = function.get('name')
@@ -1055,13 +1174,54 @@ class SpecializedResearchSession(UnifiedResearchSession):
                     result = await self.execute(name,function.get('arguments'))
                     outcomes.append({'tool':name,'error':result.get('error'),
                                      'added':result.get('unique_added',result.get('returned'))})
+                    # Revisit newly found originals before buying another
+                    # competitor search. The current plan cannot see them yet.
+                    if (name=='search_competitor_posts' and result.get('unique_added')
+                            and isinstance(self.limits,FiveMinuteLimits)):
+                        self.switch_from[lane]='search_competitor_posts'
+                        self.route_feedback[lane]={'last_tool':name,
+                            'action':'Inspect the new launches now. Resolve the actual products mentioned, '
+                                     'then verify the publisher from independently observed evidence.'}
+                        break
+                    if name=='search_media':
+                        fallback=await self.alternate_media(function.get('arguments'),result)
+                        if fallback is not None:
+                            result=fallback
+                            outcomes.append({'tool':name,'error':fallback.get('error'),
+                                             'added':fallback.get('unique_added',0)})
+                    # Replan as soon as a route breaks. The remaining batch was
+                    # proposed before the model could see this failure.
+                    if (isinstance(self.limits,FiveMinuteLimits)
+                            and (result.get('error') or result.get('unique_added')==0)):
+                        if name in {'search_x','search_reddit','explore_reddit_community','search_web',
+                                    'search_media_index','publisher_posts','search_competitor_posts'}:
+                            self.switch_from[lane]=name
+                        else:
+                            self.switch_from.pop(lane,None)
+                        self.route_feedback[lane]={'last_tool':name,'reason':result.get('error') or 'empty',
+                            'action':'Switch actor, source or scope now. Do not repeat the failed batch.'}
+                        break
+                    self.switch_from.pop(lane,None)
+                    self.route_feedback.pop(lane,None)
                 self.worker_last[lane] = outcomes
                 if retry_coverage:
                     continue
                 progressed = any(not result['error'] and result['added'] != 0 for result in outcomes)
                 stale_turns = 0 if progressed else stale_turns+1
                 if stale_turns >= 3:
-                    return 'no_strategy_progress'
+                    # A fully ranked, qualifying section can finish normally
+                    # even when the model repeats its last search. Never convert
+                    # a deadline, interruption or a failed provider into success.
+                    counts=self.coverage(lane)
+                    if (isinstance(self.limits,FiveMinuteLimits) and not self.fatal
+                            and not counts['shortfall'] and not counts['unranked_originals']
+                            and outcomes and all(o.get('error') in REPEAT_ERRORS or
+                                (not o.get('error') and o.get('added')==0) for o in outcomes)):
+                        return 'submitted'
+                    if not self.needs_more_evidence(lane):
+                        return 'no_strategy_progress'
+                    self.coverage_retries[lane]+=1
+                    stale_turns=0
             return self.fatal
         except (StopResearch,ProviderFailure) as error:
             return str(error)
@@ -1203,7 +1363,7 @@ class SpecializedResearchSession(UnifiedResearchSession):
 
     async def run(self):
         result = await super().run()
-        return {**result,'ranking_requests':self.inference.calls['ranking'],
+        return {**result,'crossposts':self.crossposts,'ranking_requests':self.inference.calls['ranking'],
                 'ranking_usage':dict(self.worker_usage['ranking']),'ranking_batches':self.rank_batches,
                 'automatic_media_batches':self.automatic_media_batches,
                 'shared_direct_lookups_avoided':len(self.media_reuse|self.competitor_reused),

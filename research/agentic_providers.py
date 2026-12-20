@@ -1,6 +1,6 @@
 """Free, read-only provider adapters for the local Conversations experiment."""
 import asyncio
-from contextlib import closing
+from contextlib import closing, nullcontext
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 import hashlib
@@ -617,6 +617,8 @@ class ApifyPrepaidSearch:
         self.competitor_actor_operations = []
         self.slots = asyncio.Semaphore(1)
         self.start_lock = asyncio.Lock()
+        self.actor_locks = {}
+        self.mcp_schema_verified = False
         self.monthly_ceiling = None
         self.verified_x_adapter = None
         self.experimental_x_only = False
@@ -720,7 +722,14 @@ class ApifyPrepaidSearch:
             raise ProviderFailure('apify', 'experiment_reservation_limit')
         try:
             apify_mcp.check_pending(budget_path(),actor)
-            via_mcp = await apify_mcp.route(self.headers,actor,payload,limit,cap,seconds)
+        except ValueError:
+            raise ProviderFailure('apify','pending_actor_reservation') from None
+        try:
+            via_mcp = await apify_mcp.route(self.headers,actor,payload,limit,cap,seconds,
+                                             schema_verified=self.mcp_schema_verified)
+            self.mcp_schema_verified = via_mcp
+        except ValueError:
+            raise ProviderFailure('apify','mcp_invalid_options_or_schema') from None
         except Exception:
             raise ProviderFailure('apify','mcp_preflight') from None
         if via_mcp or self.unfiltered:
@@ -783,7 +792,11 @@ class ApifyPrepaidSearch:
 
     async def run_dataset(self, actor, purpose, cap, payload, limit, platform, *, lane='conversations'):
         seconds = (self.reddit_actor_seconds or self.actor_seconds) if platform=='Reddit' else self.actor_seconds
-        async with self.slots, asyncio.timeout(NATIVE_TIMEOUT):
+        # Same-actor operations share a ledger guard. Queue them before taking
+        # a global slot so an unrelated actor can still make progress.
+        lock = (nullcontext() if os.getenv('OUTLOUD_APIFY_TRANSPORT')=='direct'
+                else self.actor_locks.setdefault(actor,asyncio.Lock()))
+        async with lock, self.slots, asyncio.timeout(NATIVE_TIMEOUT):
             async with self.start_lock:
                 run, run_id, dataset_id, via_mcp = await self.start_dataset(actor,purpose,cap,payload,limit,lane,seconds)
             async with asyncio.timeout(seconds+5):
@@ -808,7 +821,8 @@ class ApifyPrepaidSearch:
                 try:
                     rows=await apify_mcp.items(self.headers,budget_path(),run,limit)
                 except Exception as error:
-                    self.paused[actor]='mcp_dataset_unavailable'
+                    # The run is settled. Isolate malformed or unavailable data
+                    # to this dataset, without disabling other searches.
                     raise ProviderFailure('apify','mcp_dataset_unavailable') from error
             else:
                 response = await self.request('GET', '/datasets/'+dataset_id+'/items', seconds=6,

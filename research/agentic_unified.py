@@ -238,7 +238,7 @@ class UnifiedResearchSession(UnfilteredResearchSession):
     def section_state(self, lane):
         rows = (self.entries.values() if lane == 'conversations'
                 else (self.media_records[key] for key in self.lane_posts[lane]))
-        delivered = [row for row in rows if row.get('retrieval_status') != 'stale_original']
+        delivered = [row for row in rows if row.get('retrieval_status') not in {'stale_original','crosspost'}]
         state = {'distinct':len(delivered), 'verified_originals':sum(row['original'] is not None for row in delivered),
                  'first_result_seconds':self.lane_first.get(lane),
                  'first_original_seconds':self.lane_first_original.get(lane),

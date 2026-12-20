@@ -592,3 +592,99 @@ def test_mcp_transport_retries_only_reads(monkeypatch,tool,expected):
     else:
         assert asyncio.run(m.call({},tool,{}))=={'items':[]}
     assert calls==[tool]*expected
+
+
+def test_mcp_read_recovers_at_failed_offset_without_another_start(tmp_path,monkeypatch):
+    path=tmp_path/'ledger'
+    with sqlite3.connect(path) as db:
+        db.execute('CREATE TABLE mcp_requests(run_id TEXT,dataset TEXT,status TEXT,build TEXT,reservation TEXT)')
+        db.execute("INSERT INTO mcp_requests VALUES('paid','out','accepted',NULL,'hold')")
+    calls=[]
+    async def read(headers,name,args):
+        assert name==m.READ
+        start,size=args['offset'],args['limit']
+        calls.append((start,size))
+        if start==10 and size>1:
+            raise m.ToolRejected('response too large')
+        return dict(datasetId='out',offset=start,items=list(range(12))[start:start+size],totalItemCount=12)
+    monkeypatch.setattr(m,'call',read)
+    run=dict(id='paid',defaultDatasetId='out',status='SUCCEEDED')
+    assert asyncio.run(m.items({},path,run,12))==list(range(12))
+    assert calls==[(0,10),(10,2),(10,1),(11,1)]
+
+
+def test_verified_mcp_session_still_checks_every_payload(monkeypatch):
+    monkeypatch.setenv('OUTLOUD_APIFY_TRANSPORT','mcp')
+    async def unexpected(*args):
+        pytest.fail('schema already checked for this session')
+    monkeypatch.setattr(m,'preflight',unexpected)
+    payload={'startUrls':['https://x.com/example/status/1234']}
+    assert asyncio.run(m.route({},m.X,payload,1,.03,32,schema_verified=True))
+    with pytest.raises(ValueError):
+        asyncio.run(m.route({},m.X,{**payload,'unsafe':True},1,.03,32,schema_verified=True))
+
+
+def test_mcp_actor_queue_and_read_isolation(monkeypatch):
+    from agentic_providers import ApifyPrepaidSearch,ProviderFailure
+    import httpx
+    from decimal import Decimal
+
+    monkeypatch.setenv('OUTLOUD_APIFY_TRANSPORT','mcp')
+    calls=[]
+    async def preflight(headers):
+        calls.append('schema')
+    async def invoke(headers,name,args):
+        if name==m.START:
+            calls.append('start')
+            return {'runId':'run'+str(calls.count('start'))}
+        calls.append('read')
+        if args['datasetId']=='run1data':
+            raise m.ToolRejected('unavailable')
+        return dict(datasetId=args['datasetId'],offset=0,totalItemCount=0,items=[])
+    async def handler(request):
+        path=request.url.path
+        if path.endswith('/users/me/limits'):
+            data=dict(limits=dict(maxMonthlyUsageUsd=5),current=dict(monthlyUsageUsd=0))
+        else:
+            rid=path.rsplit('/',1)[-1]
+            await asyncio.sleep(.01)
+            data=dict(id=rid,status='SUCCEEDED',defaultDatasetId=rid+'data',usageTotalUsd=.01)
+        return httpx.Response(200,json={'data':data})
+    monkeypatch.setattr(m,'preflight',preflight)
+    monkeypatch.setattr(m,'call',invoke)
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            native=ApifyPrepaidSearch(client,'fixture',Decimal('1'),unfiltered=True)
+            native.slots=asyncio.Semaphore(2)
+            native.verified_actor_caps.add(m.TAG)
+            async def collect(topic):
+                payload=dict(hashtags=[topic],keywordSearch=True,resultsType='reels',resultsLimit=1)
+                return await native.run_dataset(m.TAG,'keyword',.10,payload,1,'Instagram',lane='for_you')
+            first,second=await asyncio.gather(collect('food stalls'),collect('fruit suppliers'),return_exceptions=True)
+            assert isinstance(first,ProviderFailure) and first.status=='mcp_dataset_unavailable'
+            assert second[2]['run_id']=='run2'
+            assert native.usage()['outstanding_reservations_usd']==0
+            assert native.usage()['receipt_cost_usd']==.02
+    asyncio.run(run())
+    assert calls==['schema','start','read','start','read']
+
+
+def test_mcp_audited_no_run_requires_full_release_and_no_bound_run(monkeypatch):
+    import provider_budget as budget
+    path=budget.budget_path()
+    reservation=budget.reserve(path,'apify-test',100000)
+    with sqlite3.connect(path) as db:
+        db.execute('CREATE TABLE mcp_requests(reservation TEXT,actor TEXT,status TEXT,run_id TEXT)')
+        db.execute("INSERT INTO mcp_requests VALUES(?,?,'audit_no_matching_run',NULL)",(reservation,m.TAG))
+    with pytest.raises(ValueError):
+        m.check_pending(path,m.TAG)
+    budget.settle_reservation(reservation,0,'audit_no_matching_run')
+    m.check_pending(path,m.TAG)
+    with sqlite3.connect(path) as db:
+        db.execute("UPDATE mcp_requests SET status='uncertain'")
+    with pytest.raises(ValueError):
+        m.check_pending(path,m.TAG)
+    with sqlite3.connect(path) as db:
+        db.execute("UPDATE mcp_requests SET status='audit_no_matching_run',run_id='late'")
+    with pytest.raises(ValueError):
+        m.check_pending(path,m.TAG)

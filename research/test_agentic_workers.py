@@ -638,3 +638,108 @@ def test_supplemental_search_reaches_delivery_threshold_after_deduplication():
         assert run.coverage('conversations')['qualified']==15
         assert accepted(snapshot(run,final=report))=={'conversations'}
     asyncio.run(exercise())
+
+
+def test_same_author_crosspost_cannot_fill_two_slots():
+    run=SpecializedResearchSession(PRODUCT,WorkerModel(),TestSources())
+    body='I lose count when people swap shifts and move inventory. '*5
+    result=run.collect([post('abc10',text=body),post('abc11',text=body+'Any advice?'),
+                        post('abc12',text=body,author='other')])
+    assert len(run.rows_for('conversations'))==result['unique_added']==2
+    assert len(run.rank_queues['conversations'])==2
+    assert result['exclusions']['crossposts']==1
+
+
+def test_generic_keyword_does_not_replace_an_entire_competitor_search():
+    from agentic_workers import CompetitorPostSearch
+    run=SpecializedResearchSession({**PRODUCT,'keywords':['focus']},WorkerModel(),TestSources())
+    run.competitor_targets['a']={'name':'Focus — Block Distracting Websites'}
+    args=CompetitorPostSearch(platform='Reddit',mode='native',purpose=PURPOSE,
+                              query='Mac habit tracker launch routine focus app')
+    assert run.compact_native_query('search_competitor_posts',args)==args.query
+
+
+@pytest.mark.parametrize('failure',[True,False])
+def test_media_switches_actor_with_model_provided_topic(failure):
+    from agentic_workers import FiveMinuteLimits
+    events=[]
+    class Media(TestSources):
+        async def collect_media(self,platform,action,target,limit,lane):
+            events.append((action,target))
+            if action=='keyword':
+                if failure:
+                    raise ProviderFailure('apify','mcp_preflight')
+                return [],0,{}
+            return await super().collect_media(platform,action,target,limit,lane)
+    class Strategy(WorkerModel):
+        async def complete(self,messages,tools,*,forced_tool=None):
+            if events:
+                return call('submit_results')
+            return call('search_media',purpose=PURPOSE,query='warehouse handoff',
+                        mode='keyword',platform='Instagram',alternate='#stocktaking')
+    run=SpecializedResearchSession(PRODUCT,Strategy(),Media(),FiveMinuteLimits())
+    asyncio.run(run.work('for_you'))
+    assert events==[('keyword','warehouse handoff'),('search','#stocktaking')]
+    assert len(run.rows_for('for_you'))==1
+
+
+def test_model_can_collect_and_rank_one_hundred_originals_in_multiple_batches():
+    from agentic_workers import FiveMinuteLimits
+    from desktop_research import snapshot
+    from wallet import accepted
+    searches=['shift handover','missing inventory','supplier mismatch','stockroom notes','lost receipts']
+    class Pages(TestSources):
+        async def search_reddit(self,query,community,limit):
+            number=searches.index(query)
+            return [post(f'page{number}item{i}',author=f'worker{number}_{i}') for i in range(limit)]
+    class Strategy(WorkerModel):
+        async def complete(self,messages,tools,*,forced_tool=None):
+            if forced_tool:
+                return await super().complete(messages,tools,forced_tool=forced_tool)
+            if not remaining:
+                return call('submit_results')
+            return call('search_reddit',query=remaining.pop(0),limit=20,purpose=PURPOSE)
+    async def exercise():
+        run=SpecializedResearchSession(PRODUCT,Strategy(),Pages(),FiveMinuteLimits())
+        run.active_sections=('conversations',)
+        run.inference.active={'conversations'}
+        report=await asyncio.wait_for(run.run(),4)
+        delivery=snapshot(run,final=report)
+        assert len(delivery['sections']['conversations']['publication_ids'])==100
+        assert run.coverage('conversations')['qualified']==100
+        assert accepted(delivery)=={'conversations'}
+    remaining=searches.copy()
+    asyncio.run(exercise())
+
+
+def test_changed_title_crosspost_requires_long_matching_body():
+    run=SpecializedResearchSession(PRODUCT,WorkerModel(),TestSources())
+    body='I lose count when people swap shifts and move inventory. '*9
+    posts=[post('abc10',text=body),post('abc11',text=body+' Any advice?'),
+           post('abc12',text=body[:240]+' This is a different question.')]
+    posts[1]['title']='Same problem, posted in another community'
+    posts[2]['title']='Another problem'
+    run.collect(posts)
+    assert len(run.rows_for('conversations'))==2
+    assert len(run.crossposts)==1
+
+
+@pytest.mark.parametrize('score,error,expected',[
+    (.8,'duplicate_operation','submitted'),(.4,'duplicate_operation','no_strategy_progress'),
+    (.8,'apify: mcp_dataset_unavailable','no_strategy_progress')])
+def test_repeated_search_can_end_fully_ranked_section_only(score,error,expected):
+    from agentic_workers import FiveMinuteLimits
+    class Repeating(WorkerModel):
+        async def complete(self,messages,tools,*,forced_tool=None):
+            available={t['function']['name'] for t in tools}
+            name='search_reddit' if 'search_reddit' in available else 'search_web'
+            assert name in available
+            return call(name,query='stock counts',purpose=PURPOSE)
+    run=SpecializedResearchSession(PRODUCT,Repeating(),TestSources(),FiveMinuteLimits())
+    run.collect([post('item'+str(i)) for i in range(15)])
+    for item in run.rows_for('conversations'):
+        run.ranking['conversations'][item['id']]={'score':score}
+    async def repeat(*args):
+        return {'error':error}
+    run.execute=repeat
+    assert asyncio.run(run.work('conversations'))==expected

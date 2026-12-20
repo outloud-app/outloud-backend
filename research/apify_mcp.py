@@ -133,9 +133,13 @@ async def preflight(headers):
         schemas((await conn.list_tools()).tools)
 
 
+class ToolRejected(ValueError):
+    """A tool-level failure, distinct from an invalid or mismatched dataset."""
+
+
 def tool_reply(result):
     if result.isError:
-        raise ValueError('tool rejected request')
+        raise ToolRejected('tool rejected request')
     data=result.structuredContent
     if data is None:
         # Some MCP servers serialize a single JSON object in a text block.
@@ -169,7 +173,7 @@ def transient_read(error):
     return isinstance(error,(TimeoutError,httpx.TransportError))
 
 
-async def route(headers, actor, payload, limit, cap, seconds):
+async def route(headers, actor, payload, limit, cap, seconds, *, schema_verified=False):
     mode=os.getenv('OUTLOUD_APIFY_TRANSPORT','mcp')
     if mode=='direct':
         return False
@@ -177,7 +181,14 @@ async def route(headers, actor, payload, limit, cap, seconds):
         raise ValueError('provider paused')
     validate(actor,payload,limit,cap,seconds)
     try:
-        await preflight(headers)
+        if not schema_verified:
+            try:
+                await preflight(headers)
+            except Exception as error:
+                if not transient_read(error):
+                    raise
+                await asyncio.sleep(.25)
+                await preflight(headers)
     except Exception:
         # Only allow direct routing before any invocation or reservation.
         if mode=='fallback':
@@ -196,7 +207,15 @@ def check_pending(path,actor):
         if (db.execute("SELECT 1 FROM sqlite_master WHERE name='mcp_requests'").fetchone() and
                 db.execute("""SELECT 1 FROM mcp_requests m LEFT JOIN apify_budget_runs r
                   ON r.reservation=m.reservation WHERE m.actor=? AND
-                  (m.status='uncertain' OR r.actual IS NULL)""",(actor,)).fetchone()):
+                  (m.status='uncertain' OR r.actual IS NULL)
+                  AND NOT EXISTS (
+                    SELECT 1 FROM provider_spend hold JOIN provider_spend settlement
+                      ON settlement.id='settled:'||hold.id
+                    WHERE hold.id=m.reservation AND m.status='audit_no_matching_run'
+                      AND m.run_id IS NULL AND r.reservation IS NULL
+                      AND settlement.settlement_kind IN ('audit_no_matching_run','audit_no_matching_run_after_5h')
+                      AND hold.reserved>0 AND settlement.reserved=-hold.reserved
+                  )""",(actor,)).fetchone()):
             raise ValueError('outstanding Actor request')
 
 
@@ -224,6 +243,19 @@ async def start(headers,path,reservation,actor,payload,limit,cap,seconds,*,owner
     return run
 
 
+async def read_page(headers,dataset,offset,size):
+    # Reopen MCP at the failed offset. Large posts can exceed tool response
+    # limits even when the actor finished successfully. Never restart the actor.
+    while True:
+        try:
+            page=await call(headers,READ,dict(datasetId=dataset,limit=size,offset=offset))
+            return page,size
+        except (ToolRejected, json.JSONDecodeError):
+            if size==1:
+                raise
+            size=max(1,size//2)
+
+
 async def items(headers,path,run,limit):
     dataset=run['defaultDatasetId']
     with sqlite3.connect(path) as db:
@@ -235,7 +267,7 @@ async def items(headers,path,run,limit):
     expected=None
     while len(rows)<limit:
         size=min(10,limit-len(rows))
-        page=await call(headers,READ,dict(datasetId=dataset,limit=size,offset=len(rows)))
+        page,size=await read_page(headers,dataset,len(rows),size)
         batch=page['items']
         total=page['totalItemCount']
         if expected is None:

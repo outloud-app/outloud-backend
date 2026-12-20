@@ -341,6 +341,11 @@ async def run_engine(data, metadata, model_id, deadline, update, lanes=SECTIONS)
             update(closed_progress(progress), state='failed', error=DEADLINE)
             return
         sources = UnifiedSources(client, native, exa_limit=16)
+        # Desktop opt-in must not activate the legacy discovery endpoints.
+        # Explicit provider switches still take precedence, including a pause.
+        if os.getenv('OUTLOUD_DESKTOP_MEDIA')=='1':
+            sources.media_start_allowed=os.getenv('OUTLOUD_MEDIA_START_ALLOWED','1')=='1'
+            sources.media_search_allowed=os.getenv('OUTLOUD_MEDIA_SEARCH_ALLOWED','1')=='1'
         last = 0.0
 
         def publish(event):
